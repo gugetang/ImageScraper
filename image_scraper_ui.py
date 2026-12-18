@@ -1863,6 +1863,13 @@ UI_HTML = r"""<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
 background:#14161a;color:#e8eaed;margin:0;padding:20px}
 .wrap{max-width:1080px;margin:0 auto}h1{font-size:22px;margin:4px 0 16px}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.sysBar{cursor:pointer;display:flex;justify-content:space-between;
+align-items:center}
+.sysBar b{font-size:15px;color:#9db4d8}
+.sysArrow{color:#9aa3ad;transition:transform .2s}
+.grid.sysOpen .sysArrow{transform:rotate(180deg)}
+.grid .sysCard{display:none}
+.grid.sysOpen .sysCard{display:block}
 @media(max-width:820px){.grid{grid-template-columns:1fr}
 body{padding:12px}h1{font-size:19px;margin-bottom:12px}
 .card{padding:12px}.card h2{font-size:14px}
@@ -2020,7 +2027,10 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
       <span class="hint" id="schedHint" style="margin:0"></span>
     </div>
   </div>
-  <div class="card"><h2>保存设置</h2>
+  <div class="card sysBar" style="grid-column:1/-1"
+    onclick="document.querySelector('.grid').classList.toggle('sysOpen')">
+    <b>系统设置</b><span class="sysArrow">▾</span></div>
+  <div class="card sysCard"><h2>保存设置</h2>
     <label>本地保存目录</label><input id="saveDir">
     <label class="check"><input type="checkbox" id="subdir"> 按分类 / 网站分子目录保存</label>
     <label class="check"><input type="checkbox" id="dedupe"> 去重：跳过已下载图片（重启服务也有效）</label>
@@ -2036,7 +2046,7 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     <button class="ghost" onclick="clearUiPassword()">清除 UI 密码</button>
     <div class="hint" id="configPathHint"></div>
   </div>
-  <div class="card" id="olCard"><h2>OpenList 设置
+  <div class="card sysCard" id="olCard"><h2>OpenList 设置
     <label class="check" style="float:right;margin:0;font-weight:400">
     <input type="checkbox" id="olEnabled" checked onchange="toggleOpenList()"> 启用</label></h2>
     <label>OpenList 地址</label><input id="olUrl" placeholder="https://oplist.example.com">
