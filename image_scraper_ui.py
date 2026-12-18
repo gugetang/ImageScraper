@@ -658,6 +658,8 @@ def load_hash_index(save_root, log=lambda *a: None):
                 saved = json.load(f)
             index["hashes"] = saved.get("hashes") or {}
             index["urls"] = saved.get("urls") or {}
+            if saved.get("no_scan"):
+                index["no_scan"] = True
         except Exception:
             pass
     # 清理：本地文件已不存在且不是「上传后删除」的记录，视为用户手动删除，
@@ -673,7 +675,7 @@ def load_hash_index(save_root, log=lambda *a: None):
     # 扫描保存目录里索引还没记录的图片（旧版本下载的、手动拷入的），补建索引
     known = {info.get("rel") for info in index["hashes"].values()}
     added = 0
-    if os.path.isdir(save_root):
+    if os.path.isdir(save_root) and not index.get("no_scan"):
         for root, _dirs, files in os.walk(save_root):
             for name in files:
                 if os.path.splitext(name.lower())[1] not in IMAGE_EXTS:
@@ -740,6 +742,22 @@ class Task:
         self.logs = []
         self.created_at = time.strftime("%H:%M:%S")
         self.lock = threading.Lock()
+        self.paused = False
+        self._resume = threading.Event()
+        self._resume.set()
+
+    def pause(self):
+        self.paused = True
+        self._resume.clear()
+        self.log("已暂停")
+
+    def resume(self):
+        self.paused = False
+        self._resume.set()
+        self.log("已继续")
+
+    def wait_if_paused(self):
+        self._resume.wait()
 
     def log(self, msg):
         with self.lock:
@@ -749,7 +767,9 @@ class Task:
     def to_dict(self):
         with self.lock:
             return {
-                "id": self.id, "title": self.title, "status": self.status,
+                "id": self.id, "title": self.title,
+                "status": ("paused" if self.status == "running"
+                           and self.paused else self.status),
                 "total": self.total, "done": self.done, "ok": self.ok,
                 "skipped": self.skipped, "failed": self.failed,
                 "uploaded": self.uploaded, "logs": list(self.logs[-30:]),
@@ -837,6 +857,7 @@ def run_crawl_task(task, opts):
             else:
                 item_dir = save_root
             os.makedirs(item_dir, exist_ok=True)
+            task.wait_if_paused()
             if dedupe and url in index["urls"]:
                 with state_lock:
                     task.skipped += 1
@@ -933,6 +954,7 @@ def run_crawl_task(task, opts):
                              f"OpenList {base_remote}")
                     ensured = set()
                     for path in saved_files:
+                        task.wait_if_paused()
                         rel_dir = os.path.relpath(os.path.dirname(path),
                                                   save_root)
                         remote_dir = base_remote
@@ -1126,6 +1148,28 @@ class Handler(BaseHTTPRequestHandler):
             return self.handle_delete(body)
         if path == "/api/categories":
             return self.handle_categories(body)
+        if path == "/api/task-control":
+            with TASKS_LOCK:
+                task = next((t for t in TASKS
+                             if t.id == body.get("id")), None)
+            if not task or task.status != "running":
+                return self.send_json({"error": "任务不存在或已结束"}, 400)
+            if body.get("action") == "pause":
+                task.pause()
+            elif body.get("action") == "resume":
+                task.resume()
+            else:
+                return self.send_json({"error": "未知操作"}, 400)
+            return self.send_json({"ok": True})
+        if path == "/api/clear-traces":
+            with TASKS_LOCK:
+                running = [t for t in TASKS if t.status == "running"]
+                cleared = len(TASKS) - len(running)
+                TASKS[:] = running
+            save_root = CONFIG["save_dir"]
+            save_hash_index(save_root,
+                            {"hashes": {}, "urls": {}, "no_scan": True})
+            return self.send_json({"ok": True, "cleared_tasks": cleared})
         return self.send_json({"error": "not found"}, 404)
 
     def update_config(self, body):
@@ -1336,6 +1380,7 @@ class Handler(BaseHTTPRequestHandler):
                 client.login()
                 base_remote = ol.get("remote_dir", "/images").rstrip("/")
                 for f in files:
+                    task.wait_if_paused()
                     rel_dir = os.path.dirname(f["rel"])
                     remote_dir = base_remote + ("/" + rel_dir if rel_dir else "")
                     try:
@@ -1531,7 +1576,9 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     <div class="hint">密码保存在服务器本地 config.json（明文，权限 600）。</div>
   </div>
 </div>
-<h2 style="font-size:15px;color:#9db4d8;margin:22px 0 4px">任务</h2>
+<h2 style="font-size:15px;color:#9db4d8;margin:22px 0 4px">任务
+<button class="ghost" style="margin:0 0 0 10px;padding:6px 14px;font-size:13px"
+onclick="clearTraces()">清空痕迹</button></h2>
 <div id="tasks"><div class="hint">暂无任务</div></div>
 <h2 style="font-size:15px;color:#9db4d8;margin:22px 0 4px">已下载图片
   <button class="ghost" style="margin:0 0 0 10px;padding:5px 12px" onclick="loadFiles()">刷新</button>
@@ -1686,13 +1733,26 @@ const box=document.getElementById('tasks');
 if(!tasks.length){box.innerHTML='<div class="hint">暂无任务</div>';return}
 box.innerHTML=tasks.map(t=>{const pct=t.total?Math.round(t.done/t.total*100):0;
 const badge=t.status==='running'?'<span class="badge run">进行中</span>':
+t.status==='paused'?'<span class="badge">已暂停</span>':
 t.status==='done'?'<span class="badge done">完成</span>':'<span class="badge fail">失败</span>';
+const ctrl=t.status==='running'?
+`<button class="ghost" style="margin:8px 0 0;padding:6px 16px" onclick="taskControl(${t.id},'pause')">暂停爬取</button>`:
+t.status==='paused'?
+`<button style="margin:8px 0 0;padding:6px 16px" onclick="taskControl(${t.id},'resume')">继续爬取</button>`:'';
 return `<div class="task"><div style="display:flex;justify-content:space-between">
 <b>${esc(t.title)}</b>${badge}</div>
 <div class="bar"><i style="width:${pct}%"></i></div>
 <div style="font-size:12px;color:#9aa3ad">${t.done}/${t.total} · 成功 ${t.ok} ·
 跳过 ${t.skipped} · 失败 ${t.failed} · 已上传 ${t.uploaded} · ${t.created_at}</div>
-<div class="logs">${esc(t.logs.join('\n'))}</div></div>`}).join('')}
+<div class="logs">${esc(t.logs.join('\n'))}</div>${ctrl}</div>`}).join('')}
+async function taskControl(id,action){
+const r=await api('/api/task-control',{id,action});
+toast(r.ok?(action==='pause'?'已暂停':'已继续'):'失败：'+(r.error||''));
+loadTasks()}
+async function clearTraces(){
+if(!confirm('清空痕迹？将清除任务记录和去重索引，之前下载过的图片可以重新爬取。图片文件和设置不受影响。'))return;
+const r=await api('/api/clear-traces',{});
+toast(r.ok?'痕迹已清空':'失败：'+(r.error||''));loadTasks()}
 let selectedFiles=new Set();let galleryFiles=[];
 function updateSelHint(){document.getElementById('selHint').textContent=
 selectedFiles.size?'已选 '+selectedFiles.size+' 张':''}
