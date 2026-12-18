@@ -22,6 +22,7 @@
 import argparse
 import gzip
 import hashlib
+import html as html_mod
 import json
 import os
 import re
@@ -123,6 +124,7 @@ DEFAULT_CONFIG = {
     "ui_prefs": {},
     "schedule": {"freq": "", "time": "08:00", "weekday": 0,
                  "body": None, "last_run": ""},
+    "site_name": "Alicloud采集工具",
     "ui_username": "admin",
     "ui_password": "",
     "openlist": {
@@ -1229,7 +1231,9 @@ class Handler(BaseHTTPRequestHandler):
         return self.send_json({"error": "not found"}, 404)
 
     def serve_html(self, html):
-        body = html.encode("utf-8")
+        name = html_mod.escape(
+            CONFIG.get("site_name") or "Alicloud采集工具")
+        body = html.replace("__SITE_NAME__", name).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -1340,6 +1344,8 @@ class Handler(BaseHTTPRequestHandler):
                     1, min(int(body["concurrency"]), 64))
             except (TypeError, ValueError):
                 pass
+        if (body.get("site_name") or "").strip():
+            CONFIG["site_name"] = body["site_name"].strip()[:60]
         if (body.get("ui_username") or "").strip():
             CONFIG["ui_username"] = body["ui_username"].strip()
         if body.get("ui_password_clear"):
@@ -1556,7 +1562,7 @@ def main():
     os.makedirs(CONFIG["save_dir"], exist_ok=True)
     threading.Thread(target=scheduler_loop, daemon=True).start()
     server = ThreadingHTTPServer((args.host, args.port), Handler)
-    print(f"图片采集工具已启动: http://{args.host}:{args.port}")
+    print(f"Alicloud采集工具已启动: http://{args.host}:{args.port}")
     print(f"保存目录: {CONFIG['save_dir']}")
     try:
         server.serve_forever()
@@ -1566,7 +1572,7 @@ def main():
 
 LOGIN_HTML = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>图片采集工具 · 登录</title>
+<title>__SITE_NAME__ · 登录</title>
 <style>body{font-family:system-ui,sans-serif;background:#14161a;color:#e8eaed;
 display:flex;align-items:center;justify-content:center;height:100vh;margin:0}
 .box{background:#1e2126;padding:32px;border-radius:12px;width:300px}
@@ -1574,7 +1580,7 @@ input{width:100%;padding:10px;margin:12px 0;border:1px solid #3a3f47;border-radi
 background:#14161a;color:#e8eaed;box-sizing:border-box}
 button{width:100%;padding:10px;border:0;border-radius:8px;background:#4f8cff;
 color:#fff;font-size:15px;cursor:pointer}</style></head><body>
-<div class="box"><h3 style="margin:0">图片采集工具</h3>
+<div class="box"><h3 style="margin:0">__SITE_NAME__</h3>
 <input id="un" placeholder="用户名" autocomplete="username">
 <input type="password" id="pw" placeholder="密码" autocomplete="current-password">
 <button onclick="login()">登录</button><p id="err" style="color:#ff7b72"></p></div>
@@ -1588,7 +1594,7 @@ if(r.ok)location.reload();else document.getElementById('err').textContent='用�
 
 UI_HTML = r"""<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>图片采集工具</title>
+<title>__SITE_NAME__</title>
 <style>
 *{box-sizing:border-box}body{font-family:system-ui,-apple-system,sans-serif;
 background:#14161a;color:#e8eaed;margin:0;padding:20px}
@@ -1651,7 +1657,7 @@ padding:4px 12px 10px;box-shadow:0 8px 24px rgba(0,0,0,.5)}
 #toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:#2c3038;
 color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
 </style></head><body><div class="wrap">
-<h1>图片采集工具</h1>
+<h1>__SITE_NAME__</h1>
 <div class="grid">
   <div class="card" style="grid-column:1/-1">
     <div class="sec">分类管理</div>
@@ -1721,6 +1727,8 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     <label class="check"><input type="checkbox" id="dedupe"> 去重：跳过已下载图片（重启服务也有效）</label>
     <label>下载并发数（1-64，越大越快，也越容易被对方限流）</label>
     <input id="concurrency" type="number" value="8" min="1" max="64">
+    <label>站点名称</label>
+    <input id="siteName" placeholder="Alicloud采集工具">
     <label>UI 登录用户名</label>
     <input id="uiUsername" placeholder="admin">
     <label>UI 登录密码（公网暴露时建议设置）</label>
@@ -1760,6 +1768,12 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
   <span class="hint" id="selHint" style="margin:0"></span>
 </div>
 <div class="gallery" id="gallery"></div>
+<footer style="text-align:center;color:#7d8590;font-size:12px;
+margin:28px 0 8px;line-height:1.8">
+© <span id="year"></span> __SITE_NAME__ · 项目地址：
+<a href="https://github.com/gugetang/ImageScraper" target="_blank"
+style="color:#9db4d8;text-decoration:none">github.com/gugetang/ImageScraper</a>
+</footer>
 </div><div id="toast"></div>
 <div id="addCatModal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);
 z-index:50;align-items:center;justify-content:center;padding:20px">
@@ -1799,6 +1813,7 @@ document.getElementById('dedupe').checked=c.dedupe!==false;
 document.getElementById('olUrl').value=c.openlist.url||'';
 document.getElementById('olUser').value=c.openlist.username||'';
 document.getElementById('olPass').value=c.openlist.password||'';
+document.getElementById('siteName').value=c.site_name||'Alicloud采集工具';
 document.getElementById('uiUsername').value=c.ui_username||'admin';
 const sc=c.schedule||{};
 document.getElementById('schedFreq').value=sc.freq||'';
@@ -1873,6 +1888,7 @@ save_dir:document.getElementById('saveDir').value,
 subdir_by_category:document.getElementById('subdir').checked,
 concurrency:+document.getElementById('concurrency').value||8,
 dedupe:document.getElementById('dedupe').checked,
+site_name:document.getElementById('siteName').value,
 ui_username:document.getElementById('uiUsername').value,
 ui_password:document.getElementById('uiPassword').value,
 openlist:{url:document.getElementById('olUrl').value,
@@ -2050,6 +2066,7 @@ g.style.setProperty('--thumb-w',s[0]+'px');g.style.setProperty('--thumb-h',s[1]+
 try{localStorage.setItem('thumbSize',v)}catch(e){}}
 (function(){let v='m';try{v=localStorage.getItem('thumbSize')||'m'}catch(e){}
 document.getElementById('thumbSize').value=v;applyThumbSize(v)})();
+document.getElementById('year').textContent=new Date().getFullYear();
 loadConfig();loadTasks();loadFiles();
 setInterval(()=>{loadTasks()},2000);
 setInterval(()=>{loadFiles()},15000);
