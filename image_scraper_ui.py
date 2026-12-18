@@ -1893,6 +1893,8 @@ button{padding:12px 16px;font-size:15px}
 .chip{padding:7px 14px;border:1px solid #3a3f47;border-radius:999px;cursor:pointer;
 font-size:14px;background:#14161a}
 .chip.on{background:#4f8cff;border-color:#4f8cff;color:#fff}
+#crawlCard.locked .chips{opacity:.45;pointer-events:none}
+#crawlCard.locked input:disabled,#crawlCard.locked select:disabled,#crawlCard.locked textarea:disabled,#crawlCard.locked button:disabled{opacity:.45;cursor:not-allowed}
 label{display:block;font-size:12px;color:#9aa3ad;margin:10px 0 4px}
 input,select,textarea{width:100%;padding:9px;border:1px solid #3a3f47;border-radius:8px;
 background:#14161a;color:#e8eaed;font-size:14px}
@@ -1953,7 +1955,7 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
 </style></head><body><div class="wrap">
 <header><h1>__SITE_NAME__</h1></header>
 <div class="grid">
-  <div class="card" style="grid-column:1/-1">
+  <div class="card" id="crawlCard" style="grid-column:1/-1">
     <div class="sec">分类管理</div>
     <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap">
       <button class="ghost" style="margin:0;padding:6px 14px" onclick="selectAllCats(true)">全选</button>
@@ -2023,7 +2025,7 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
         <option value="6">周日</option></select>
       <select id="schedHour" style="width:auto;margin:0"><option value="00">00时</option><option value="01">01时</option><option value="02">02时</option><option value="03">03时</option><option value="04">04时</option><option value="05">05时</option><option value="06">06时</option><option value="07">07时</option><option value="08" selected>08时</option><option value="09">09时</option><option value="10">10时</option><option value="11">11时</option><option value="12">12时</option><option value="13">13时</option><option value="14">14时</option><option value="15">15时</option><option value="16">16时</option><option value="17">17时</option><option value="18">18时</option><option value="19">19时</option><option value="20">20时</option><option value="21">21时</option><option value="22">22时</option><option value="23">23时</option></select>
       <select id="schedMinute" style="width:auto;margin:0"><option value="00">00分</option><option value="01">01分</option><option value="02">02分</option><option value="03">03分</option><option value="04">04分</option><option value="05">05分</option><option value="06">06分</option><option value="07">07分</option><option value="08">08分</option><option value="09">09分</option><option value="10">10分</option><option value="11">11分</option><option value="12">12分</option><option value="13">13分</option><option value="14">14分</option><option value="15">15分</option><option value="16">16分</option><option value="17">17分</option><option value="18">18分</option><option value="19">19分</option><option value="20">20分</option><option value="21">21分</option><option value="22">22分</option><option value="23">23分</option><option value="24">24分</option><option value="25">25分</option><option value="26">26分</option><option value="27">27分</option><option value="28">28分</option><option value="29">29分</option><option value="30">30分</option><option value="31">31分</option><option value="32">32分</option><option value="33">33分</option><option value="34">34分</option><option value="35">35分</option><option value="36">36分</option><option value="37">37分</option><option value="38">38分</option><option value="39">39分</option><option value="40">40分</option><option value="41">41分</option><option value="42">42分</option><option value="43">43分</option><option value="44">44分</option><option value="45">45分</option><option value="46">46分</option><option value="47">47分</option><option value="48">48分</option><option value="49">49分</option><option value="50">50分</option><option value="51">51分</option><option value="52">52分</option><option value="53">53分</option><option value="54">54分</option><option value="55">55分</option><option value="56">56分</option><option value="57">57分</option><option value="58">58分</option><option value="59">59分</option></select>
-      <button class="ghost" style="margin:0;padding:8px 16px" onclick="saveSchedule()">保存定时</button>
+      <button class="ghost" style="margin:0;padding:8px 16px" id="schedSave" onclick="saveSchedule()">保存定时</button>
       <span class="hint" id="schedHint" style="margin:0"></span>
     </div>
   </div>
@@ -2348,10 +2350,22 @@ weekday:+document.getElementById('schedWeekday').value,crawl:body});
 toast(r.ok?(freq?'定时已保存，按当前采集设置执行':'定时已关闭')
 :'失败：'+(r.error||''));loadConfig()}
 function esc(s){return s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+
+let crawlLocked=null;
+function lockCrawlSettings(lock){
+  if(crawlLocked===lock)return;crawlLocked=lock;
+  const card=document.getElementById('crawlCard');if(!card)return;
+  card.classList.toggle('locked',lock);
+  card.querySelectorAll('input,select,textarea,button').forEach(el=>{
+    if(el.id==='pauseBtn'||el.id.startsWith('sched'))return;
+    el.disabled=lock;});
+  if(lock)document.querySelectorAll('.mselPanel.open').forEach(p=>p.classList.remove('open'));
+}
 async function loadTasks(){const tasks=await api('/api/tasks');
 const box=document.getElementById('tasks');
-if(!tasks.length){box.innerHTML='<div class="hint">暂无任务</div>';return}
+if(!tasks.length){lockCrawlSettings(false);box.innerHTML='<div class="hint">暂无任务</div>';return}
 const act=tasks.find(x=>x.status==='running'||x.status==='paused');
+lockCrawlSettings(!!act);
 document.getElementById('pauseBtn').textContent=act&&act.status==='paused'?'继续采集':'暂停采集';
 box.innerHTML=tasks.map(t=>{const pct=t.total?Math.round(t.done/t.total*100):0;
 const badge=t.status==='running'?'<span class="badge run">进行中</span>':
