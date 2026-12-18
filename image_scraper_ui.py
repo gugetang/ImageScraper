@@ -119,6 +119,7 @@ DEFAULT_CONFIG = {
     "concurrency": 8,
     "dedupe": True,
     "custom_categories": [],
+    "hidden_categories": [],
     "ui_password": "",
     "openlist": {
         "url": "",
@@ -153,6 +154,9 @@ def load_config():
 
 def save_config(cfg):
     with _config_lock:
+        parent = os.path.dirname(CONFIG_PATH)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
         with open(CONFIG_PATH, "w", encoding="utf-8") as f:
             json.dump(cfg, f, ensure_ascii=False, indent=2)
         try:
@@ -165,8 +169,9 @@ CONFIG = load_config()
 
 
 def all_categories():
-    """内置分类 + 用户自定义分类。"""
-    cats = [dict(c) for c in CATEGORIES]
+    """内置分类（去掉用户隐藏的）+ 用户自定义分类。"""
+    hidden = set(CONFIG.get("hidden_categories") or [])
+    cats = [dict(c) for c in CATEGORIES if c["key"] not in hidden]
     for c in CONFIG.get("custom_categories") or []:
         if c.get("key") and c.get("name"):
             cats.append({"key": c["key"], "name": c["name"],
@@ -780,11 +785,12 @@ def run_crawl_task(task, opts):
         keys = opts.get("categories") or []
         presets = [c for c in all_categories() if c["key"] in keys]
         if keyword:
+            task.log(f"关键词「{keyword}」搜索中…")
             add_found(collect_from_category(
                 presets[0] if presets else None, keyword,
                 opts.get("sorting", ""), opts.get("count", 24),
                 opts.get("min_size_kb", 0), task.log, tiers), None)
-        else:
+        if not keyword or presets:
             for preset in presets:
                 task.log(f"分类「{preset['name']}」搜索中…")
                 sub = re.sub(r'[\\/:*?"<>|\s]+', "_", preset["name"])
@@ -1048,6 +1054,7 @@ class Handler(BaseHTTPRequestHandler):
             if cfg["openlist"].get("password"):
                 cfg["openlist"]["password"] = "********"
             cfg["categories"] = all_categories()
+            cfg["config_path"] = CONFIG_PATH
             return self.send_json(cfg)
         if path == "/api/tasks":
             with TASKS_LOCK:
@@ -1204,7 +1211,7 @@ class Handler(BaseHTTPRequestHandler):
         parts = []
         if keyword:
             parts.append(f"关键词「{keyword}」")
-        elif presets:
+        if presets:
             if len(presets) == 1:
                 parts.append(presets[0]["name"])
             elif len(presets) == len(all_categories()):
@@ -1253,11 +1260,19 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"ok": True, "key": key})
         if action == "delete":
             key = body.get("key") or ""
-            before = len(custom)
-            CONFIG["custom_categories"] = [
-                c for c in custom if c.get("key") != key]
-            if len(CONFIG["custom_categories"]) == before:
-                return self.send_json({"error": "只能删除自定义分类"}, 400)
+            if any(c.get("key") == key for c in custom):
+                CONFIG["custom_categories"] = [
+                    c for c in custom if c.get("key") != key]
+            elif any(c["key"] == key for c in CATEGORIES):
+                hidden = CONFIG.setdefault("hidden_categories", [])
+                if key not in hidden:
+                    hidden.append(key)
+            else:
+                return self.send_json({"error": "分类不存在"}, 400)
+            save_config(CONFIG)
+            return self.send_json({"ok": True})
+        if action == "restore":
+            CONFIG["hidden_categories"] = []
             save_config(CONFIG)
             return self.send_json({"ok": True})
         return self.send_json({"error": "未知操作"}, 400)
@@ -1427,18 +1442,22 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px">
       <button class="ghost" style="margin:0;padding:6px 14px" onclick="selectAllCats(true)">全选</button>
       <button class="ghost" style="margin:0;padding:6px 14px" onclick="selectAllCats(false)">清空</button>
+      <button class="ghost" style="margin:0;padding:6px 14px" id="editCatsBtn" onclick="toggleEditCats()">编辑分类</button>
+      <button class="ghost" style="margin:0;padding:6px 14px;display:none" id="restoreCatsBtn" onclick="restoreCats()">恢复内置分类</button>
       <span class="hint" id="catHint" style="margin:0"></span>
     </div>
     <div class="chips" id="cats"></div>
+    <div id="addCatBox" style="display:none">
     <div class="row">
       <div><label>新分类名称</label><input id="newCatName" placeholder="如：樱花"></div>
       <div><label>搜索词（英文效果更好）</label><input id="newCatQ" placeholder="如：sakura cherry blossom"></div>
       <div style="flex:0 0 auto"><label>&nbsp;</label>
         <button class="ghost" style="margin:0" onclick="addCategory()">+ 添加分类</button></div>
     </div>
-    <div class="hint">自定义分类右上角点 × 删除（不删已下载图片），保存在配置里重启不丢。</div>
+    <div class="hint">编辑模式：点分类上的 × 删除（内置和自定义都能删，不删已下载图片）；删掉的内置分类可点「恢复内置分类」找回。分类的搜索词是保存下来反复用的；下面的临时关键词是一次性的，和分类、网址一起爬，想长期用就添加成分类。</div>
+    </div>
     <div class="row">
-      <div><label>自定义关键词（英文效果更好，填了则代替分类搜索）</label>
+      <div><label>临时关键词（一次性的，和分类、网址一起爬）</label>
         <input id="keyword" placeholder="如 sunset, girl, nature"></div>
       <div><label>网址（每行一个，可填多个，和分类一起爬）</label>
         <textarea id="url" rows="2" placeholder="https://example.com/gallery"></textarea></div>
@@ -1475,6 +1494,7 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     <label>UI 访问密码（留空不设，公网暴露时建议设置）</label>
     <input id="uiPassword" type="password" placeholder="留空不设密码">
     <button class="ghost" onclick="saveSettings()">保存设置</button>
+    <div class="hint" id="configPathHint"></div>
   </div>
   <div class="card"><h2>OpenList 云盘</h2>
     <label>OpenList 地址</label><input id="olUrl" placeholder="https://oplist.example.com">
@@ -1510,7 +1530,7 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
 <div class="gallery" id="gallery"></div>
 </div><div id="toast"></div>
 <script>
-let curCats=new Set(['scenery']);let allCats=[];
+let curCats=new Set(['scenery']);let allCats=[];let editCats=false;let hiddenCount=0;
 function toast(m){const t=document.getElementById('toast');t.textContent=m;
 t.style.display='block';setTimeout(()=>t.style.display='none',2600)}
 async function api(path,body){const r=await fetch(path,body?{method:'POST',
@@ -1528,19 +1548,30 @@ document.getElementById('olDir').value=c.openlist.remote_dir||'/images';
 document.getElementById('olAuto').checked=c.openlist.auto_upload;
 document.getElementById('olDelete').checked=c.openlist.delete_after_upload;
 document.getElementById('upload').checked=c.openlist.auto_upload;
-allCats=c.categories;renderCats()}
+allCats=c.categories;hiddenCount=(c.hidden_categories||[]).length;
+document.getElementById('configPathHint').textContent=
+'配置文件：'+(c.config_path||'')+'（Docker 部署需把 /data 挂卷，更新容器才不丢设置）';
+renderCats()}
 function renderCats(){const box=document.getElementById('cats');box.innerHTML='';
 allCats.forEach(cat=>{const d=document.createElement('div');
 d.className='chip'+(curCats.has(cat.key)?' on':'');
 d.textContent=cat.name;
-if(cat.custom){const x=document.createElement('span');x.textContent=' ×';
+if(editCats){const x=document.createElement('span');x.textContent=' ×';
 x.style.cssText='color:#ff7b72;font-weight:bold';
 x.title='删除这个分类';
 x.onclick=e=>{e.stopPropagation();deleteCategory(cat)};
 d.appendChild(x)}
 d.onclick=()=>{curCats.has(cat.key)?curCats.delete(cat.key):curCats.add(cat.key);
 renderCats()};box.appendChild(d)});
-document.getElementById('catHint').textContent='已选 '+curCats.size+' / '+allCats.length+' 个分类'}
+document.getElementById('catHint').textContent='已选 '+curCats.size+' / '+allCats.length+' 个分类';
+document.getElementById('addCatBox').style.display=editCats?'block':'none';
+document.getElementById('editCatsBtn').textContent=editCats?'完成编辑':'编辑分类';
+document.getElementById('restoreCatsBtn').style.display=
+(editCats&&hiddenCount)?'inline-block':'none'}
+function toggleEditCats(){editCats=!editCats;renderCats()}
+async function restoreCats(){
+const r=await api('/api/categories',{action:'restore'});
+if(r.ok){toast('内置分类已恢复');loadConfig()}else toast('失败：'+(r.error||''))}
 function selectAllCats(all){curCats=all?new Set(allCats.map(c=>c.key)):new Set();
 renderCats()}
 async function addCategory(){
@@ -1552,7 +1583,7 @@ if(r.ok){toast('分类已添加');document.getElementById('newCatName').value=''
 document.getElementById('newCatQ').value='';curCats.add(r.key);loadConfig()}
 else toast('失败：'+(r.error||''))}
 async function deleteCategory(cat){
-if(!confirm('删除自定义分类「'+cat.name+'」？已下载图片不受影响'))return;
+if(!confirm('删除分类「'+cat.name+'」？已下载图片不受影响'))return;
 const r=await api('/api/categories',{action:'delete',key:cat.key});
 if(r.ok){toast('已删除');curCats.delete(cat.key);loadConfig()}
 else toast('失败：'+(r.error||''))}
