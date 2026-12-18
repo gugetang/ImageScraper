@@ -60,27 +60,35 @@ journalctl -u image-scraper -f        # 看日志
 
 ### 方式三：Docker / Docker Compose
 
-仓库自带 `Dockerfile` 和 `docker-compose.yml`，配置和图片持久化在 `./data` 目录。
+镜像已发布到 GHCR，仓库自带 `docker-compose.yml`，不用自己构建，
+配置和图片持久化在 `./data` 目录。
+
+```yaml
+services:
+  image-scraper:
+    image: ghcr.io/gugetang/image-scraper:latest
+    container_name: image-scraper
+    restart: unless-stopped
+    init: true
+    ports:
+      - "8765:8765"
+    volumes:
+      - ./data:/data
+```
 
 ```bash
-git clone https://github.com/gugetang/image-scraper.git
-cd image-scraper
-docker compose up -d --build     # 打开 http://服务器IP:8765
+docker compose up -d             # 拉镜像启动，打开 http://服务器IP:8765
+docker compose pull && docker compose up -d   # 更新到最新镜像
 docker compose logs -f           # 看日志
 docker compose down              # 停止（./data 里的数据保留）
 ```
 
-不用 compose 也可以：
+在 1Panel 里部署：在「容器 → 编排」里新建编排，把上面的 compose 内容粘进去创建即可；
+再建网站反代到 `127.0.0.1:8765`。
+如果只想走反代、不暴露端口，把端口改成 `127.0.0.1:8765:8765`。
 
-```bash
-docker build -t image-scraper .
-docker run -d --name image-scraper --restart unless-stopped \
-  -p 8765:8765 -v ./data:/data image-scraper
-```
-
-在 1Panel 里部署：把仓库克隆到服务器后，在「容器 → 编排」里导入本仓库的
-`docker-compose.yml` 创建编排即可；再建网站反代到 `127.0.0.1:8765`。
-如果只想走反代、不暴露端口，把 compose 里的端口改成 `127.0.0.1:8765:8765`。
+想自己构建镜像也可以：`docker build -t image-scraper .` 后把 compose 里的
+`image:` 换成本地镜像名。
 
 ## 配置说明
 

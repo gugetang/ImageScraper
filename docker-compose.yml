@@ -1,8 +1,9 @@
 services:
   image-scraper:
-    build: .
+    image: ghcr.io/gugetang/image-scraper:latest
     container_name: image-scraper
     restart: unless-stopped
+    init: true
     ports:
       - "8765:8765"
     volumes:
