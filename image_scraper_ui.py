@@ -1572,10 +1572,12 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
         <option value="">默认</option><option value="relevance">相关</option>
         <option value="toplist">热门</option><option value="random">随机</option>
         <option value="date_added">最新</option></select></div>
-      <div><label>网址爬取深度</label>
-        <select id="depth"><option value="0">0 · 只抓当前页</option>
-        <option value="1">1 层</option><option value="2">2 层</option>
-        <option value="3">3 层</option></select></div>
+      <div><label>网址爬取模式</label>
+        <select id="depth"><option value="0">只爬当前页面</option>
+        <option value="1">当前页面 + 子链接 1 层</option>
+        <option value="2">当前页面 + 子链接 2 层</option>
+        <option value="3">当前页面 + 子链接 3 层</option>
+        <option value="all">整站所有页面（全部图片）</option></select></div>
       <div><label>网址最多下载</label><input id="urlCount" type="number" value="100" min="1" max="500"></div>
       <div><label>最小大小</label><div style="display:flex;gap:6px">
         <input id="minsize" type="number" value="0" min="0" step="any">
@@ -1587,7 +1589,6 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     </div>
     <label>清晰度多选</label><div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:6px"><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="1280x720"> HD 1280×720</label><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="1920x1080"> Full HD 1920×1080</label><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="2560x1440"> 2K 2560×1440</label><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="3840x2160"> 4K 3840×2160</label></div>
     <label>方向多选</label><div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:6px"><label class="check" style="margin:0"><input type="checkbox" class="orientPick" value="landscape"> 横屏</label><label class="check" style="margin:0"><input type="checkbox" class="orientPick" value="portrait"> 竖屏</label></div>
-    <label class="check"><input type="checkbox" id="crawlAll"> 网址整站爬取：递归所有同站页面，下载全部图片（忽略深度和数量上限，最多 2000 页）</label>
     <label class="check"><input type="checkbox" id="upload"> 下载后自动上传到 OpenList（记住选择，下次默认）</label>
     <button onclick="crawl()">开始爬取</button>
     <button class="ghost" id="pauseBtn" onclick="togglePauseLatest()">暂停爬取</button>
@@ -1676,7 +1677,8 @@ x.onclick=e=>{e.stopPropagation();deleteCategory(cat)};
 d.appendChild(x)}
 d.onclick=()=>{if(curCats.has(cat.key))curCats.delete(cat.key);
 else{curCats.add(cat.key);
-document.getElementById('crawlAll').checked=false}
+if(document.getElementById('depth').value==='all')
+document.getElementById('depth').value='0'}
 renderCats()};box.appendChild(d)});
 document.getElementById('catHint').textContent='已选 '+curCats.size+' / '+allCats.length+' 个分类';
 document.getElementById('addCatBox').style.display=editCats?'block':'none';
@@ -1692,10 +1694,11 @@ async function restoreCats(){
 const r=await api('/api/categories',{action:'restore'});
 if(r.ok){toast('内置分类已恢复');loadConfig()}else toast('失败：'+(r.error||''))}
 function selectAllCats(all){curCats=all?new Set(allCats.map(c=>c.key)):new Set();
-if(all)document.getElementById('crawlAll').checked=false;
+if(all&&document.getElementById('depth').value==='all')
+document.getElementById('depth').value='0';
 renderCats()}
 document.addEventListener('change',e=>{
-if(e.target.id==='crawlAll'&&e.target.checked){
+if(e.target.id==='depth'&&e.target.value==='all'){
 curCats.clear();renderCats()}});
 async function addCategory(){
 const name=document.getElementById('newCatName').value.trim();
@@ -1736,7 +1739,7 @@ set('minsize',p.minsize);set('minsizeUnit',p.minsize_unit);set('ext',p.ext);
 if(Array.isArray(p.resolutions))document.querySelectorAll('.resPick')
 .forEach(x=>x.checked=p.resolutions.includes(x.value));
 if(p.upload!==undefined)document.getElementById('upload').checked=!!p.upload;
-if(p.crawl_all!==undefined)document.getElementById('crawlAll').checked=!!p.crawl_all;
+if(p.crawl_all)document.getElementById('depth').value='all';
 if(Array.isArray(p.orientations))document.querySelectorAll('.orientPick')
 .forEach(x=>x.checked=p.orientations.includes(x.value))}
 function collectPrefs(){return{categories:[...curCats],
@@ -1745,12 +1748,12 @@ urls:document.getElementById('url').value,
 count:+document.getElementById('count').value,
 url_count:+document.getElementById('urlCount').value,
 sorting:document.getElementById('sorting').value,
-depth:+document.getElementById('depth').value,
+depth:document.getElementById('depth').value,
 minsize:document.getElementById('minsize').value,
 minsize_unit:document.getElementById('minsizeUnit').value,
 ext:document.getElementById('ext').value,
 resolutions:pickedRes('resPick'),
-crawl_all:document.getElementById('crawlAll').checked,
+crawl_all:document.getElementById('depth').value==='all',
 orientations:pickedRes('orientPick'),
 upload:document.getElementById('upload').checked}}
 let prefsTimer=null;
@@ -1774,12 +1777,13 @@ const r=await api('/api/crawl',{
 categories:[...curCats],keyword:keyword,urls:urls,
 count:+document.getElementById('count').value,
 url_count:+document.getElementById('urlCount').value,
-depth:+document.getElementById('depth').value,
+depth:document.getElementById('depth').value==='all'?0:
++document.getElementById('depth').value,
 sorting:document.getElementById('sorting').value,
 min_size_kb:minSizeKb('minsize','minsizeUnit'),
 resolutions:pickedRes('resPick'),
 ext:document.getElementById('ext').value,
-crawl_all:document.getElementById('crawlAll').checked,
+crawl_all:document.getElementById('depth').value==='all',
 orientations:pickedRes('orientPick'),
 upload:document.getElementById('upload').checked});
 toast(r.ok?'任务已开始':'失败：'+(r.error||''));loadTasks()}
