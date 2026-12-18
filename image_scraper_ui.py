@@ -1679,7 +1679,11 @@ button{padding:12px 16px;font-size:15px}
 .gallery figcaption{font-size:10px;padding:5px 6px}
 .task{padding:12px}.logs{font-size:11px;max-height:110px}
 .check{font-size:14px;padding:4px 0}}
+@media(max-width:820px){.catRow{flex-wrap:nowrap;gap:6px}
+.catRow>div{flex:1 1 0;min-width:0}
+.catRow label{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
 @media(max-width:480px){.row>div{flex:1 1 100%}
+.catRow>div{flex:1 1 0;min-width:0}
 .gallery{grid-template-columns:repeat(auto-fill,minmax(min(var(--thumb-w,150px),42vw),1fr))}}
 .card{background:#1e2126;border:1px solid #2c3038;border-radius:12px;padding:16px}
 .card h2{font-size:15px;margin:0 0 12px;color:#9db4d8}
@@ -1756,7 +1760,7 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
       <span class="hint" id="catHint" style="margin:0"></span>
     </div>
     <div class="chips" id="cats"></div>
-    <div class="row">
+    <div class="row catRow">
       <div><label>临时关键词</label>
         <input id="keyword" placeholder="如 sunset, girl, nature"></div>
       <div><label>每个分类数量（0=不限制）</label><input id="count" type="number" value="24" min="0" placeholder="不限制"></div>
