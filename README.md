@@ -17,8 +17,8 @@
 ### 方式一：直接运行（本机 / 临时使用）
 
 ```bash
-git clone https://github.com/gugetang/image-scraper.git
-cd image-scraper
+git clone https://github.com/gugetang/ImageScraper.git
+cd ImageScraper
 python3 image_scraper_ui.py                 # 打开 http://127.0.0.1:8765
 python3 image_scraper_ui.py --host 0.0.0.0  # 局域网其他设备也能访问
 ```
@@ -28,8 +28,8 @@ python3 image_scraper_ui.py --host 0.0.0.0  # 局域网其他设备也能访问
 适合长期跑在 VPS 上，配合 1Panel / OpenResty / Nginx 反代一个域名。
 
 ```bash
-# 1. 放到 /opt/image-scraper
-git clone https://github.com/gugetang/image-scraper.git /opt/image-scraper
+# 1. 放到 /opt/ImageScraper
+git clone https://github.com/gugetang/ImageScraper.git /opt/ImageScraper
 
 # 2. 写 systemd 服务
 cat > /etc/systemd/system/image-scraper.service <<'EOF'
@@ -38,8 +38,8 @@ Description=Image Scraper UI
 After=network.target
 
 [Service]
-WorkingDirectory=/opt/image-scraper
-ExecStart=/usr/bin/python3 /opt/image-scraper/image_scraper_ui.py --host 127.0.0.1 --port 8765
+WorkingDirectory=/opt/ImageScraper
+ExecStart=/usr/bin/python3 /opt/ImageScraper/image_scraper_ui.py --host 127.0.0.1 --port 8765
 Restart=on-failure
 
 [Install]
@@ -56,7 +56,7 @@ journalctl -u image-scraper -f        # 看日志
 然后在 1Panel 里建一个网站，反向代理到 `http://127.0.0.1:8765`，绑定域名并开 HTTPS 即可。
 只监听 127.0.0.1 时外部无法直连，必须走反代，相对安全。
 
-更新代码：`cd /opt/image-scraper && git pull && systemctl restart image-scraper`
+更新代码：`cd /opt/ImageScraper && git pull && systemctl restart image-scraper`
 
 ### 方式三：Docker / Docker Compose
 
@@ -65,9 +65,9 @@ journalctl -u image-scraper -f        # 看日志
 
 ```yaml
 services:
-  image-scraper:
-    image: ghcr.io/gugetang/image-scraper:latest
-    container_name: image-scraper
+  ImageScraper:
+    image: ghcr.io/gugetang/imagescraper:latest
+    container_name: ImageScraper
     restart: unless-stopped
     init: true
     ports:

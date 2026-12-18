@@ -1,7 +1,7 @@
 services:
-  image-scraper:
-    image: ghcr.io/gugetang/image-scraper:latest
-    container_name: image-scraper
+  ImageScraper:
+    image: ghcr.io/gugetang/imagescraper:latest
+    container_name: ImageScraper
     restart: unless-stopped
     init: true
     ports:
