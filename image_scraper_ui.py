@@ -1714,7 +1714,7 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     <div class="row">
       <div><label>采集模式</label>
         <select id="depth">
-          <option value="0">只爬当前页面</option>
+          <option value="0">只采集当前页面</option>
           <option value="1">当前页面 + 子链接 1 层</option>
           <option value="2">当前页面 + 子链接 2 层</option>
           <option value="3">当前页面 + 子链接 3 层</option>
