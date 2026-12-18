@@ -858,6 +858,7 @@ def run_crawl_task(task, opts):
             return
 
         min_bytes = opts.get("min_size_kb", 0) * 1024
+        max_bytes = opts.get("max_size_kb", 0) * 1024
         allowed = opts.get("allowed_exts")
         dedupe = cfg.get("dedupe", True)
         index = load_hash_index(save_root, task.log) if dedupe else None
@@ -908,6 +909,11 @@ def run_crawl_task(task, opts):
                     task.skipped += 1
                     task.done += 1
                 return f"跳过（太小 {len(data)//1024}KB）{url}"
+            if max_bytes and len(data) > max_bytes:
+                with state_lock:
+                    task.skipped += 1
+                    task.done += 1
+                return f"跳过（太大 {len(data)//1024}KB）{url}"
             orientations = opts.get("orientations") or set()
             if tiers or orientations:
                 dims = image_dimensions(data)
@@ -1096,6 +1102,7 @@ def build_crawl_opts(body):
         "url_count": parse_limit("url_count", 0),
         "depth": max(0, min(int(body.get("depth") or 0), 3)),
         "min_size_kb": max(0, int(body.get("min_size_kb") or 0)),
+        "max_size_kb": max(0, int(body.get("max_size_kb") or 0)),
         "upload": bool(body.get("upload",
                                 CONFIG["openlist"].get("auto_upload"))),
         "sorting": body.get("sorting") or "",
@@ -1684,6 +1691,11 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
         <select id="minsizeUnit" style="width:76px;flex:0 0 auto">
           <option value="KB">KB</option><option value="MB">MB</option>
         </select></div></div>
+      <div><label>最大大小（0/空=不限制）</label><div style="display:flex;gap:6px">
+        <input id="maxsize" type="number" value="0" min="0" step="any">
+        <select id="maxsizeUnit" style="width:76px;flex:0 0 auto">
+          <option value="KB">KB</option><option value="MB" selected>MB</option>
+        </select></div></div>
       <div class="msel"><label>图片格式</label><button type="button" class="mselBtn" onclick="toggleMsel(event,'extPanel')">不限 ▾</button><div class="mselPanel" id="extPanel"><label class="check"><input type="checkbox" class="extPick" value="jpg" onchange="mselLabel('extPanel')"> JPG</label><label class="check"><input type="checkbox" class="extPick" value="png" onchange="mselLabel('extPanel')"> PNG</label><label class="check"><input type="checkbox" class="extPick" value="webp" onchange="mselLabel('extPanel')"> WebP</label><label class="check"><input type="checkbox" class="extPick" value="gif" onchange="mselLabel('extPanel')"> GIF</label><label class="check"><input type="checkbox" class="extPick" value="avif" onchange="mselLabel('extPanel')"> AVIF</label><label class="check"><input type="checkbox" class="extPick" value="bmp" onchange="mselLabel('extPanel')"> BMP</label><label class="check"><input type="checkbox" class="extPick" value="svg" onchange="mselLabel('extPanel')"> SVG</label><label class="check"><input type="checkbox" class="extPick" value="ico" onchange="mselLabel('extPanel')"> ICO</label><label class="check"><input type="checkbox" class="extPick" value="tiff" onchange="mselLabel('extPanel')"> TIFF</label></div></div>
       <div class="msel"><label>清晰度</label><button type="button" class="mselBtn" onclick="toggleMsel(event,'resPanel')">不限 ▾</button><div class="mselPanel" id="resPanel"><label class="check"><input type="checkbox" class="resPick" value="1280x720" onchange="mselLabel('resPanel')"> HD 1280×720</label><label class="check"><input type="checkbox" class="resPick" value="1920x1080" onchange="mselLabel('resPanel')"> Full HD 1920×1080</label><label class="check"><input type="checkbox" class="resPick" value="2560x1440" onchange="mselLabel('resPanel')"> 2K 2560×1440</label><label class="check"><input type="checkbox" class="resPick" value="3840x2160" onchange="mselLabel('resPanel')"> 4K 3840×2160</label></div></div>
       <div class="msel"><label>方向</label><button type="button" class="mselBtn" onclick="toggleMsel(event,'orientPanel')">不限 ▾</button><div class="mselPanel" id="orientPanel"><label class="check"><input type="checkbox" class="orientPick" value="landscape" onchange="mselLabel('orientPanel')"> 横屏</label><label class="check"><input type="checkbox" class="orientPick" value="portrait" onchange="mselLabel('orientPanel')"> 竖屏</label></div></div>
@@ -1907,6 +1919,7 @@ const set=(id,v)=>{if(v!==undefined&&v!==null)document.getElementById(id).value=
 set('keyword',p.keyword);set('url',p.urls);set('count',p.count);
 set('sorting',p.sorting);set('depth',p.depth);
 set('minsize',p.minsize);set('interval',p.interval);set('minsizeUnit',p.minsize_unit);
+set('maxsize',p.maxsize);set('maxsizeUnit',p.maxsize_unit);
 if(p.ext)document.querySelectorAll('.extPick')
 .forEach(x=>x.checked=String(p.ext).split(',').includes(x.value));
 if(Array.isArray(p.resolutions))document.querySelectorAll('.resPick')
@@ -1924,6 +1937,8 @@ sorting:document.getElementById('sorting').value,
 depth:document.getElementById('depth').value,
 minsize:document.getElementById('minsize').value,
 minsize_unit:document.getElementById('minsizeUnit').value,
+maxsize:document.getElementById('maxsize').value,
+maxsize_unit:document.getElementById('maxsizeUnit').value,
 ext:pickedRes('extPick').join(','),
 interval:document.getElementById('interval').value,
 resolutions:pickedRes('resPick'),
@@ -1968,6 +1983,7 @@ depth:document.getElementById('depth').value==='all'?0:
 +document.getElementById('depth').value,
 sorting:document.getElementById('sorting').value,
 min_size_kb:minSizeKb('minsize','minsizeUnit'),
+max_size_kb:minSizeKb('maxsize','maxsizeUnit'),
 resolutions:pickedRes('resPick'),
 ext:pickedRes('extPick').join(','),
 crawl_all:document.getElementById('depth').value==='all',
