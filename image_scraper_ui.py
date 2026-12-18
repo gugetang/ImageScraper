@@ -1706,8 +1706,8 @@ transition:left .2s}
 .check input[type=checkbox]:checked{background:#4f8cff}
 .check input[type=checkbox]:checked::after{left:21px}
 .check input[type=checkbox]:disabled{opacity:.45;cursor:not-allowed}
-.card .check{justify-content:space-between}
-.mselPanel .check{justify-content:flex-start}
+.card .check{justify-content:space-between;flex-direction:row-reverse}
+.mselPanel .check{justify-content:flex-start;flex-direction:row}
 .task{background:#1e2126;border:1px solid #2c3038;border-radius:12px;padding:14px 16px;margin-top:12px}
 .bar{height:8px;background:#2c3038;border-radius:99px;overflow:hidden;margin:8px 0}
 .bar i{display:block;height:100%;background:#4f8cff;transition:width .4s}
