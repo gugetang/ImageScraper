@@ -1119,6 +1119,8 @@ def build_crawl_opts(body):
                                 for e in ext.split(",") if e.strip()}
         if ".jpg" in opts["allowed_exts"]:
             opts["allowed_exts"].add(".jpeg")
+        if ".tiff" in opts["allowed_exts"]:
+            opts["allowed_exts"].add(".tif")
     keyword = (body.get("keyword") or "").strip()
     keys = body.get("categories")
     if not isinstance(keys, list):
@@ -1637,6 +1639,15 @@ overflow:hidden;text-overflow:ellipsis}
 .hint{font-size:12px;color:#7d8590;margin-top:8px;line-height:1.6}
 .sec{font-size:14px;font-weight:600;color:#9db4d8;margin:18px 0 10px;padding-top:14px;border-top:1px solid #2c3038}
 .sec:first-of-type{margin-top:4px;padding-top:0;border-top:0}
+.msel{position:relative}
+.mselBtn{width:100%;margin:0;padding:9px;text-align:left;background:#14161a;
+border:1px solid #3a3f47;color:#e8eaed;font-size:14px;white-space:nowrap;
+overflow:hidden;text-overflow:ellipsis}
+.mselPanel{display:none;position:absolute;z-index:30;top:calc(100% + 4px);
+left:0;right:0;background:#1c1f24;border:1px solid #3a3f47;border-radius:8px;
+padding:4px 12px 10px;box-shadow:0 8px 24px rgba(0,0,0,.5)}
+.mselPanel.open{display:block}
+.mselPanel .check{margin-top:8px;cursor:pointer}
 #toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:#2c3038;
 color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
 </style></head><body><div class="wrap">
@@ -1667,14 +1678,10 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
         <select id="minsizeUnit" style="width:76px;flex:0 0 auto">
           <option value="KB">KB</option><option value="MB">MB</option>
         </select></div></div>
-      <div><label>图片格式</label>
-        <select id="ext"><option value="">不限</option>
-        <option value="jpg">JPG</option><option value="png">PNG</option>
-        <option value="webp">WebP</option><option value="gif">GIF</option>
-        <option value="avif">AVIF</option></select></div>
+      <div class="msel"><label>图片格式</label><button type="button" class="mselBtn" onclick="toggleMsel(event,'extPanel')">不限 ▾</button><div class="mselPanel" id="extPanel"><label class="check"><input type="checkbox" class="extPick" value="jpg" onchange="mselLabel('extPanel')"> JPG</label><label class="check"><input type="checkbox" class="extPick" value="png" onchange="mselLabel('extPanel')"> PNG</label><label class="check"><input type="checkbox" class="extPick" value="webp" onchange="mselLabel('extPanel')"> WebP</label><label class="check"><input type="checkbox" class="extPick" value="gif" onchange="mselLabel('extPanel')"> GIF</label><label class="check"><input type="checkbox" class="extPick" value="avif" onchange="mselLabel('extPanel')"> AVIF</label><label class="check"><input type="checkbox" class="extPick" value="bmp" onchange="mselLabel('extPanel')"> BMP</label><label class="check"><input type="checkbox" class="extPick" value="svg" onchange="mselLabel('extPanel')"> SVG</label><label class="check"><input type="checkbox" class="extPick" value="ico" onchange="mselLabel('extPanel')"> ICO</label><label class="check"><input type="checkbox" class="extPick" value="tiff" onchange="mselLabel('extPanel')"> TIFF</label></div></div>
+      <div class="msel"><label>清晰度</label><button type="button" class="mselBtn" onclick="toggleMsel(event,'resPanel')">不限 ▾</button><div class="mselPanel" id="resPanel"><label class="check"><input type="checkbox" class="resPick" value="1280x720" onchange="mselLabel('resPanel')"> HD 1280×720</label><label class="check"><input type="checkbox" class="resPick" value="1920x1080" onchange="mselLabel('resPanel')"> Full HD 1920×1080</label><label class="check"><input type="checkbox" class="resPick" value="2560x1440" onchange="mselLabel('resPanel')"> 2K 2560×1440</label><label class="check"><input type="checkbox" class="resPick" value="3840x2160" onchange="mselLabel('resPanel')"> 4K 3840×2160</label></div></div>
+      <div class="msel"><label>方向</label><button type="button" class="mselBtn" onclick="toggleMsel(event,'orientPanel')">不限 ▾</button><div class="mselPanel" id="orientPanel"><label class="check"><input type="checkbox" class="orientPick" value="landscape" onchange="mselLabel('orientPanel')"> 横屏</label><label class="check"><input type="checkbox" class="orientPick" value="portrait" onchange="mselLabel('orientPanel')"> 竖屏</label></div></div>
     </div>
-    <label>清晰度多选</label><div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:6px"><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="1280x720"> HD 1280×720</label><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="1920x1080"> Full HD 1920×1080</label><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="2560x1440"> 2K 2560×1440</label><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="3840x2160"> 4K 3840×2160</label></div>
-    <label>方向多选</label><div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:6px"><label class="check" style="margin:0"><input type="checkbox" class="orientPick" value="landscape"> 横屏</label><label class="check" style="margin:0"><input type="checkbox" class="orientPick" value="portrait"> 竖屏</label></div>
     <label class="check"><input type="checkbox" id="upload"> 下载后自动上传到 OpenList（记住选择，下次默认）</label>
     <div class="sec">采集管理</div>
     <label>网址（每行一个）</label>
@@ -1883,13 +1890,16 @@ if(Array.isArray(p.categories))curCats=new Set(p.categories);
 const set=(id,v)=>{if(v!==undefined&&v!==null)document.getElementById(id).value=v};
 set('keyword',p.keyword);set('url',p.urls);set('count',p.count);
 set('sorting',p.sorting);set('depth',p.depth);
-set('minsize',p.minsize);set('interval',p.interval);set('minsizeUnit',p.minsize_unit);set('ext',p.ext);
+set('minsize',p.minsize);set('interval',p.interval);set('minsizeUnit',p.minsize_unit);
+if(p.ext)document.querySelectorAll('.extPick')
+.forEach(x=>x.checked=String(p.ext).split(',').includes(x.value));
 if(Array.isArray(p.resolutions))document.querySelectorAll('.resPick')
 .forEach(x=>x.checked=p.resolutions.includes(x.value));
 if(p.upload!==undefined)document.getElementById('upload').checked=!!p.upload;
 if(p.crawl_all)document.getElementById('depth').value='all';
 if(Array.isArray(p.orientations))document.querySelectorAll('.orientPick')
-.forEach(x=>x.checked=p.orientations.includes(x.value))}
+.forEach(x=>x.checked=p.orientations.includes(x.value));
+mselLabels()}
 function collectPrefs(){return{categories:[...curCats],
 keyword:document.getElementById('keyword').value,
 urls:document.getElementById('url').value,
@@ -1898,7 +1908,7 @@ sorting:document.getElementById('sorting').value,
 depth:document.getElementById('depth').value,
 minsize:document.getElementById('minsize').value,
 minsize_unit:document.getElementById('minsizeUnit').value,
-ext:document.getElementById('ext').value,
+ext:pickedRes('extPick').join(','),
 interval:document.getElementById('interval').value,
 resolutions:pickedRes('resPick'),
 crawl_all:document.getElementById('depth').value==='all',
@@ -1909,6 +1919,21 @@ function savePrefs(){clearTimeout(prefsTimer);
 prefsTimer=setTimeout(()=>api('/api/config',{ui_prefs:collectPrefs()}),600)}
 document.addEventListener('change',e=>{
 if(e.target.closest('.card'))savePrefs()});
+function toggleMsel(e,id){e.stopPropagation();
+document.querySelectorAll('.mselPanel').forEach(p=>{
+if(p.id!==id)p.classList.remove('open')});
+document.getElementById(id).classList.toggle('open')}
+document.addEventListener('click',e=>{
+if(!e.target.closest('.msel'))
+document.querySelectorAll('.mselPanel.open')
+.forEach(p=>p.classList.remove('open'))});
+function mselLabel(id){const p=document.getElementById(id);
+const names=[...p.querySelectorAll('input:checked')]
+.map(x=>x.parentNode.textContent.trim());
+p.previousElementSibling.textContent=
+(names.length?names.join('、'):'不限')+' ▾'}
+function mselLabels(){['extPanel','resPanel','orientPanel']
+.forEach(mselLabel)}
 function pickedRes(cls){return [...document.querySelectorAll('.'+cls+':checked')]
 .map(x=>x.value)}
 function minSizeKb(inputId,unitId){
@@ -1928,7 +1953,7 @@ depth:document.getElementById('depth').value==='all'?0:
 sorting:document.getElementById('sorting').value,
 min_size_kb:minSizeKb('minsize','minsizeUnit'),
 resolutions:pickedRes('resPick'),
-ext:document.getElementById('ext').value,
+ext:pickedRes('extPick').join(','),
 crawl_all:document.getElementById('depth').value==='all',
 orientations:pickedRes('orientPick'),
 interval:+document.getElementById('interval').value||0,
