@@ -4,8 +4,9 @@
 图片爬取工具（带 Web UI 管理）— 纯标准库，无需安装任何依赖
 
 功能:
-  - 分类爬取：美女 / 风景 / 动漫 / 动物 / 汽车 / 城市 / 太空 / 精选壁纸（数据源 Wallhaven）
-  - 网址爬取：输入任意网页地址，抓取页面图片（可跟随同域名链接）
+  - 分类爬取：24 个分类（美女 / 风景 / 动漫 / 游戏 / 猫咪 / 汽车 / 太空等，数据源 Wallhaven）
+  - 网址爬取：输入任意网页地址（可多个，每行一个），抓取页面图片（可跟随同域名链接）
+  - 清晰度过滤（HD / Full HD / 2K / 4K）、下载并发数可调、画廊图标大小可调
   - 保存到本地指定目录（可按分类分子目录）
   - 通过 OpenList 上传到云盘（自动建目录，支持自动上传）
   - Web UI 管理：任务进度、日志、已下载图片画廊
@@ -63,18 +64,50 @@ IMG_ATTRS = ("src", "data-src", "data-original", "data-lazy-src",
 CATEGORIES = [
     {"key": "beauty",  "name": "美女",     "q": "woman",            "categories": "001",
      "query": "woman portrait"},
+    {"key": "handsome", "name": "帅哥",    "q": "man",              "categories": "001",
+     "query": "man portrait"},
     {"key": "scenery", "name": "风景",     "q": "landscape nature", "categories": "100",
      "query": "landscape mountains nature"},
     {"key": "anime",   "name": "动漫",     "q": "anime",            "categories": "010",
      "query": "anime illustration"},
+    {"key": "games",   "name": "游戏",     "q": "video game",       "categories": "110",
+     "query": "video game art"},
+    {"key": "movies",  "name": "电影",     "q": "movie",            "categories": "100",
+     "query": "movie film still"},
     {"key": "animals", "name": "动物",     "q": "animals",          "categories": "100",
      "query": "wildlife animals"},
+    {"key": "cats",    "name": "猫咪",     "q": "cat",              "categories": "100",
+     "query": "cat"},
+    {"key": "dogs",    "name": "狗狗",     "q": "dog",              "categories": "100",
+     "query": "dog"},
     {"key": "cars",    "name": "汽车",     "q": "car",              "categories": "100",
      "query": "sports car"},
+    {"key": "motorcycles", "name": "摩托", "q": "motorcycle",       "categories": "100",
+     "query": "motorcycle"},
+    {"key": "aircraft", "name": "飞机",    "q": "airplane",         "categories": "100",
+     "query": "airplane aviation"},
     {"key": "city",    "name": "城市",     "q": "city",             "categories": "100",
      "query": "city skyline night"},
+    {"key": "architecture", "name": "建筑", "q": "architecture",    "categories": "100",
+     "query": "architecture building"},
     {"key": "space",   "name": "太空",     "q": "space",            "categories": "100",
      "query": "nebula galaxy space"},
+    {"key": "ocean",   "name": "海洋",     "q": "ocean sea",        "categories": "100",
+     "query": "ocean waves sea"},
+    {"key": "forest",  "name": "森林",     "q": "forest",           "categories": "100",
+     "query": "forest trees"},
+    {"key": "flowers", "name": "花卉",     "q": "flowers",          "categories": "100",
+     "query": "flowers"},
+    {"key": "food",    "name": "美食",     "q": "food",             "categories": "100",
+     "query": "food photography"},
+    {"key": "sports",  "name": "运动",     "q": "sports",           "categories": "100",
+     "query": "sports action"},
+    {"key": "tech",    "name": "科技",     "q": "technology",       "categories": "100",
+     "query": "technology"},
+    {"key": "abstract", "name": "抽象",    "q": "abstract",         "categories": "100",
+     "query": "abstract art"},
+    {"key": "minimal", "name": "极简",     "q": "minimalism",       "categories": "100",
+     "query": "minimal"},
     {"key": "top",     "name": "精选壁纸", "q": "",                 "categories": "111",
      "sorting": "toplist", "query": "landscape wallpaper"},
 ]
@@ -83,6 +116,7 @@ DEFAULT_CONFIG = {
     "save_dir": os.environ.get("IMAGE_SCRAPER_SAVE_DIR")
     or os.path.join(BASE_DIR, "images"),
     "subdir_by_category": True,
+    "concurrency": 8,
     "ui_password": "",
     "openlist": {
         "url": "",
@@ -251,6 +285,58 @@ class ImageLinkParser(HTMLParser):
             self.images.extend(re.findall(r"url\(\s*['\"]?([^'\")]+)['\"]?\s*\)", data))
 
 
+def image_dimensions(data):
+    """从图片文件头解析 (宽, 高)，解析不了返回 None。支持 PNG/JPEG/GIF/WebP/BMP。"""
+    try:
+        if data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) >= 24:
+            return (int.from_bytes(data[16:20], "big"),
+                    int.from_bytes(data[20:24], "big"))
+        if data[:6] in (b"GIF87a", b"GIF89a") and len(data) >= 10:
+            return (int.from_bytes(data[6:8], "little"),
+                    int.from_bytes(data[8:10], "little"))
+        if data[:2] == b"BM" and len(data) >= 26:
+            return (abs(int.from_bytes(data[18:22], "little", signed=True)),
+                    abs(int.from_bytes(data[22:26], "little", signed=True)))
+        if data[:4] == b"RIFF" and data[8:12] == b"WEBP" and len(data) >= 30:
+            kind = data[12:16]
+            if kind == b"VP8X":
+                return (int.from_bytes(data[24:27], "little") + 1,
+                        int.from_bytes(data[27:30], "little") + 1)
+            if kind == b"VP8 ":
+                return (int.from_bytes(data[26:28], "little") & 0x3FFF,
+                        int.from_bytes(data[28:30], "little") & 0x3FFF)
+            if kind == b"VP8L":
+                bits = int.from_bytes(data[21:25], "little")
+                return ((bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1)
+            return None
+        if data[:2] == b"\xff\xd8":  # JPEG：扫描 SOF 标记
+            i = 2
+            while i + 9 < len(data):
+                if data[i] != 0xFF:
+                    i += 1
+                    continue
+                marker = data[i + 1]
+                if marker in (0xC0, 0xC1, 0xC2):
+                    return (int.from_bytes(data[i + 7:i + 9], "big"),
+                            int.from_bytes(data[i + 5:i + 7], "big"))
+                if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7:
+                    i += 2
+                    continue
+                i += 2 + int.from_bytes(data[i + 2:i + 4], "big")
+    except Exception:
+        return None
+    return None
+
+
+def resolution_ok(width, height, min_w, min_h):
+    """清晰度是否达标：长边 >= min_w 且短边 >= min_h（横竖图都算）。"""
+    if not min_w and not min_h:
+        return True
+    if not width or not height:
+        return True  # 尺寸未知不拦截
+    return max(width, height) >= min_w and min(width, height) >= min_h
+
+
 def collect_from_url(start_url, depth, log, max_pages=50):
     """从网页抓图片地址，返回 [(url, referer)]。"""
     start_host = urlparse(start_url).netloc
@@ -303,7 +389,8 @@ def collect_from_url(start_url, depth, log, max_pages=50):
     return image_urls
 
 
-def _wallhaven(preset, keyword, sorting, count, min_size_kb, log):
+def _wallhaven(preset, keyword, sorting, count, min_size_kb, log,
+               min_w=0, min_h=0):
     q = keyword or (preset or {}).get("q", "")
     categories = (preset or {}).get("categories", "111")
     sorting = sorting or (preset or {}).get("sorting", "relevance")
@@ -320,6 +407,9 @@ def _wallhaven(preset, keyword, sorting, count, min_size_kb, log):
         for it in items:
             if min_size_kb and it.get("file_size", 0) < min_size_kb * 1024:
                 continue
+            if not resolution_ok(it.get("dimension_x"), it.get("dimension_y"),
+                                 min_w, min_h):
+                continue
             results.append((it["path"], "https://wallhaven.cc/"))
             if len(results) >= count:
                 break
@@ -332,7 +422,8 @@ def _wallhaven(preset, keyword, sorting, count, min_size_kb, log):
     return results
 
 
-def _openverse(preset, keyword, sorting, count, min_size_kb, log):
+def _openverse(preset, keyword, sorting, count, min_size_kb, log,
+               min_w=0, min_h=0):
     q = keyword or (preset or {}).get("query", "")
     results, page = [], 1
     while len(results) < count and page <= 10:
@@ -349,6 +440,9 @@ def _openverse(preset, keyword, sorting, count, min_size_kb, log):
                 continue
             if min_size_kb and (it.get("filesize") or 0) < min_size_kb * 1024:
                 continue
+            if not resolution_ok(it.get("width"), it.get("height"),
+                                 min_w, min_h):
+                continue
             results.append((it["url"], "https://openverse.org/"))
             if len(results) >= count:
                 break
@@ -359,7 +453,8 @@ def _openverse(preset, keyword, sorting, count, min_size_kb, log):
     return results
 
 
-def _commons(preset, keyword, sorting, count, min_size_kb, log):
+def _commons(preset, keyword, sorting, count, min_size_kb, log,
+             min_w=0, min_h=0):
     q = keyword or (preset or {}).get("query", "")
     results, offset = [], 0
     while len(results) < count and offset < 500:
@@ -379,6 +474,9 @@ def _commons(preset, keyword, sorting, count, min_size_kb, log):
                 continue
             if min_size_kb and (ii.get("size") or 0) < min_size_kb * 1024:
                 continue
+            if not resolution_ok(ii.get("width"), ii.get("height"),
+                                 min_w, min_h):
+                continue
             url = ii.get("thumburl") or ii.get("url")
             if url:
                 results.append((url, "https://commons.wikimedia.org/"))
@@ -392,7 +490,8 @@ def _commons(preset, keyword, sorting, count, min_size_kb, log):
     return results
 
 
-def collect_from_category(preset, keyword, sorting, count, min_size_kb, log):
+def collect_from_category(preset, keyword, sorting, count, min_size_kb, log,
+                          min_w=0, min_h=0):
     """按分类/关键词搜索图片，多数据源自动兜底，返回 [(url, referer)]。"""
     sources = [("Wallhaven", _wallhaven),
                ("Openverse", _openverse),
@@ -400,7 +499,8 @@ def collect_from_category(preset, keyword, sorting, count, min_size_kb, log):
     for name, fn in sources:
         try:
             log(f"正在从 {name} 搜索…")
-            results = fn(preset, keyword, sorting, count, min_size_kb, log)
+            results = fn(preset, keyword, sorting, count, min_size_kb, log,
+                         min_w, min_h)
         except Exception as e:
             log(f"{name} 不可用（{e}），换下一个数据源")
             continue
@@ -553,15 +653,26 @@ def run_crawl_task(task, opts):
             save_dir = save_root
         os.makedirs(save_dir, exist_ok=True)
 
+        min_w, min_h = opts.get("min_w", 0), opts.get("min_h", 0)
         if opts["mode"] == "category":
             preset = next((c for c in CATEGORIES
                            if c["key"] == opts.get("category")), None)
-            images = collect_from_category(
+            found = collect_from_category(
                 preset, opts.get("keyword", ""), opts.get("sorting", ""),
-                opts.get("count", 24), opts.get("min_size_kb", 0), task.log)
+                opts.get("count", 24), opts.get("min_size_kb", 0), task.log,
+                min_w, min_h)
+            images = [(u, ref, None) for u, ref in found]
         else:
-            images = collect_from_url(opts["url"], opts.get("depth", 0),
-                                      task.log)
+            images, seen_urls = [], set()
+            for page_url in opts.get("urls") or [opts["url"]]:
+                host = urlparse(page_url).netloc
+                task.log(f"爬取 {page_url}")
+                for u, ref in collect_from_url(page_url,
+                                               opts.get("depth", 0),
+                                               task.log):
+                    if u not in seen_urls:
+                        seen_urls.add(u)
+                        images.append((u, ref, host))
             if opts.get("count"):
                 images = images[:opts["count"]]
 
@@ -578,7 +689,13 @@ def run_crawl_task(task, opts):
         saved_files = []
 
         def download_one(item):
-            url, referer = item
+            url, referer, item_subdir = item
+            sub = item_subdir if item_subdir is not None else subdir
+            if cfg.get("subdir_by_category") and sub:
+                item_dir = os.path.join(save_root, sub)
+            else:
+                item_dir = save_root
+            os.makedirs(item_dir, exist_ok=True)
             try:
                 data, ctype, _ = fetch(url, referer=referer, timeout=30)
             except (URLError, HTTPError, OSError) as e:
@@ -597,6 +714,14 @@ def run_crawl_task(task, opts):
                     task.skipped += 1
                     task.done += 1
                 return f"跳过（太小 {len(data)//1024}KB）{url}"
+            if min_w or min_h:
+                dims = image_dimensions(data)
+                if dims and not resolution_ok(dims[0], dims[1], min_w, min_h):
+                    with state_lock:
+                        task.skipped += 1
+                        task.done += 1
+                    return (f"跳过（清晰度 {dims[0]}x{dims[1]} "
+                            f"低于 {min_w}x{min_h}）{url}")
             digest = hashlib.md5(data).hexdigest()
             name = safe_filename(url, ctype)
             if allowed and os.path.splitext(name)[1] not in allowed:
@@ -610,11 +735,12 @@ def run_crawl_task(task, opts):
                     task.done += 1
                     return f"跳过（内容重复）{name}"
                 seen_hashes.add(digest)
-                if name in used_names or os.path.exists(os.path.join(save_dir, name)):
+                if (name in used_names
+                        or os.path.exists(os.path.join(item_dir, name))):
                     root, e = os.path.splitext(name)
                     name = f"{root}_{digest[:8]}{e}"
                 used_names.add(name)
-            path = os.path.join(save_dir, name)
+            path = os.path.join(item_dir, name)
             try:
                 with open(path, "wb") as f:
                     f.write(data)
@@ -629,7 +755,9 @@ def run_crawl_task(task, opts):
                 saved_files.append(path)
             return f"完成 {name} ({len(data)/1024:.0f}KB)"
 
-        with ThreadPoolExecutor(max_workers=8) as pool:
+        workers = max(1, min(int(cfg.get("concurrency") or 8), 64))
+        task.log(f"下载并发数 {workers}")
+        with ThreadPoolExecutor(max_workers=workers) as pool:
             for fut in as_completed([pool.submit(download_one, it)
                                      for it in images]):
                 task.log(fut.result())
@@ -640,18 +768,24 @@ def run_crawl_task(task, opts):
             if not (ol_cfg.get("url") and ol_cfg.get("username")):
                 task.log("未配置 OpenList，跳过上传")
             else:
-                remote_dir = ol_cfg.get("remote_dir", "/images").rstrip("/")
-                if cfg.get("subdir_by_category") and subdir:
-                    remote_dir = remote_dir + "/" + subdir
+                base_remote = ol_cfg.get("remote_dir", "/images").rstrip("/")
                 client = OpenListClient(ol_cfg["url"], ol_cfg["username"],
                                         ol_cfg["password"])
                 try:
                     client.login()
-                    client.ensure_dir(remote_dir)
                     task.log(f"开始上传 {len(saved_files)} 个文件到 "
-                             f"OpenList {remote_dir}")
+                             f"OpenList {base_remote}")
+                    ensured = set()
                     for path in saved_files:
+                        rel_dir = os.path.relpath(os.path.dirname(path),
+                                                  save_root)
+                        remote_dir = base_remote
+                        if rel_dir != ".":
+                            remote_dir += "/" + rel_dir.replace(os.sep, "/")
                         try:
+                            if remote_dir not in ensured:
+                                client.ensure_dir(remote_dir)
+                                ensured.add(remote_dir)
                             client.upload_file(path, remote_dir)
                             task.uploaded += 1
                             task.log(f"已上传 {os.path.basename(path)}")
@@ -828,6 +962,12 @@ class Handler(BaseHTTPRequestHandler):
             CONFIG["save_dir"] = body["save_dir"]
         if "subdir_by_category" in body:
             CONFIG["subdir_by_category"] = bool(body["subdir_by_category"])
+        if "concurrency" in body:
+            try:
+                CONFIG["concurrency"] = max(
+                    1, min(int(body["concurrency"]), 64))
+            except (TypeError, ValueError):
+                pass
         if "ui_password" in body:
             CONFIG["ui_password"] = body["ui_password"] or ""
         ol = body.get("openlist") or {}
@@ -854,6 +994,10 @@ class Handler(BaseHTTPRequestHandler):
             "upload": bool(body.get("upload",
                                     CONFIG["openlist"].get("auto_upload"))),
         }
+        res = (body.get("resolution") or "").strip().lower()
+        m = re.match(r"^(\d+)x(\d+)$", res)
+        if m:
+            opts["min_w"], opts["min_h"] = int(m.group(1)), int(m.group(2))
         ext = (body.get("ext") or "").strip()
         if ext:
             opts["allowed_exts"] = {"." + e.strip().lower().lstrip(".")
@@ -869,14 +1013,28 @@ class Handler(BaseHTTPRequestHandler):
             opts["subdir"] = re.sub(r'[\\/:*?"<>|\s]+', "_", name)
             title = f"分类爬取 · {name} × {opts['count']}"
         else:
-            url = (body.get("url") or "").strip()
-            if not url:
+            raw = body.get("urls")
+            if isinstance(raw, str):
+                raw = raw.splitlines()
+            if not raw:
+                raw = (body.get("url") or "").splitlines()
+            urls = []
+            for line in raw:
+                u = (line or "").strip()
+                if not u:
+                    continue
+                if not urlparse(u).scheme:
+                    u = "https://" + u
+                if u not in urls:
+                    urls.append(u)
+            if not urls:
                 return self.send_json({"error": "请填写网址"}, 400)
-            if not urlparse(url).scheme:
-                url = "https://" + url
-            opts["url"] = url
-            opts["subdir"] = urlparse(url).netloc
-            title = f"网址爬取 · {urlparse(url).netloc}"
+            opts["urls"] = urls[:50]
+            opts["subdir"] = ""
+            if len(urls) == 1:
+                title = f"网址爬取 · {urlparse(urls[0]).netloc}"
+            else:
+                title = f"网址爬取 · {len(opts['urls'])} 个网址"
         task = start_task(title, opts)
         return self.send_json({"ok": True, "task_id": task.id})
 
@@ -1000,7 +1158,7 @@ background:#14161a;color:#e8eaed;margin:0;padding:20px}
 font-size:14px;background:#14161a}
 .chip.on{background:#4f8cff;border-color:#4f8cff;color:#fff}
 label{display:block;font-size:12px;color:#9aa3ad;margin:10px 0 4px}
-input,select{width:100%;padding:9px;border:1px solid #3a3f47;border-radius:8px;
+input,select,textarea{width:100%;padding:9px;border:1px solid #3a3f47;border-radius:8px;
 background:#14161a;color:#e8eaed;font-size:14px}
 .row{display:flex;gap:10px}.row>div{flex:1}
 button{padding:10px 18px;border:0;border-radius:8px;background:#4f8cff;color:#fff;
@@ -1015,9 +1173,9 @@ button.ghost{background:#2c3038}button:active{opacity:.85}
 max-height:130px;overflow:auto;white-space:pre-wrap;margin-top:8px}
 .badge{font-size:12px;padding:2px 8px;border-radius:99px;background:#2c3038}
 .badge.run{background:#8a6d1a}.badge.done{background:#1d5c38}.badge.fail{background:#7a2b27}
-.gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;margin-top:12px}
+.gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(var(--thumb-w,150px),1fr));gap:10px;margin-top:12px}
 .gallery figure{margin:0;background:#1e2126;border:1px solid #2c3038;border-radius:10px;overflow:hidden}
-.gallery img{width:100%;height:110px;object-fit:cover;display:block;background:#0d0f12}
+.gallery img{width:100%;height:var(--thumb-h,110px);object-fit:cover;display:block;background:#0d0f12}
 .gallery figcaption{font-size:11px;color:#9aa3ad;padding:6px 8px;white-space:nowrap;
 overflow:hidden;text-overflow:ellipsis}
 .hint{font-size:12px;color:#7d8590;margin-top:8px;line-height:1.6}
@@ -1038,11 +1196,16 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
         <option value="date_added">最新</option></select></div>
       <div><label>最小大小 KB</label><input id="minsize" type="number" value="0" min="0"></div>
     </div>
+    <label>清晰度（长边×短边，横竖图都算）</label><select id="catRes"><option value="">不限</option><option value="1280x720">HD ≥1280×720</option>
+        <option value="1920x1080">Full HD ≥1920×1080</option>
+        <option value="2560x1440">2K ≥2560×1440</option>
+        <option value="3840x2160">4K ≥3840×2160</option></select>
     <label class="check"><input type="checkbox" id="catUpload"> 下载后自动上传到 OpenList</label>
     <button onclick="crawlCategory()">开始爬取</button>
   </div>
   <div class="card"><h2>网址爬取</h2>
-    <label>网页地址</label><input id="url" placeholder="https://example.com/gallery">
+    <label>网页地址（每行一个，可填多个）</label>
+    <textarea id="url" rows="3" placeholder="https://example.com/gallery&#10;https://another.com/photos"></textarea>
     <div class="row">
       <div><label>爬取深度（跟随同域名链接）</label>
         <select id="depth"><option value="0">0 · 只抓当前页</option>
@@ -1050,6 +1213,10 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
         <option value="3">3 层</option></select></div>
       <div><label>最多下载</label><input id="urlCount" type="number" value="100" min="1" max="500"></div>
     </div>
+    <label>清晰度（长边×短边，横竖图都算）</label><select id="urlRes"><option value="">不限</option><option value="1280x720">HD ≥1280×720</option>
+        <option value="1920x1080">Full HD ≥1920×1080</option>
+        <option value="2560x1440">2K ≥2560×1440</option>
+        <option value="3840x2160">4K ≥3840×2160</option></select>
     <label>只下指定格式（逗号分隔，留空不限）</label>
     <input id="ext" placeholder="jpg,png,webp">
     <label class="check"><input type="checkbox" id="urlUpload"> 下载后自动上传到 OpenList</label>
@@ -1058,6 +1225,8 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
   <div class="card"><h2>保存设置</h2>
     <label>本地保存目录</label><input id="saveDir">
     <label class="check"><input type="checkbox" id="subdir"> 按分类 / 网站分子目录保存</label>
+    <label>下载并发数（1-64，越大越快，也越容易被对方限流）</label>
+    <input id="concurrency" type="number" value="8" min="1" max="64">
     <label>UI 访问密码（留空不设，公网暴露时建议设置）</label>
     <input id="uiPassword" type="password" placeholder="留空不设密码">
     <button class="ghost" onclick="saveSettings()">保存设置</button>
@@ -1080,7 +1249,12 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
 <h2 style="font-size:15px;color:#9db4d8;margin:22px 0 4px">任务</h2>
 <div id="tasks"><div class="hint">暂无任务</div></div>
 <h2 style="font-size:15px;color:#9db4d8;margin:22px 0 4px">已下载图片
-  <button class="ghost" style="margin:0 0 0 10px;padding:5px 12px" onclick="loadFiles()">刷新</button></h2>
+  <button class="ghost" style="margin:0 0 0 10px;padding:5px 12px" onclick="loadFiles()">刷新</button>
+  <select id="thumbSize" onchange="applyThumbSize(this.value)"
+    style="width:auto;display:inline-block;margin-left:10px;padding:5px 8px;font-size:13px">
+    <option value="s">图标：小</option><option value="m">图标：中</option>
+    <option value="l">图标：大</option><option value="xl">图标：特大</option>
+  </select></h2>
 <div class="gallery" id="gallery"></div>
 </div><div id="toast"></div>
 <script>
@@ -1093,6 +1267,7 @@ return r.json()}
 async function loadConfig(){const c=await api('/api/config');
 document.getElementById('saveDir').value=c.save_dir;
 document.getElementById('subdir').checked=c.subdir_by_category;
+document.getElementById('concurrency').value=c.concurrency||8;
 document.getElementById('olUrl').value=c.openlist.url||'';
 document.getElementById('olUser').value=c.openlist.username||'';
 document.getElementById('olPass').value=c.openlist.password||'';
@@ -1109,6 +1284,7 @@ d.onclick=()=>{curCat=cat.key;document.querySelectorAll('.chip')
 async function saveSettings(){await api('/api/config',{
 save_dir:document.getElementById('saveDir').value,
 subdir_by_category:document.getElementById('subdir').checked,
+concurrency:+document.getElementById('concurrency').value||8,
 ui_password:document.getElementById('uiPassword').value,
 openlist:{url:document.getElementById('olUrl').value,
 username:document.getElementById('olUser').value,
@@ -1124,10 +1300,12 @@ category:curCat,keyword:document.getElementById('keyword').value,
 count:+document.getElementById('count').value,
 sorting:document.getElementById('sorting').value,
 min_size_kb:+document.getElementById('minsize').value,
+resolution:document.getElementById('catRes').value,
 upload:document.getElementById('catUpload').checked});
 toast(r.ok?'任务已开始':'失败：'+(r.error||''));loadTasks()}
 async function crawlUrl(){const r=await api('/api/crawl',{mode:'url',
-url:document.getElementById('url').value,
+urls:document.getElementById('url').value.split('\n'),
+resolution:document.getElementById('urlRes').value,
 depth:+document.getElementById('depth').value,
 count:+document.getElementById('urlCount').value,
 ext:document.getElementById('ext').value,
@@ -1154,6 +1332,12 @@ document.getElementById('gallery').innerHTML=files.map(f=>
 <img loading="lazy" src="/files/${encodeURIComponent(f.rel)}"></a>
 <figcaption title="${esc(f.rel)}">${esc(f.rel)} · ${f.size_kb}KB</figcaption></figure>`
 ).join('')||'<div class="hint">还没有图片</div>'}
+function applyThumbSize(v){const sizes={s:[100,72],m:[150,110],l:[220,160],xl:[320,230]};
+const s=sizes[v]||sizes.m;const g=document.getElementById('gallery');
+g.style.setProperty('--thumb-w',s[0]+'px');g.style.setProperty('--thumb-h',s[1]+'px');
+try{localStorage.setItem('thumbSize',v)}catch(e){}}
+(function(){let v='m';try{v=localStorage.getItem('thumbSize')||'m'}catch(e){}
+document.getElementById('thumbSize').value=v;applyThumbSize(v)})();
 loadConfig();loadTasks();loadFiles();
 setInterval(()=>{loadTasks()},2000);
 setInterval(()=>{loadFiles()},15000);
