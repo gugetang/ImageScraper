@@ -90,6 +90,7 @@ DEFAULT_CONFIG = {
         "password": "",
         "remote_dir": "/images",
         "auto_upload": False,
+        "delete_after_upload": False,
     },
 }
 
@@ -654,6 +655,9 @@ def run_crawl_task(task, opts):
                             client.upload_file(path, remote_dir)
                             task.uploaded += 1
                             task.log(f"已上传 {os.path.basename(path)}")
+                            if ol_cfg.get("delete_after_upload"):
+                                os.remove(path)
+                                task.log(f"已删除本地 {os.path.basename(path)}")
                         except Exception as e:
                             task.log(f"上传失败 {os.path.basename(path)} ({e})")
                 except Exception as e:
@@ -834,6 +838,9 @@ class Handler(BaseHTTPRequestHandler):
             CONFIG["openlist"]["password"] = ol["password"]
         if "auto_upload" in ol:
             CONFIG["openlist"]["auto_upload"] = bool(ol["auto_upload"])
+        if "delete_after_upload" in ol:
+            CONFIG["openlist"]["delete_after_upload"] = bool(
+                ol["delete_after_upload"])
         save_config(CONFIG)
         os.makedirs(CONFIG["save_dir"], exist_ok=True)
 
@@ -923,6 +930,10 @@ class Handler(BaseHTTPRequestHandler):
                         task.uploaded += 1
                         task.ok += 1
                         task.log(f"已上传 {f['rel']}")
+                        if ol.get("delete_after_upload"):
+                            os.remove(os.path.join(CONFIG["save_dir"],
+                                                   f["rel"]))
+                            task.log(f"已删除本地 {f['rel']}")
                     except Exception as e:
                         task.failed += 1
                         task.log(f"上传失败 {f['rel']} ({e})")
@@ -1059,6 +1070,7 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     </div>
     <label>云盘远程目录</label><input id="olDir" placeholder="/images">
     <label class="check"><input type="checkbox" id="olAuto"> 爬取后默认自动上传</label>
+    <label class="check"><input type="checkbox" id="olDelete"> 上传成功后删除本地文件</label>
     <button class="ghost" onclick="testOpenList()">测试连接</button>
     <button class="ghost" onclick="saveSettings()">保存设置</button>
     <button onclick="uploadAll()">上传全部已下载图片</button>
@@ -1086,6 +1098,7 @@ document.getElementById('olUser').value=c.openlist.username||'';
 document.getElementById('olPass').value=c.openlist.password||'';
 document.getElementById('olDir').value=c.openlist.remote_dir||'/images';
 document.getElementById('olAuto').checked=c.openlist.auto_upload;
+document.getElementById('olDelete').checked=c.openlist.delete_after_upload;
 document.getElementById('catUpload').checked=c.openlist.auto_upload;
 document.getElementById('urlUpload').checked=c.openlist.auto_upload;
 const box=document.getElementById('cats');box.innerHTML='';
@@ -1101,7 +1114,8 @@ openlist:{url:document.getElementById('olUrl').value,
 username:document.getElementById('olUser').value,
 password:document.getElementById('olPass').value,
 remote_dir:document.getElementById('olDir').value,
-auto_upload:document.getElementById('olAuto').checked}});toast('设置已保存')}
+auto_upload:document.getElementById('olAuto').checked,
+delete_after_upload:document.getElementById('olDelete').checked}});toast('设置已保存')}
 async function testOpenList(){await saveSettings();
 const r=await api('/api/openlist/test',{});
 toast(r.ok?'OpenList 连接成功':'连接失败：'+(r.error||''))}
