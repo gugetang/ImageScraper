@@ -121,6 +121,7 @@ DEFAULT_CONFIG = {
     "custom_categories": [],
     "hidden_categories": [],
     "ui_prefs": {},
+    "ui_username": "admin",
     "ui_password": "",
     "openlist": {
         "url": "",
@@ -1147,7 +1148,9 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == "/api/login":
             body = self.read_json()
-            if body.get("password") == CONFIG.get("ui_password"):
+            if (body.get("username") == CONFIG.get("ui_username", "admin")
+                    and body.get("password")
+                    == CONFIG.get("ui_password")):
                 token = secrets.token_urlsafe(24)
                 SESSIONS.add(token)
                 self.send_response(200)
@@ -1157,7 +1160,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(b'{"ok":true}')
                 return
-            return self.send_json({"error": "密码错误"}, 401)
+            return self.send_json({"error": "用户名或密码错误"}, 401)
         if not self.authed():
             return self.send_json({"error": "unauthorized"}, 401)
 
@@ -1214,6 +1217,8 @@ class Handler(BaseHTTPRequestHandler):
                     1, min(int(body["concurrency"]), 64))
             except (TypeError, ValueError):
                 pass
+        if (body.get("ui_username") or "").strip():
+            CONFIG["ui_username"] = body["ui_username"].strip()
         if body.get("ui_password_clear"):
             CONFIG["ui_password"] = ""
         elif body.get("ui_password"):
@@ -1467,13 +1472,15 @@ background:#14161a;color:#e8eaed;box-sizing:border-box}
 button{width:100%;padding:10px;border:0;border-radius:8px;background:#4f8cff;
 color:#fff;font-size:15px;cursor:pointer}</style></head><body>
 <div class="box"><h3 style="margin:0">图片爬取工具</h3>
-<input type="password" id="pw" placeholder="访问密码">
+<input id="un" placeholder="用户名" autocomplete="username">
+<input type="password" id="pw" placeholder="密码" autocomplete="current-password">
 <button onclick="login()">登录</button><p id="err" style="color:#ff7b72"></p></div>
 <script>async function login(){const r=await fetch('/api/login',{method:'POST',
 headers:{'Content-Type':'application/json'},
-body:JSON.stringify({password:document.getElementById('pw').value})});
-if(r.ok)location.reload();else document.getElementById('err').textContent='密码错误';}
-document.getElementById('pw').addEventListener('keydown',e=>{if(e.key==='Enter')login()});
+body:JSON.stringify({username:document.getElementById('un').value.trim(),
+password:document.getElementById('pw').value})});
+if(r.ok)location.reload();else document.getElementById('err').textContent='用户名或密码错误';}
+['un','pw'].forEach(id=>document.getElementById(id).addEventListener('keydown',e=>{if(e.key==='Enter')login()}));
 </script></body></html>"""
 
 UI_HTML = r"""<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
@@ -1587,7 +1594,9 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     <label class="check"><input type="checkbox" id="dedupe"> 去重：跳过已下载图片（重启服务也有效）</label>
     <label>下载并发数（1-64，越大越快，也越容易被对方限流）</label>
     <input id="concurrency" type="number" value="8" min="1" max="64">
-    <label>UI 访问密码（公网暴露时建议设置）</label>
+    <label>UI 登录用户名</label>
+    <input id="uiUsername" placeholder="admin">
+    <label>UI 登录密码（公网暴露时建议设置）</label>
     <input id="uiPassword" type="password" placeholder="留空不修改">
     <button class="ghost" onclick="saveSettings()">保存设置</button>
     <button class="ghost" onclick="clearUiPassword()">清除 UI 密码</button>
@@ -1642,6 +1651,7 @@ document.getElementById('dedupe').checked=c.dedupe!==false;
 document.getElementById('olUrl').value=c.openlist.url||'';
 document.getElementById('olUser').value=c.openlist.username||'';
 document.getElementById('olPass').value=c.openlist.password||'';
+document.getElementById('uiUsername').value=c.ui_username||'admin';
 document.getElementById('uiPassword').placeholder=c.ui_password?'已设置，留空不修改':'未设置，填了保存即生效';
 document.getElementById('olDir').value=c.openlist.remote_dir||'/images';
 document.getElementById('olDelete').checked=c.openlist.delete_after_upload;
@@ -1695,6 +1705,7 @@ save_dir:document.getElementById('saveDir').value,
 subdir_by_category:document.getElementById('subdir').checked,
 concurrency:+document.getElementById('concurrency').value||8,
 dedupe:document.getElementById('dedupe').checked,
+ui_username:document.getElementById('uiUsername').value,
 ui_password:document.getElementById('uiPassword').value,
 openlist:{url:document.getElementById('olUrl').value,
 username:document.getElementById('olUser').value,
