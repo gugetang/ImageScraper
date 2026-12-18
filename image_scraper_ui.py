@@ -748,6 +748,10 @@ class Task:
         self.skipped = 0
         self.failed = 0
         self.uploaded = 0
+        self.upload_total = 0
+        self.upload_done = 0
+        self.upload_failed = 0
+        self.upload_skipped = 0
         self.logs = []
         self.created_at = time.strftime("%H:%M:%S")
         self.lock = threading.Lock()
@@ -783,7 +787,10 @@ class Task:
                            and self.paused else self.status),
                 "total": self.total, "done": self.done, "ok": self.ok,
                 "skipped": self.skipped, "failed": self.failed,
-                "uploaded": self.uploaded, "logs": list(self.logs[-30:]),
+                "uploaded": self.uploaded, "upload_total": self.upload_total,
+                "upload_done": self.upload_done,
+                "upload_failed": self.upload_failed,
+                "upload_skipped": self.upload_skipped, "logs": list(self.logs[-30:]),
                 "urls": [dict(u) for u in self.urls],
                 "current": self.current,
                 "created_at": self.created_at,
@@ -1019,9 +1026,14 @@ def run_crawl_task(task, opts):
         # 上传到 OpenList
         ol_cfg = cfg.get("openlist", {})
         if opts.get("upload") and saved_files:
+            task.upload_total = len(saved_files)
             if not ol_cfg.get("enabled", True):
+                task.upload_skipped = len(saved_files)
+                task.upload_done = len(saved_files)
                 task.log("OpenList 已关闭，跳过上传")
             elif not (ol_cfg.get("url") and ol_cfg.get("username")):
+                task.upload_skipped = len(saved_files)
+                task.upload_done = len(saved_files)
                 task.log("未配置 OpenList，跳过上传")
             else:
                 base_remote = ol_cfg.get("remote_dir", "/images").rstrip("/")
@@ -1045,6 +1057,7 @@ def run_crawl_task(task, opts):
                                 ensured.add(remote_dir)
                             client.upload_file(path, remote_dir)
                             task.uploaded += 1
+                            task.upload_done += 1
                             task.log(f"已上传 {os.path.basename(path)}")
                             if ol_cfg.get("delete_after_upload"):
                                 os.remove(path)
@@ -1056,6 +1069,8 @@ def run_crawl_task(task, opts):
                                             info["uploaded"] = True
                                 task.log(f"已删除本地 {os.path.basename(path)}")
                         except Exception as e:
+                            task.upload_failed += 1
+                            task.upload_done += 1
                             task.log(f"上传失败 {os.path.basename(path)} ({e})")
                 except Exception as e:
                     task.log(f"OpenList 连接失败 ({e})")
@@ -1709,6 +1724,7 @@ class Handler(BaseHTTPRequestHandler):
 
         task = Task(f"上传到 OpenList × {len(files)}")
         task.total = len(files)
+        task.upload_total = len(files)
         with TASKS_LOCK:
             TASKS.insert(0, task)
             del TASKS[20:]
@@ -1729,6 +1745,7 @@ class Handler(BaseHTTPRequestHandler):
                             os.path.join(CONFIG["save_dir"], f["rel"]),
                             remote_dir)
                         task.uploaded += 1
+                        task.upload_done += 1
                         task.ok += 1
                         task.log(f"已上传 {f['rel']}")
                         if ol.get("delete_after_upload"):
@@ -1738,6 +1755,8 @@ class Handler(BaseHTTPRequestHandler):
                             task.log(f"已删除本地 {f['rel']}")
                     except Exception as e:
                         task.failed += 1
+                        task.upload_failed += 1
+                        task.upload_done += 1
                         task.log(f"上传失败 {f['rel']} ({e})")
                     task.done += 1
                 task.status = "done"
@@ -2426,8 +2445,8 @@ t.status==='paused'?
 return `<div class="task"><div style="display:flex;justify-content:space-between">
 <b>${esc(t.title)}</b>${badge}</div>${t.current&&(t.status==='running'||t.status==='paused')?`<div class="hint" style="color:#2ecc71">${esc(t.current)}</div>`:''}
 <div class="bar"><i style="width:${pct}%"></i></div>
-<div style="font-size:12px;color:#9aa3ad">${t.done}/${t.total} · 成功 ${t.ok} ·
-跳过 ${t.skipped} · 失败 ${t.failed} · 已上传 ${t.uploaded} · ${t.created_at}</div>
+<div style="font-size:12px;color:#9aa3ad">下载图片 ${t.done}/${t.total} · 下载成功 ${t.ok} · 跳过 ${t.skipped} · 失败 ${t.failed}</div>
+<div style="font-size:12px;color:#9aa3ad">上传图片 ${t.upload_done||0}/${t.upload_total||0} · 上传成功 ${t.uploaded} · 跳过 ${t.upload_skipped||0} · 失败 ${t.upload_failed||0} · ${t.created_at}</div>
 <div class="logs">${esc(t.logs.join('\n'))}</div>${ctrl}</div>`}).join('')}
 async function togglePauseLatest(){
 const tasks=await api('/api/tasks');
