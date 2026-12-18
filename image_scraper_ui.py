@@ -118,6 +118,7 @@ DEFAULT_CONFIG = {
     "subdir_by_category": True,
     "concurrency": 8,
     "dedupe": True,
+    "custom_categories": [],
     "ui_password": "",
     "openlist": {
         "url": "",
@@ -161,6 +162,19 @@ def save_config(cfg):
 
 
 CONFIG = load_config()
+
+
+def all_categories():
+    """内置分类 + 用户自定义分类。"""
+    cats = [dict(c) for c in CATEGORIES]
+    for c in CONFIG.get("custom_categories") or []:
+        if c.get("key") and c.get("name"):
+            cats.append({"key": c["key"], "name": c["name"],
+                         "q": c.get("q") or c["name"],
+                         "categories": "111",
+                         "query": c.get("q") or c["name"],
+                         "custom": True})
+    return cats
 
 # ---------------------------------------------------------------- 通用下载
 
@@ -740,7 +754,7 @@ def run_crawl_task(task, opts):
         if opts["mode"] == "category":
             keyword = opts.get("keyword", "")
             keys = opts.get("categories") or [opts.get("category")]
-            presets = [c for c in CATEGORIES if c["key"] in keys]
+            presets = [c for c in all_categories() if c["key"] in keys]
             if keyword or not presets:
                 found = collect_from_category(
                     presets[0] if presets else None, keyword,
@@ -1018,7 +1032,7 @@ class Handler(BaseHTTPRequestHandler):
             cfg = json.loads(json.dumps(CONFIG))
             if cfg["openlist"].get("password"):
                 cfg["openlist"]["password"] = "********"
-            cfg["categories"] = CATEGORIES
+            cfg["categories"] = all_categories()
             return self.send_json(cfg)
         if path == "/api/tasks":
             with TASKS_LOCK:
@@ -1085,6 +1099,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.handle_upload(body)
         if path == "/api/delete":
             return self.handle_delete(body)
+        if path == "/api/categories":
+            return self.handle_categories(body)
         return self.send_json({"error": "not found"}, 404)
 
     def update_config(self, body):
@@ -1139,7 +1155,7 @@ class Handler(BaseHTTPRequestHandler):
             keys = body.get("categories")
             if not isinstance(keys, list) or not keys:
                 keys = [body.get("category")]
-            presets = [c for c in CATEGORIES if c["key"] in keys]
+            presets = [c for c in all_categories() if c["key"] in keys]
             if not keyword and not presets:
                 return self.send_json({"error": "请选择分类"}, 400)
             opts["categories"] = [c["key"] for c in presets]
@@ -1153,7 +1169,7 @@ class Handler(BaseHTTPRequestHandler):
                 opts["subdir"] = ""
                 if len(presets) == 1:
                     name = presets[0]["name"]
-                elif len(presets) == len(CATEGORIES):
+                elif len(presets) == len(all_categories()):
                     name = f"全部{len(presets)}个分类"
                 else:
                     name = "+".join(c["name"] for c in presets[:4])
@@ -1200,6 +1216,33 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"ok": True})
         except Exception as e:
             return self.send_json({"ok": False, "error": str(e)})
+
+    def handle_categories(self, body):
+        """添加 / 删除自定义分类，保存在配置里，重启不丢。"""
+        action = body.get("action")
+        custom = CONFIG.setdefault("custom_categories", [])
+        if action == "add":
+            name = (body.get("name") or "").strip()[:20]
+            q = (body.get("q") or "").strip()[:60] or name
+            if not name:
+                return self.send_json({"error": "请填分类名称"}, 400)
+            if any(c["name"] == name for c in all_categories()):
+                return self.send_json({"error": "已有同名分类"}, 400)
+            key = "custom_" + hashlib.md5(
+                (name + str(time.time())).encode()).hexdigest()[:10]
+            custom.append({"key": key, "name": name, "q": q})
+            save_config(CONFIG)
+            return self.send_json({"ok": True, "key": key})
+        if action == "delete":
+            key = body.get("key") or ""
+            before = len(custom)
+            CONFIG["custom_categories"] = [
+                c for c in custom if c.get("key") != key]
+            if len(CONFIG["custom_categories"]) == before:
+                return self.send_json({"error": "只能删除自定义分类"}, 400)
+            save_config(CONFIG)
+            return self.send_json({"ok": True})
+        return self.send_json({"error": "未知操作"}, 400)
 
     def handle_delete(self, body):
         """删除本地已下载的图片（只删保存目录内的文件）。"""
@@ -1369,6 +1412,13 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
       <span class="hint" id="catHint" style="margin:0"></span>
     </div>
     <div class="chips" id="cats"></div>
+    <div class="row">
+      <div><label>新分类名称</label><input id="newCatName" placeholder="如：樱花"></div>
+      <div><label>搜索词（英文效果更好）</label><input id="newCatQ" placeholder="如：sakura cherry blossom"></div>
+      <div style="flex:0 0 auto"><label>&nbsp;</label>
+        <button class="ghost" style="margin:0" onclick="addCategory()">+ 添加分类</button></div>
+    </div>
+    <div class="hint">自定义分类右上角点 × 删除（不删已下载图片），保存在配置里重启不丢。</div>
     <label>或自定义关键词（英文效果更好，如 sunset, girl, nature）</label>
     <input id="keyword" placeholder="留空则用上面选中的分类">
     <div class="row">
@@ -1471,12 +1521,31 @@ document.getElementById('urlUpload').checked=c.openlist.auto_upload;
 allCats=c.categories;renderCats()}
 function renderCats(){const box=document.getElementById('cats');box.innerHTML='';
 allCats.forEach(cat=>{const d=document.createElement('div');
-d.className='chip'+(curCats.has(cat.key)?' on':'');d.textContent=cat.name;
+d.className='chip'+(curCats.has(cat.key)?' on':'');
+d.textContent=cat.name;
+if(cat.custom){const x=document.createElement('span');x.textContent=' ×';
+x.style.cssText='color:#ff7b72;font-weight:bold';
+x.title='删除这个分类';
+x.onclick=e=>{e.stopPropagation();deleteCategory(cat)};
+d.appendChild(x)}
 d.onclick=()=>{curCats.has(cat.key)?curCats.delete(cat.key):curCats.add(cat.key);
 renderCats()};box.appendChild(d)});
 document.getElementById('catHint').textContent='已选 '+curCats.size+' / '+allCats.length+' 个分类'}
 function selectAllCats(all){curCats=all?new Set(allCats.map(c=>c.key)):new Set();
 renderCats()}
+async function addCategory(){
+const name=document.getElementById('newCatName').value.trim();
+const q=document.getElementById('newCatQ').value.trim();
+if(!name){toast('请填分类名称');return}
+const r=await api('/api/categories',{action:'add',name:name,q:q});
+if(r.ok){toast('分类已添加');document.getElementById('newCatName').value='';
+document.getElementById('newCatQ').value='';curCats.add(r.key);loadConfig()}
+else toast('失败：'+(r.error||''))}
+async function deleteCategory(cat){
+if(!confirm('删除自定义分类「'+cat.name+'」？已下载图片不受影响'))return;
+const r=await api('/api/categories',{action:'delete',key:cat.key});
+if(r.ok){toast('已删除');curCats.delete(cat.key);loadConfig()}
+else toast('失败：'+(r.error||''))}
 async function saveSettings(){await api('/api/config',{
 save_dir:document.getElementById('saveDir').value,
 subdir_by_category:document.getElementById('subdir').checked,
