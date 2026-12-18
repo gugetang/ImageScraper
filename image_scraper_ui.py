@@ -1554,19 +1554,9 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
       <button class="ghost" style="margin:0;padding:6px 14px" onclick="selectAllCats(true)">全选</button>
       <button class="ghost" style="margin:0;padding:6px 14px" onclick="selectAllCats(false)">清空</button>
       <button class="ghost" style="margin:0;padding:6px 14px" id="editCatsBtn" onclick="toggleEditCats()">编辑分类</button>
-      <button class="ghost" style="margin:0;padding:6px 14px;display:none" id="restoreCatsBtn" onclick="restoreCats()">恢复内置分类</button>
       <span class="hint" id="catHint" style="margin:0"></span>
     </div>
     <div class="chips" id="cats"></div>
-    <div id="addCatBox" style="display:none">
-    <div class="row">
-      <div><label>新分类名称</label><input id="newCatName" placeholder="如：樱花"></div>
-      <div><label>搜索词（英文效果更好）</label><input id="newCatQ" placeholder="如：sakura cherry blossom"></div>
-      <div style="flex:0 0 auto"><label>&nbsp;</label>
-        <button class="ghost" style="margin:0" onclick="addCategory()">+ 添加分类</button></div>
-    </div>
-    <div class="hint">编辑模式：点分类上的 × 删除（内置和自定义都能删，不删已下载图片）；删掉的内置分类可点「恢复内置分类」找回。分类的搜索词是保存下来反复用的；下面的临时关键词是一次性的，和分类、网址一起爬，想长期用就添加成分类。</div>
-    </div>
     <div class="row">
       <div><label>临时关键词</label>
         <input id="keyword" placeholder="如 sunset, girl, nature"></div>
@@ -1647,6 +1637,17 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
 </div>
 <div class="gallery" id="gallery"></div>
 </div><div id="toast"></div>
+<div id="addCatModal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);
+z-index:50;align-items:center;justify-content:center;padding:20px">
+<div style="background:#1e2126;border:1px solid #2c313a;border-radius:12px;
+max-width:380px;width:100%;padding:22px">
+<h3 style="margin:0 0 12px;font-size:16px">添加分类</h3>
+<label>分类名称</label>
+<input id="newCatName" placeholder="如：樱花" style="margin-bottom:18px">
+<div style="display:flex;gap:10px;justify-content:flex-end">
+<button class="ghost" style="margin:0" onclick="closeAddCat()">取消</button>
+<button style="margin:0" onclick="addCategory()">添加</button>
+</div></div></div>
 <div id="modal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);
 z-index:50;align-items:center;justify-content:center;padding:20px">
 <div style="background:#1e2126;border:1px solid #2c313a;border-radius:12px;
@@ -1698,19 +1699,18 @@ else{curCats.add(cat.key);
 if(document.getElementById('depth').value==='all')
 document.getElementById('depth').value='0'}
 renderCats()};box.appendChild(d)});
+const add=document.createElement('div');add.className='chip';
+add.style.borderStyle='dashed';add.textContent='+ 添加分类';
+add.onclick=()=>{document.getElementById('addCatModal').style.display='flex';
+document.getElementById('newCatName').focus()};
+box.appendChild(add);
 document.getElementById('catHint').textContent='已选 '+curCats.size+' / '+allCats.length+' 个分类';
-document.getElementById('addCatBox').style.display=editCats?'block':'none';
-document.getElementById('editCatsBtn').textContent=editCats?'完成编辑':'编辑分类';
-document.getElementById('restoreCatsBtn').style.display=
-(editCats&&hiddenCount)?'inline-block':'none'}
+document.getElementById('editCatsBtn').textContent=editCats?'完成编辑':'编辑分类'}
 async function clearUiPassword(){
 if(!confirm('清除 UI 登录密码？清除后打开页面不再需要密码'))return;
 const r=await api('/api/config',{ui_password_clear:true});
 toast(r.ok?'UI 密码已清除':'失败：'+(r.error||''));loadConfig()}
 function toggleEditCats(){editCats=!editCats;renderCats()}
-async function restoreCats(){
-const r=await api('/api/categories',{action:'restore'});
-if(r.ok){toast('内置分类已恢复');loadConfig()}else toast('失败：'+(r.error||''))}
 function selectAllCats(all){curCats=all?new Set(allCats.map(c=>c.key)):new Set();
 if(all&&document.getElementById('depth').value==='all')
 document.getElementById('depth').value='0';
@@ -1718,13 +1718,18 @@ renderCats()}
 document.addEventListener('change',e=>{
 if(e.target.id==='depth'&&e.target.value==='all'){
 curCats.clear();renderCats()}});
+function closeAddCat(){
+document.getElementById('addCatModal').style.display='none'}
+document.getElementById('addCatModal').addEventListener('click',e=>{
+if(e.target.id==='addCatModal')closeAddCat()});
+document.getElementById('newCatName').addEventListener('keydown',e=>{
+if(e.key==='Enter')addCategory()});
 async function addCategory(){
 const name=document.getElementById('newCatName').value.trim();
-const q=document.getElementById('newCatQ').value.trim();
 if(!name){toast('请填分类名称');return}
-const r=await api('/api/categories',{action:'add',name:name,q:q});
+const r=await api('/api/categories',{action:'add',name:name,q:name});
 if(r.ok){toast('分类已添加');document.getElementById('newCatName').value='';
-document.getElementById('newCatQ').value='';curCats.add(r.key);loadConfig()}
+closeAddCat();curCats.add(r.key);loadConfig()}
 else toast('失败：'+(r.error||''))}
 async function deleteCategory(cat){
 if(!confirm('删除分类「'+cat.name+'」？已下载图片不受影响'))return;
