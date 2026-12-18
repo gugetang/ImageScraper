@@ -1685,7 +1685,7 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     <div class="row">
       <div><label>临时关键词</label>
         <input id="keyword" placeholder="如 sunset, girl, nature"></div>
-      <div><label>每个分类数量（0/空=不限制）</label><input id="count" type="number" value="24" min="0" placeholder="不限制"></div>
+      <div><label>每个分类数量（0=不限制）</label><input id="count" type="number" value="24" min="0" placeholder="不限制"></div>
       <div><label>排序</label><select id="sorting">
         <option value="">默认</option><option value="relevance">相关</option>
         <option value="toplist">热门</option><option value="random">随机</option>
@@ -1693,12 +1693,12 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     </div>
     <div class="sec">图片设置</div>
     <div class="row">
-      <div><label>最小大小（0/空=不限制）</label><div style="display:flex;gap:6px">
+      <div><label>最小大小（0=不限制）</label><div style="display:flex;gap:6px">
         <input id="minsize" type="number" value="0" min="0" step="any">
         <select id="minsizeUnit" style="width:76px;flex:0 0 auto">
           <option value="KB">KB</option><option value="MB">MB</option>
         </select></div></div>
-      <div><label>最大大小（0/空=不限制）</label><div style="display:flex;gap:6px">
+      <div><label>最大大小（0=不限制）</label><div style="display:flex;gap:6px">
         <input id="maxsize" type="number" value="0" min="0" step="any">
         <select id="maxsizeUnit" style="width:76px;flex:0 0 auto">
           <option value="KB">KB</option><option value="MB" selected>MB</option>
