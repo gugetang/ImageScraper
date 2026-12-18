@@ -1041,13 +1041,38 @@ def run_crawl_task(task, opts):
     except Exception as e:
         task.status = "failed"
         task.log(f"任务出错: {e}")
+    finally:
+        clear_pending()
 
 
-def start_task(title, opts):
+PENDING_PATH = os.path.join(
+    os.path.dirname(CONFIG_PATH) or ".", "pending_task.json")
+
+
+def save_pending(body):
+    """记录未完成任务参数，重启后自动续采。"""
+    try:
+        os.makedirs(os.path.dirname(PENDING_PATH) or ".", exist_ok=True)
+        with open(PENDING_PATH, "w", encoding="utf-8") as f:
+            json.dump(body, f, ensure_ascii=False)
+    except OSError:
+        pass
+
+
+def clear_pending():
+    try:
+        os.remove(PENDING_PATH)
+    except OSError:
+        pass
+
+
+def start_task(title, opts, body=None):
     task = Task(title)
     with TASKS_LOCK:
         TASKS.insert(0, task)
         del TASKS[20:]
+    if body is not None:
+        save_pending(body)
     threading.Thread(target=run_crawl_task, args=(task, opts),
                      daemon=True).start()
     return task
@@ -1405,7 +1430,7 @@ class Handler(BaseHTTPRequestHandler):
         opts, title, error = build_crawl_opts(body)
         if error:
             return self.send_json({"error": error}, 400)
-        task = start_task(title, opts)
+        task = start_task(title, opts, body)
         return self.send_json({"ok": True, "task_id": task.id})
 
 
@@ -1584,9 +1609,22 @@ def scheduler_loop():
             save_config(CONFIG)
             opts, title, error = build_crawl_opts(body)
             if not error:
-                start_task("定时" + title, opts)
+                start_task("定时" + title, opts, body)
         except Exception:
             pass
+
+
+def resume_pending():
+    """启动后恢复上次未完成的采集任务（断点续采）。"""
+    time.sleep(3)
+    try:
+        with open(PENDING_PATH, "r", encoding="utf-8") as f:
+            body = json.load(f)
+    except (OSError, ValueError):
+        return
+    opts, title, error = build_crawl_opts(body)
+    if not error:
+        start_task("续采" + title, opts, body)
 
 
 def main():
@@ -1597,6 +1635,7 @@ def main():
     args = ap.parse_args()
     os.makedirs(CONFIG["save_dir"], exist_ok=True)
     threading.Thread(target=scheduler_loop, daemon=True).start()
+    threading.Thread(target=resume_pending, daemon=True).start()
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     print(f"Alicloud采集工具已启动: http://{args.host}:{args.port}")
     print(f"保存目录: {CONFIG['save_dir']}")
