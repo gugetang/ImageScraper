@@ -1587,6 +1587,7 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     <label class="check"><input type="checkbox" id="crawlAll"> 网址整站爬取：递归所有同站页面，下载全部图片（忽略深度和数量上限，最多 2000 页）</label>
     <label class="check"><input type="checkbox" id="upload"> 下载后自动上传到 OpenList（记住选择，下次默认）</label>
     <button onclick="crawl()">开始爬取</button>
+    <button class="ghost" id="pauseBtn" onclick="togglePauseLatest()">暂停爬取</button>
   </div>
   <div class="card"><h2>保存设置</h2>
     <label>本地保存目录</label><input id="saveDir">
@@ -1779,6 +1780,8 @@ function esc(s){return s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;
 async function loadTasks(){const tasks=await api('/api/tasks');
 const box=document.getElementById('tasks');
 if(!tasks.length){box.innerHTML='<div class="hint">暂无任务</div>';return}
+const act=tasks.find(x=>x.status==='running'||x.status==='paused');
+document.getElementById('pauseBtn').textContent=act&&act.status==='paused'?'继续爬取':'暂停爬取';
 box.innerHTML=tasks.map(t=>{const pct=t.total?Math.round(t.done/t.total*100):0;
 const badge=t.status==='running'?'<span class="badge run">进行中</span>':
 t.status==='paused'?'<span class="badge">已暂停</span>':
@@ -1793,6 +1796,11 @@ return `<div class="task"><div style="display:flex;justify-content:space-between
 <div style="font-size:12px;color:#9aa3ad">${t.done}/${t.total} · 成功 ${t.ok} ·
 跳过 ${t.skipped} · 失败 ${t.failed} · 已上传 ${t.uploaded} · ${t.created_at}</div>
 <div class="logs">${esc(t.logs.join('\n'))}</div>${ctrl}</div>`}).join('')}
+async function togglePauseLatest(){
+const tasks=await api('/api/tasks');
+const t=tasks.find(x=>x.status==='running'||x.status==='paused');
+if(!t){toast('没有正在爬取的任务');return}
+taskControl(t.id,t.status==='paused'?'resume':'pause')}
 async function taskControl(id,action){
 const r=await api('/api/task-control',{id,action});
 toast(r.ok?(action==='pause'?'已暂停':'已继续'):'失败：'+(r.error||''));
