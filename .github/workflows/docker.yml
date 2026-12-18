@@ -27,7 +27,7 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           tags: |
-            ghcr.io/gugetang/image-scraper:latest
-            ghcr.io/gugetang/image-scraper:${{ github.sha }}
+            ghcr.io/gugetang/imagescraper:latest
+            ghcr.io/gugetang/imagescraper:${{ github.sha }}
           labels: |
-            org.opencontainers.image.source=https://github.com/gugetang/image-scraper
+            org.opencontainers.image.source=https://github.com/gugetang/ImageScraper
