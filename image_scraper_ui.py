@@ -1560,9 +1560,9 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     <div class="row">
       <div><label>临时关键词</label>
         <input id="keyword" placeholder="如 sunset, girl, nature"></div>
-      <div><label>网址（每行一个，可填多个，和分类一起爬）</label>
-        <textarea id="url" rows="2" placeholder="https://example.com/gallery"></textarea></div>
     </div>
+    <label>网址（每行一个）</label>
+    <textarea id="url" rows="2" placeholder="https://example.com/gallery"></textarea>
     <div class="row">
       <div><label>每个分类数量（0/空=不限制）</label><input id="count" type="number" value="24" min="0" placeholder="不限制"></div>
       <div><label>排序（分类）</label><select id="sorting">
