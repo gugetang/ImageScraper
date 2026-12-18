@@ -1706,6 +1706,8 @@ transition:left .2s}
 .check input[type=checkbox]:checked{background:#4f8cff}
 .check input[type=checkbox]:checked::after{left:21px}
 .check input[type=checkbox]:disabled{opacity:.45;cursor:not-allowed}
+.card .check{justify-content:space-between}
+.mselPanel .check{justify-content:flex-start}
 .task{background:#1e2126;border:1px solid #2c3038;border-radius:12px;padding:14px 16px;margin-top:12px}
 .bar{height:8px;background:#2c3038;border-radius:99px;overflow:hidden;margin:8px 0}
 .bar i{display:block;height:100%;background:#4f8cff;transition:width .4s}
@@ -1732,13 +1734,14 @@ left:0;right:0;background:#1c1f24;border:1px solid #3a3f47;border-radius:8px;
 padding:4px 12px 10px;box-shadow:0 8px 24px rgba(0,0,0,.5)}
 .mselPanel.open{display:flex;flex-wrap:wrap;gap:6px 14px}
 .mselPanel .check{margin:4px 0;cursor:pointer;white-space:nowrap}
-header{position:sticky;top:0;z-index:40;background:#14161a;
-padding:10px 0 8px;margin:-6px 0 8px}
+header{position:fixed;top:0;left:0;right:0;z-index:40;background:#14161a;
+border-bottom:1px solid #2c3038;padding:12px 20px}
+header h1{max-width:1080px;margin:0 auto}
 header h1{margin:0}
 footer{position:fixed;left:0;right:0;bottom:0;z-index:40;
 background:#14161a;border-top:1px solid #2c3038;text-align:center;
 color:#7d8590;font-size:12px;padding:10px 12px;line-height:1.6}
-body{padding-bottom:64px}
+body{padding-top:76px;padding-bottom:64px}
 #toast{position:fixed;bottom:64px;left:50%;transform:translateX(-50%);background:#2c3038;
 color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
 </style></head><body><div class="wrap">
