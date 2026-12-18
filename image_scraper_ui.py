@@ -6,7 +6,7 @@
 功能:
   - 分类采集：24 个分类（美女 / 风景 / 动漫 / 游戏 / 猫咪 / 汽车 / 太空等，数据源 Wallhaven）
   - 网址采集：输入任意网页地址（可多个，每行一个），抓取页面图片（可跟随同域名链接）
-  - 清晰度过滤（HD / Full HD / 2K / 4K）、下载并发数可调、画廊图标大小可调
+  - 画质过滤（HD / Full HD / 2K / 4K）、下载并发数可调、画廊图标大小可调
   - 保存到本地指定目录（可按分类分子目录）
   - 通过 OpenList 上传到云盘（自动建目录，支持自动上传）
   - Web UI 管理：任务进度、日志、已下载图片画廊
@@ -354,13 +354,13 @@ def image_dimensions(data):
     return None
 
 
-# 清晰度档位（长边 x 短边，横竖图都算）：图片属于它能达到的最高档，
+# 画质档位（长边 x 短边，横竖图都算）：图片属于它能达到的最高档，
 # 多选表示只要选中档位的图片；一个都不选 = 不限
 RESOLUTION_TIERS = [(1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)]
 
 
 def resolution_tier(width, height):
-    """图片的清晰度档位下标，低于 HD 返回 -1，尺寸未知返回 None。"""
+    """图片的画质档位下标，低于 HD 返回 -1，尺寸未知返回 None。"""
     if not width or not height:
         return None
     long_edge, short_edge = max(width, height), min(width, height)
@@ -922,7 +922,7 @@ def run_crawl_task(task, opts):
                     with state_lock:
                         task.skipped += 1
                         task.done += 1
-                    return f"跳过（清晰度 {dims[0]}x{dims[1]} 不在选中档位）{url}"
+                    return f"跳过（画质 {dims[0]}x{dims[1]} 不在选中档位）{url}"
                 if dims and orientations:
                     w, h = dims
                     orient = ("landscape" if w > h else
@@ -1704,7 +1704,7 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
           <option value="KB">KB</option><option value="MB" selected>MB</option>
         </select></div></div>
       <div class="msel"><label>图片格式</label><button type="button" class="mselBtn" onclick="toggleMsel(event,'extPanel')">不限 ▾</button><div class="mselPanel" id="extPanel"><label class="check"><input type="checkbox" class="extPick" value="jpg" onchange="mselLabel('extPanel')"> JPG</label><label class="check"><input type="checkbox" class="extPick" value="png" onchange="mselLabel('extPanel')"> PNG</label><label class="check"><input type="checkbox" class="extPick" value="webp" onchange="mselLabel('extPanel')"> WebP</label><label class="check"><input type="checkbox" class="extPick" value="gif" onchange="mselLabel('extPanel')"> GIF</label><label class="check"><input type="checkbox" class="extPick" value="avif" onchange="mselLabel('extPanel')"> AVIF</label><label class="check"><input type="checkbox" class="extPick" value="bmp" onchange="mselLabel('extPanel')"> BMP</label><label class="check"><input type="checkbox" class="extPick" value="svg" onchange="mselLabel('extPanel')"> SVG</label><label class="check"><input type="checkbox" class="extPick" value="ico" onchange="mselLabel('extPanel')"> ICO</label><label class="check"><input type="checkbox" class="extPick" value="tiff" onchange="mselLabel('extPanel')"> TIFF</label></div></div>
-      <div class="msel"><label>清晰度</label><button type="button" class="mselBtn" onclick="toggleMsel(event,'resPanel')">不限 ▾</button><div class="mselPanel" id="resPanel"><label class="check"><input type="checkbox" class="resPick" value="1280x720" onchange="mselLabel('resPanel')"> HD 1280×720</label><label class="check"><input type="checkbox" class="resPick" value="1920x1080" onchange="mselLabel('resPanel')"> Full HD 1920×1080</label><label class="check"><input type="checkbox" class="resPick" value="2560x1440" onchange="mselLabel('resPanel')"> 2K 2560×1440</label><label class="check"><input type="checkbox" class="resPick" value="3840x2160" onchange="mselLabel('resPanel')"> 4K 3840×2160</label></div></div>
+      <div class="msel"><label>画质</label><button type="button" class="mselBtn" onclick="toggleMsel(event,'resPanel')">不限 ▾</button><div class="mselPanel" id="resPanel"><label class="check"><input type="checkbox" class="resPick" value="1280x720" onchange="mselLabel('resPanel')"> HD 1280×720</label><label class="check"><input type="checkbox" class="resPick" value="1920x1080" onchange="mselLabel('resPanel')"> Full HD 1920×1080</label><label class="check"><input type="checkbox" class="resPick" value="2560x1440" onchange="mselLabel('resPanel')"> 2K 2560×1440</label><label class="check"><input type="checkbox" class="resPick" value="3840x2160" onchange="mselLabel('resPanel')"> 4K 3840×2160</label></div></div>
       <div class="msel"><label>图片方向</label><button type="button" class="mselBtn" onclick="toggleMsel(event,'orientPanel')">不限 ▾</button><div class="mselPanel" id="orientPanel"><label class="check"><input type="checkbox" class="orientPick" value="landscape" onchange="mselLabel('orientPanel')"> 横屏</label><label class="check"><input type="checkbox" class="orientPick" value="portrait" onchange="mselLabel('orientPanel')"> 竖屏</label></div></div>
     </div>
     <label class="check"><input type="checkbox" id="upload"> 下载后自动上传到 OpenList（记住选择，下次默认）</label>
