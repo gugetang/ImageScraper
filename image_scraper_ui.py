@@ -655,13 +655,29 @@ def run_crawl_task(task, opts):
 
         min_w, min_h = opts.get("min_w", 0), opts.get("min_h", 0)
         if opts["mode"] == "category":
-            preset = next((c for c in CATEGORIES
-                           if c["key"] == opts.get("category")), None)
-            found = collect_from_category(
-                preset, opts.get("keyword", ""), opts.get("sorting", ""),
-                opts.get("count", 24), opts.get("min_size_kb", 0), task.log,
-                min_w, min_h)
-            images = [(u, ref, None) for u, ref in found]
+            keyword = opts.get("keyword", "")
+            keys = opts.get("categories") or [opts.get("category")]
+            presets = [c for c in CATEGORIES if c["key"] in keys]
+            if keyword or not presets:
+                found = collect_from_category(
+                    presets[0] if presets else None, keyword,
+                    opts.get("sorting", ""), opts.get("count", 24),
+                    opts.get("min_size_kb", 0), task.log, min_w, min_h)
+                images = [(u, ref, None) for u, ref in found]
+            else:
+                images, seen_urls = [], set()
+                for preset in presets:
+                    task.log(f"分类「{preset['name']}」搜索中…")
+                    found = collect_from_category(
+                        preset, "", opts.get("sorting", ""),
+                        opts.get("count", 24), opts.get("min_size_kb", 0),
+                        task.log, min_w, min_h)
+                    sub = re.sub(r'[\\/:*?"<>|\s]+', "_", preset["name"])
+                    for u, ref in found:
+                        if u not in seen_urls:
+                            seen_urls.add(u)
+                            images.append((u, ref, sub))
+                images = images[:500]
         else:
             images, seen_urls = [], set()
             for page_url in opts.get("urls") or [opts["url"]]:
@@ -1003,15 +1019,31 @@ class Handler(BaseHTTPRequestHandler):
             opts["allowed_exts"] = {"." + e.strip().lower().lstrip(".")
                                     for e in ext.split(",") if e.strip()}
         if mode == "category":
-            preset = next((c for c in CATEGORIES
-                           if c["key"] == body.get("category")), None)
             keyword = (body.get("keyword") or "").strip()
-            opts["category"] = body.get("category")
+            keys = body.get("categories")
+            if not isinstance(keys, list) or not keys:
+                keys = [body.get("category")]
+            presets = [c for c in CATEGORIES if c["key"] in keys]
+            if not keyword and not presets:
+                return self.send_json({"error": "请选择分类"}, 400)
+            opts["categories"] = [c["key"] for c in presets]
             opts["keyword"] = keyword
             opts["sorting"] = body.get("sorting") or ""
-            name = keyword or (preset or {}).get("name", "分类")
-            opts["subdir"] = re.sub(r'[\\/:*?"<>|\s]+', "_", name)
-            title = f"分类爬取 · {name} × {opts['count']}"
+            if keyword:
+                name = keyword
+                opts["subdir"] = re.sub(r'[\\/:*?"<>|\s]+', "_", name)
+                title = f"分类爬取 · {name} × {opts['count']}"
+            else:
+                opts["subdir"] = ""
+                if len(presets) == 1:
+                    name = presets[0]["name"]
+                elif len(presets) == len(CATEGORIES):
+                    name = f"全部{len(presets)}个分类"
+                else:
+                    name = "+".join(c["name"] for c in presets[:4])
+                    if len(presets) > 4:
+                        name += f"等{len(presets)}个分类"
+                title = f"分类爬取 · {name} × 每类{opts['count']}"
         else:
             raw = body.get("urls")
             if isinstance(raw, str):
@@ -1185,11 +1217,16 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
 <h1>图片爬取工具</h1>
 <div class="grid">
   <div class="card"><h2>分类爬取</h2>
+    <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px">
+      <button class="ghost" style="margin:0;padding:6px 14px" onclick="selectAllCats(true)">全选</button>
+      <button class="ghost" style="margin:0;padding:6px 14px" onclick="selectAllCats(false)">清空</button>
+      <span class="hint" id="catHint" style="margin:0"></span>
+    </div>
     <div class="chips" id="cats"></div>
     <label>或自定义关键词（英文效果更好，如 sunset, girl, nature）</label>
     <input id="keyword" placeholder="留空则用上面选中的分类">
     <div class="row">
-      <div><label>数量</label><input id="count" type="number" value="24" min="1" max="500"></div>
+      <div><label>每个分类数量</label><input id="count" type="number" value="24" min="1" max="500"></div>
       <div><label>排序</label><select id="sorting">
         <option value="">默认</option><option value="relevance">相关</option>
         <option value="toplist">热门</option><option value="random">随机</option>
@@ -1258,7 +1295,7 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
 <div class="gallery" id="gallery"></div>
 </div><div id="toast"></div>
 <script>
-let curCat='scenery';
+let curCats=new Set(['scenery']);let allCats=[];
 function toast(m){const t=document.getElementById('toast');t.textContent=m;
 t.style.display='block';setTimeout(()=>t.style.display='none',2600)}
 async function api(path,body){const r=await fetch(path,body?{method:'POST',
@@ -1276,11 +1313,15 @@ document.getElementById('olAuto').checked=c.openlist.auto_upload;
 document.getElementById('olDelete').checked=c.openlist.delete_after_upload;
 document.getElementById('catUpload').checked=c.openlist.auto_upload;
 document.getElementById('urlUpload').checked=c.openlist.auto_upload;
-const box=document.getElementById('cats');box.innerHTML='';
-c.categories.forEach(cat=>{const d=document.createElement('div');
-d.className='chip'+(cat.key===curCat?' on':'');d.textContent=cat.name;
-d.onclick=()=>{curCat=cat.key;document.querySelectorAll('.chip')
-.forEach(x=>x.classList.remove('on'));d.classList.add('on')};box.appendChild(d)})}
+allCats=c.categories;renderCats()}
+function renderCats(){const box=document.getElementById('cats');box.innerHTML='';
+allCats.forEach(cat=>{const d=document.createElement('div');
+d.className='chip'+(curCats.has(cat.key)?' on':'');d.textContent=cat.name;
+d.onclick=()=>{curCats.has(cat.key)?curCats.delete(cat.key):curCats.add(cat.key);
+renderCats()};box.appendChild(d)});
+document.getElementById('catHint').textContent='已选 '+curCats.size+' / '+allCats.length+' 个分类'}
+function selectAllCats(all){curCats=all?new Set(allCats.map(c=>c.key)):new Set();
+renderCats()}
 async function saveSettings(){await api('/api/config',{
 save_dir:document.getElementById('saveDir').value,
 subdir_by_category:document.getElementById('subdir').checked,
@@ -1295,8 +1336,11 @@ delete_after_upload:document.getElementById('olDelete').checked}});toast('设置
 async function testOpenList(){await saveSettings();
 const r=await api('/api/openlist/test',{});
 toast(r.ok?'OpenList 连接成功':'连接失败：'+(r.error||''))}
-async function crawlCategory(){const r=await api('/api/crawl',{mode:'category',
-category:curCat,keyword:document.getElementById('keyword').value,
+async function crawlCategory(){
+if(!curCats.size&&!document.getElementById('keyword').value.trim()){
+toast('请先选择分类，或填自定义关键词');return}
+const r=await api('/api/crawl',{mode:'category',
+categories:[...curCats],keyword:document.getElementById('keyword').value,
 count:+document.getElementById('count').value,
 sorting:document.getElementById('sorting').value,
 min_size_kb:+document.getElementById('minsize').value,
