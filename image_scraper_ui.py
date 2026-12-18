@@ -1054,6 +1054,8 @@ class Handler(BaseHTTPRequestHandler):
             cfg = json.loads(json.dumps(CONFIG))
             if cfg["openlist"].get("password"):
                 cfg["openlist"]["password"] = "********"
+            if cfg.get("ui_password"):
+                cfg["ui_password"] = "********"
             cfg["categories"] = all_categories()
             cfg["config_path"] = CONFIG_PATH
             return self.send_json(cfg)
@@ -1141,8 +1143,10 @@ class Handler(BaseHTTPRequestHandler):
                     1, min(int(body["concurrency"]), 64))
             except (TypeError, ValueError):
                 pass
-        if "ui_password" in body:
-            CONFIG["ui_password"] = body["ui_password"] or ""
+        if body.get("ui_password_clear"):
+            CONFIG["ui_password"] = ""
+        elif body.get("ui_password"):
+            CONFIG["ui_password"] = body["ui_password"]
         ol = body.get("openlist") or {}
         for k in ("url", "username", "remote_dir"):
             if k in ol:
@@ -1506,9 +1510,10 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     <label class="check"><input type="checkbox" id="dedupe"> 去重：跳过已下载图片（重启服务也有效）</label>
     <label>下载并发数（1-64，越大越快，也越容易被对方限流）</label>
     <input id="concurrency" type="number" value="8" min="1" max="64">
-    <label>UI 访问密码（留空不设，公网暴露时建议设置）</label>
-    <input id="uiPassword" type="password" placeholder="留空不设密码">
+    <label>UI 访问密码（公网暴露时建议设置）</label>
+    <input id="uiPassword" type="password" placeholder="留空不修改">
     <button class="ghost" onclick="saveSettings()">保存设置</button>
+    <button class="ghost" onclick="clearUiPassword()">清除 UI 密码</button>
     <div class="hint" id="configPathHint"></div>
   </div>
   <div class="card"><h2>OpenList 云盘</h2>
@@ -1559,6 +1564,7 @@ document.getElementById('dedupe').checked=c.dedupe!==false;
 document.getElementById('olUrl').value=c.openlist.url||'';
 document.getElementById('olUser').value=c.openlist.username||'';
 document.getElementById('olPass').value=c.openlist.password||'';
+document.getElementById('uiPassword').placeholder=c.ui_password?'已设置，留空不修改':'未设置，填了保存即生效';
 document.getElementById('olDir').value=c.openlist.remote_dir||'/images';
 document.getElementById('olAuto').checked=c.openlist.auto_upload;
 document.getElementById('olDelete').checked=c.openlist.delete_after_upload;
@@ -1584,6 +1590,10 @@ document.getElementById('addCatBox').style.display=editCats?'block':'none';
 document.getElementById('editCatsBtn').textContent=editCats?'完成编辑':'编辑分类';
 document.getElementById('restoreCatsBtn').style.display=
 (editCats&&hiddenCount)?'inline-block':'none'}
+async function clearUiPassword(){
+if(!confirm('清除 UI 登录密码？清除后打开页面不再需要密码'))return;
+const r=await api('/api/config',{ui_password_clear:true});
+toast(r.ok?'UI 密码已清除':'失败：'+(r.error||''));loadConfig()}
 function toggleEditCats(){editCats=!editCats;renderCats()}
 async function restoreCats(){
 const r=await api('/api/categories',{action:'restore'});
