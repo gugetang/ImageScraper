@@ -1532,7 +1532,7 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
 </style></head><body><div class="wrap">
 <h1>图片爬取工具</h1>
 <div class="grid">
-  <div class="card" style="grid-column:1/-1"><h2>图片爬取（分类 / 关键词 / 网址可组合）</h2>
+  <div class="card" style="grid-column:1/-1"><h2>图片爬取</h2>
     <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px">
       <button class="ghost" style="margin:0;padding:6px 14px" onclick="selectAllCats(true)">全选</button>
       <button class="ghost" style="margin:0;padding:6px 14px" onclick="selectAllCats(false)">清空</button>
@@ -1551,7 +1551,7 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     <div class="hint">编辑模式：点分类上的 × 删除（内置和自定义都能删，不删已下载图片）；删掉的内置分类可点「恢复内置分类」找回。分类的搜索词是保存下来反复用的；下面的临时关键词是一次性的，和分类、网址一起爬，想长期用就添加成分类。</div>
     </div>
     <div class="row">
-      <div><label>临时关键词（一次性的，和分类、网址一起爬）</label>
+      <div><label>临时关键词</label>
         <input id="keyword" placeholder="如 sunset, girl, nature"></div>
       <div><label>网址（每行一个，可填多个，和分类一起爬）</label>
         <textarea id="url" rows="2" placeholder="https://example.com/gallery"></textarea></div>
@@ -1575,8 +1575,8 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
       <div><label>只下指定格式（逗号分隔，留空不限）</label>
         <input id="ext" placeholder="jpg,png,webp"></div>
     </div>
-    <label>清晰度多选（不选=不限；图片按最高档归类，横竖图都算）</label><div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:6px"><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="1280x720"> HD 1280×720</label><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="1920x1080"> Full HD 1920×1080</label><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="2560x1440"> 2K 2560×1440</label><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="3840x2160"> 4K 3840×2160</label></div>
-    <label>方向多选（不选=不限）</label><div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:6px"><label class="check" style="margin:0"><input type="checkbox" class="orientPick" value="landscape"> 横屏</label><label class="check" style="margin:0"><input type="checkbox" class="orientPick" value="portrait"> 竖屏</label><label class="check" style="margin:0"><input type="checkbox" class="orientPick" value="square"> 方图</label></div>
+    <label>清晰度多选</label><div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:6px"><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="1280x720"> HD 1280×720</label><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="1920x1080"> Full HD 1920×1080</label><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="2560x1440"> 2K 2560×1440</label><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="3840x2160"> 4K 3840×2160</label></div>
+    <label>方向多选</label><div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:6px"><label class="check" style="margin:0"><input type="checkbox" class="orientPick" value="landscape"> 横屏</label><label class="check" style="margin:0"><input type="checkbox" class="orientPick" value="portrait"> 竖屏</label><label class="check" style="margin:0"><input type="checkbox" class="orientPick" value="square"> 方图</label></div>
     <label class="check"><input type="checkbox" id="crawlAll"> 网址整站爬取：递归所有同站页面，下载全部图片（忽略深度和数量上限，最多 2000 页）</label>
     <label class="check"><input type="checkbox" id="upload"> 下载后自动上传到 OpenList（记住选择，下次默认）</label>
     <button onclick="crawl()">开始爬取</button>
@@ -1593,7 +1593,7 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     <button class="ghost" onclick="clearUiPassword()">清除 UI 密码</button>
     <div class="hint" id="configPathHint"></div>
   </div>
-  <div class="card"><h2>OpenList 云盘</h2>
+  <div class="card"><h2>OpenList 设置</h2>
     <label>OpenList 地址</label><input id="olUrl" placeholder="https://oplist.example.com">
     <div class="row">
       <div><label>账号</label><input id="olUser"></div>
