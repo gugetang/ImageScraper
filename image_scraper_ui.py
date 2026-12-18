@@ -1,0 +1,1146 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+图片爬取工具（带 Web UI 管理）— 纯标准库，无需安装任何依赖
+
+功能:
+  - 分类爬取：美女 / 风景 / 动漫 / 动物 / 汽车 / 城市 / 太空 / 精选壁纸（数据源 Wallhaven）
+  - 网址爬取：输入任意网页地址，抓取页面图片（可跟随同域名链接）
+  - 保存到本地指定目录（可按分类分子目录）
+  - 通过 OpenList 上传到云盘（自动建目录，支持自动上传）
+  - Web UI 管理：任务进度、日志、已下载图片画廊
+
+用法:
+  python3 image_scraper_ui.py                # 默认 http://127.0.0.1:8765
+  python3 image_scraper_ui.py --host 0.0.0.0 --port 8765   # 局域网/服务器访问
+
+配置保存在同目录 config.json（OpenList 密码为明文存储，注意文件权限）。
+如果要在公网暴露，请在设置里填写 UI 访问密码，或放在反向代理后面加认证。
+"""
+
+import argparse
+import gzip
+import hashlib
+import json
+import os
+import re
+import secrets
+import ssl
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from html.parser import HTMLParser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urljoin, urlparse, unquote, quote, parse_qs
+from urllib.request import Request, urlopen
+from urllib.error import URLError, HTTPError
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
+
+USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".svg",
+              ".avif", ".ico", ".tiff", ".tif"}
+
+CONTENT_TYPE_EXT = {
+    "image/jpeg": ".jpg", "image/png": ".png", "image/gif": ".gif",
+    "image/webp": ".webp", "image/bmp": ".bmp", "image/svg+xml": ".svg",
+    "image/avif": ".avif", "image/x-icon": ".ico",
+    "image/vnd.microsoft.icon": ".ico", "image/tiff": ".tiff",
+}
+
+IMG_ATTRS = ("src", "data-src", "data-original", "data-lazy-src",
+             "data-lazy", "data-url", "data-image", "data-thumb")
+
+# 分类预设：Wallhaven categories 三位分别是 通用/动漫/人物；
+# query 是给 Openverse / Wikimedia Commons 用的搜索词
+CATEGORIES = [
+    {"key": "beauty",  "name": "美女",     "q": "woman",            "categories": "001",
+     "query": "woman portrait"},
+    {"key": "scenery", "name": "风景",     "q": "landscape nature", "categories": "100",
+     "query": "landscape mountains nature"},
+    {"key": "anime",   "name": "动漫",     "q": "anime",            "categories": "010",
+     "query": "anime illustration"},
+    {"key": "animals", "name": "动物",     "q": "animals",          "categories": "100",
+     "query": "wildlife animals"},
+    {"key": "cars",    "name": "汽车",     "q": "car",              "categories": "100",
+     "query": "sports car"},
+    {"key": "city",    "name": "城市",     "q": "city",             "categories": "100",
+     "query": "city skyline night"},
+    {"key": "space",   "name": "太空",     "q": "space",            "categories": "100",
+     "query": "nebula galaxy space"},
+    {"key": "top",     "name": "精选壁纸", "q": "",                 "categories": "111",
+     "sorting": "toplist", "query": "landscape wallpaper"},
+]
+
+DEFAULT_CONFIG = {
+    "save_dir": os.path.join(BASE_DIR, "images"),
+    "subdir_by_category": True,
+    "ui_password": "",
+    "openlist": {
+        "url": "",
+        "username": "",
+        "password": "",
+        "remote_dir": "/images",
+        "auto_upload": False,
+    },
+}
+
+# ---------------------------------------------------------------- 配置
+
+_config_lock = threading.Lock()
+
+
+def load_config():
+    cfg = json.loads(json.dumps(DEFAULT_CONFIG))
+    if os.path.exists(CONFIG_PATH):
+        try:
+            with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+                saved = json.load(f)
+            for k, v in saved.items():
+                if isinstance(v, dict) and isinstance(cfg.get(k), dict):
+                    cfg[k].update(v)
+                else:
+                    cfg[k] = v
+        except (OSError, ValueError):
+            pass
+    return cfg
+
+
+def save_config(cfg):
+    with _config_lock:
+        with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=2)
+        try:
+            os.chmod(CONFIG_PATH, 0o600)
+        except OSError:
+            pass
+
+
+CONFIG = load_config()
+
+# ---------------------------------------------------------------- 通用下载
+
+_ssl_ctx = ssl.create_default_context()
+
+
+def fetch(url, referer=None, timeout=20, headers_extra=None, data=None,
+          method=None):
+    headers = {
+        "User-Agent": USER_AGENT,
+        "Accept": "text/html,application/xhtml+xml,image/*,*/*;q=0.8",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+        "Accept-Encoding": "gzip",
+    }
+    if referer:
+        headers["Referer"] = referer
+    if headers_extra:
+        headers.update(headers_extra)
+    req = Request(url, headers=headers, data=data, method=method)
+    with urlopen(req, timeout=timeout, context=_ssl_ctx) as resp:
+        body = resp.read()
+        if resp.headers.get("Content-Encoding", "").lower() == "gzip":
+            try:
+                body = gzip.decompress(body)
+            except OSError:
+                pass
+        ctype = resp.headers.get("Content-Type", "").split(";")[0].strip().lower()
+        return body, ctype, resp.geturl()
+
+
+def decode_html(data, ctype_header=""):
+    charset = None
+    m = re.search(r"charset=([\w\-]+)", ctype_header or "", re.I)
+    if m:
+        charset = m.group(1)
+    if not charset:
+        head = data[:4096].decode("ascii", errors="ignore")
+        m = re.search(r'<meta[^>]+charset=["\']?([\w\-]+)', head, re.I)
+        if m:
+            charset = m.group(1)
+    for enc in (charset, "utf-8", "gb18030"):
+        if not enc:
+            continue
+        try:
+            return data.decode(enc)
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return data.decode("utf-8", errors="replace")
+
+
+def parse_srcset(srcset):
+    best_url, best_w = None, -1
+    for part in srcset.split(","):
+        part = part.strip()
+        if not part or part.startswith("data:"):
+            continue
+        pieces = part.split()
+        width = 0
+        if len(pieces) > 1:
+            desc = pieces[1].lower()
+            try:
+                if desc.endswith("w"):
+                    width = int(desc[:-1])
+                elif desc.endswith("x"):
+                    width = int(float(desc[:-1]) * 1000)
+            except ValueError:
+                pass
+        if width >= best_w:
+            best_w, best_url = width, pieces[0]
+    return best_url
+
+
+class ImageLinkParser(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.images = []
+        self.links = []
+        self._in_style = False
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "img":
+            for attr in IMG_ATTRS:
+                if a.get(attr):
+                    self.images.append(a[attr])
+                    break
+            for attr in ("srcset", "data-srcset"):
+                if a.get(attr):
+                    u = parse_srcset(a[attr])
+                    if u:
+                        self.images.append(u)
+        elif tag == "source":
+            if a.get("srcset"):
+                u = parse_srcset(a["srcset"])
+                if u:
+                    self.images.append(u)
+            if a.get("src"):
+                self.images.append(a["src"])
+        elif tag == "a":
+            if a.get("href"):
+                self.links.append(a["href"])
+                if os.path.splitext(urlparse(a["href"]).path.lower())[1] in IMAGE_EXTS:
+                    self.images.append(a["href"])
+        elif tag == "link":
+            if "icon" in (a.get("rel") or "").lower() and a.get("href"):
+                self.images.append(a["href"])
+        elif tag == "meta":
+            prop = (a.get("property") or a.get("name") or "").lower()
+            if prop in ("og:image", "og:image:url", "twitter:image") and a.get("content"):
+                self.images.append(a["content"])
+        elif tag == "style":
+            self._in_style = True
+        style = a.get("style") or ""
+        if "url(" in style:
+            self.images.extend(re.findall(r"url\(\s*['\"]?([^'\")]+)['\"]?\s*\)", style))
+
+    def handle_endtag(self, tag):
+        if tag == "style":
+            self._in_style = False
+
+    def handle_data(self, data):
+        if self._in_style and "url(" in data:
+            self.images.extend(re.findall(r"url\(\s*['\"]?([^'\")]+)['\"]?\s*\)", data))
+
+
+def collect_from_url(start_url, depth, log, max_pages=50):
+    """从网页抓图片地址，返回 [(url, referer)]。"""
+    start_host = urlparse(start_url).netloc
+    seen_pages, queue = set(), [(start_url, 0)]
+    image_urls, seen_images = [], set()
+    while queue and len(seen_pages) < max_pages:
+        page_url, level = queue.pop(0)
+        if page_url in seen_pages:
+            continue
+        seen_pages.add(page_url)
+        try:
+            data, ctype, final_url = fetch(page_url)
+        except (URLError, HTTPError, OSError) as e:
+            log(f"页面打开失败 {page_url} ({e})")
+            continue
+        if ctype and "html" not in ctype:
+            if ctype.startswith("image/") and final_url not in seen_images:
+                seen_images.add(final_url)
+                image_urls.append((final_url, None))
+            continue
+        parser = ImageLinkParser()
+        try:
+            parser.feed(decode_html(data, ctype))
+        except Exception:
+            pass
+        found = 0
+        for raw in parser.images:
+            raw = raw.strip()
+            if not raw or raw.startswith(("data:", "blob:")):
+                continue
+            abs_url = urljoin(final_url, raw)
+            if urlparse(abs_url).scheme not in ("http", "https"):
+                continue
+            if abs_url not in seen_images:
+                seen_images.add(abs_url)
+                image_urls.append((abs_url, final_url))
+                found += 1
+        log(f"页面 {final_url} 找到 {found} 张新图片")
+        if level < depth:
+            for href in parser.links:
+                abs_link = urljoin(final_url, href.strip())
+                p = urlparse(abs_link)
+                if p.scheme not in ("http", "https") or p.netloc != start_host:
+                    continue
+                if os.path.splitext(p.path.lower())[1] in IMAGE_EXTS:
+                    continue
+                clean = abs_link.split("#")[0]
+                if clean not in seen_pages:
+                    queue.append((clean, level + 1))
+    return image_urls
+
+
+def _wallhaven(preset, keyword, sorting, count, min_size_kb, log):
+    q = keyword or (preset or {}).get("q", "")
+    categories = (preset or {}).get("categories", "111")
+    sorting = sorting or (preset or {}).get("sorting", "relevance")
+    results, page = [], 1
+    while len(results) < count and page <= 20:
+        params = (f"q={quote(q)}&categories={categories}&purity=100"
+                  f"&sorting={sorting}&page={page}")
+        data, _, _ = fetch(f"https://wallhaven.cc/api/v1/search?{params}",
+                           timeout=15)
+        payload = json.loads(data.decode("utf-8"))
+        items = payload.get("data") or []
+        if not items:
+            break
+        for it in items:
+            if min_size_kb and it.get("file_size", 0) < min_size_kb * 1024:
+                continue
+            results.append((it["path"], "https://wallhaven.cc/"))
+            if len(results) >= count:
+                break
+        meta = payload.get("meta") or {}
+        log(f"Wallhaven 第 {page} 页，共 {meta.get('total', '?')} 张，"
+            f"已选 {len(results)}/{count}")
+        if page >= meta.get("last_page", page):
+            break
+        page += 1
+    return results
+
+
+def _openverse(preset, keyword, sorting, count, min_size_kb, log):
+    q = keyword or (preset or {}).get("query", "")
+    results, page = [], 1
+    while len(results) < count and page <= 10:
+        params = (f"q={quote(q)}&page_size=50&page={page}"
+                  f"&license_type=all&filter_dead=false")
+        data, _, _ = fetch(f"https://api.openverse.org/v1/images/?{params}",
+                           timeout=15)
+        payload = json.loads(data.decode("utf-8"))
+        items = payload.get("results") or []
+        if not items:
+            break
+        for it in items:
+            if not it.get("url"):
+                continue
+            if min_size_kb and (it.get("filesize") or 0) < min_size_kb * 1024:
+                continue
+            results.append((it["url"], "https://openverse.org/"))
+            if len(results) >= count:
+                break
+        log(f"Openverse 第 {page} 页，已选 {len(results)}/{count}")
+        if page >= (payload.get("page_count") or page):
+            break
+        page += 1
+    return results
+
+
+def _commons(preset, keyword, sorting, count, min_size_kb, log):
+    q = keyword or (preset or {}).get("query", "")
+    results, offset = [], 0
+    while len(results) < count and offset < 500:
+        search = quote(f"{q} filetype:bitmap")
+        api = ("https://commons.wikimedia.org/w/api.php?action=query"
+               f"&format=json&generator=search&gsrsearch={search}"
+               f"&gsrnamespace=6&gsrlimit=50&gsroffset={offset}"
+               "&prop=imageinfo&iiprop=url|size|mime&iiurlwidth=1920")
+        data, _, _ = fetch(api, timeout=15)
+        payload = json.loads(data.decode("utf-8"))
+        pages = ((payload.get("query") or {}).get("pages") or {}).values()
+        if not pages:
+            break
+        for p in pages:
+            ii = (p.get("imageinfo") or [{}])[0]
+            if ii.get("mime") not in ("image/jpeg", "image/png", "image/webp"):
+                continue
+            if min_size_kb and (ii.get("size") or 0) < min_size_kb * 1024:
+                continue
+            url = ii.get("thumburl") or ii.get("url")
+            if url:
+                results.append((url, "https://commons.wikimedia.org/"))
+            if len(results) >= count:
+                break
+        log(f"Wikimedia Commons 已选 {len(results)}/{count}")
+        cont = (payload.get("continue") or {}).get("gsroffset")
+        if cont is None:
+            break
+        offset = cont
+    return results
+
+
+def collect_from_category(preset, keyword, sorting, count, min_size_kb, log):
+    """按分类/关键词搜索图片，多数据源自动兜底，返回 [(url, referer)]。"""
+    sources = [("Wallhaven", _wallhaven),
+               ("Openverse", _openverse),
+               ("Wikimedia Commons", _commons)]
+    for name, fn in sources:
+        try:
+            log(f"正在从 {name} 搜索…")
+            results = fn(preset, keyword, sorting, count, min_size_kb, log)
+        except Exception as e:
+            log(f"{name} 不可用（{e}），换下一个数据源")
+            continue
+        if results:
+            log(f"使用数据源 {name}，找到 {len(results)} 张")
+            return results
+        log(f"{name} 没有结果，换下一个数据源")
+    return []
+
+
+def safe_filename(url, ctype):
+    path = unquote(urlparse(url).path)
+    name = os.path.basename(path) or "image"
+    name = re.sub(r'[\\/:*?"<>|\s]+', "_", name)
+    root, ext = os.path.splitext(name)
+    ext = ext.lower()
+    if ext not in IMAGE_EXTS:
+        ext = CONTENT_TYPE_EXT.get(ctype, ".jpg")
+        name = (root or "image") + ext
+    if len(name) > 120:
+        name = name[:100] + ext
+    return name
+
+# ---------------------------------------------------------------- OpenList
+
+
+class OpenListClient:
+    """OpenList / AList API 客户端：登录、建目录、上传。"""
+
+    def __init__(self, base_url, username, password):
+        self.base = base_url.rstrip("/")
+        self.username = username
+        self.password = password
+        self.token = None
+
+    def _api(self, path, payload=None, method="POST", raw=None,
+             headers_extra=None, timeout=60):
+        headers = {"User-Agent": USER_AGENT}
+        if self.token:
+            headers["Authorization"] = self.token
+        if headers_extra:
+            headers.update(headers_extra)
+        data = raw
+        if payload is not None:
+            data = json.dumps(payload).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        req = Request(self.base + path, headers=headers, data=data,
+                      method=method)
+        with urlopen(req, timeout=timeout, context=_ssl_ctx) as resp:
+            body = resp.read()
+        return json.loads(body.decode("utf-8")) if body else {}
+
+    def login(self):
+        res = self._api("/api/auth/login",
+                        {"username": self.username, "password": self.password})
+        if res.get("code") != 200:
+            raise RuntimeError(f"登录失败: {res.get('message', res)}")
+        self.token = res["data"]["token"]
+        return True
+
+    def ensure_dir(self, remote_dir):
+        """逐级创建远程目录，已存在不报错。"""
+        parts = [p for p in remote_dir.split("/") if p]
+        cur = ""
+        for part in parts:
+            cur += "/" + part
+            try:
+                self._api("/api/fs/mkdir", {"path": cur})
+            except Exception:
+                pass  # 已存在等情况忽略，上传时再暴露真实错误
+
+    def upload_file(self, local_path, remote_dir):
+        if not self.token:
+            self.login()
+        name = os.path.basename(local_path)
+        remote_path = remote_dir.rstrip("/") + "/" + name
+        with open(local_path, "rb") as f:
+            data = f.read()
+        headers = {
+            "File-Path": quote(remote_path),
+            "Content-Length": str(len(data)),
+            "Content-Type": "application/octet-stream",
+        }
+        try:
+            res = self._api("/api/fs/put", raw=data, method="PUT",
+                            headers_extra=headers, timeout=300)
+        except HTTPError as e:
+            if e.code == 401:  # token 过期，重新登录再试一次
+                self.token = None
+                self.login()
+                res = self._api("/api/fs/put", raw=data, method="PUT",
+                                headers_extra=headers, timeout=300)
+            else:
+                raise
+        if res.get("code") != 200:
+            raise RuntimeError(f"上传失败 {name}: {res.get('message', res)}")
+        return remote_path
+
+# ---------------------------------------------------------------- 任务
+
+
+class Task:
+    _seq = 0
+    _seq_lock = threading.Lock()
+
+    def __init__(self, title):
+        with Task._seq_lock:
+            Task._seq += 1
+            self.id = Task._seq
+        self.title = title
+        self.status = "running"      # running / done / failed
+        self.total = 0
+        self.done = 0
+        self.ok = 0
+        self.skipped = 0
+        self.failed = 0
+        self.uploaded = 0
+        self.logs = []
+        self.created_at = time.strftime("%H:%M:%S")
+        self.lock = threading.Lock()
+
+    def log(self, msg):
+        with self.lock:
+            self.logs.append(f"[{time.strftime('%H:%M:%S')}] {msg}")
+            self.logs = self.logs[-80:]
+
+    def to_dict(self):
+        with self.lock:
+            return {
+                "id": self.id, "title": self.title, "status": self.status,
+                "total": self.total, "done": self.done, "ok": self.ok,
+                "skipped": self.skipped, "failed": self.failed,
+                "uploaded": self.uploaded, "logs": list(self.logs[-30:]),
+                "created_at": self.created_at,
+            }
+
+
+TASKS = []
+TASKS_LOCK = threading.Lock()
+
+
+def run_crawl_task(task, opts):
+    try:
+        cfg = CONFIG
+        save_root = opts.get("save_dir") or cfg["save_dir"]
+        subdir = opts.get("subdir") or ""
+        if cfg.get("subdir_by_category") and subdir:
+            save_dir = os.path.join(save_root, subdir)
+        else:
+            save_dir = save_root
+        os.makedirs(save_dir, exist_ok=True)
+
+        if opts["mode"] == "category":
+            preset = next((c for c in CATEGORIES
+                           if c["key"] == opts.get("category")), None)
+            images = collect_from_category(
+                preset, opts.get("keyword", ""), opts.get("sorting", ""),
+                opts.get("count", 24), opts.get("min_size_kb", 0), task.log)
+        else:
+            images = collect_from_url(opts["url"], opts.get("depth", 0),
+                                      task.log)
+            if opts.get("count"):
+                images = images[:opts["count"]]
+
+        task.total = len(images)
+        task.log(f"共 {len(images)} 张，保存到 {save_dir}")
+        if not images:
+            task.status = "done"
+            return
+
+        min_bytes = opts.get("min_size_kb", 0) * 1024
+        allowed = opts.get("allowed_exts")
+        seen_hashes, used_names = set(), set()
+        state_lock = threading.Lock()
+        saved_files = []
+
+        def download_one(item):
+            url, referer = item
+            try:
+                data, ctype, _ = fetch(url, referer=referer, timeout=30)
+            except (URLError, HTTPError, OSError) as e:
+                with state_lock:
+                    task.failed += 1
+                    task.done += 1
+                return f"失败 {url} ({e})"
+            ext = os.path.splitext(urlparse(url).path.lower())[1]
+            if ctype and not ctype.startswith("image/") and ext not in IMAGE_EXTS:
+                with state_lock:
+                    task.skipped += 1
+                    task.done += 1
+                return f"跳过（不是图片）{url}"
+            if len(data) < min_bytes:
+                with state_lock:
+                    task.skipped += 1
+                    task.done += 1
+                return f"跳过（太小 {len(data)//1024}KB）{url}"
+            digest = hashlib.md5(data).hexdigest()
+            name = safe_filename(url, ctype)
+            if allowed and os.path.splitext(name)[1] not in allowed:
+                with state_lock:
+                    task.skipped += 1
+                    task.done += 1
+                return f"跳过（格式不符）{name}"
+            with state_lock:
+                if digest in seen_hashes:
+                    task.skipped += 1
+                    task.done += 1
+                    return f"跳过（内容重复）{name}"
+                seen_hashes.add(digest)
+                if name in used_names or os.path.exists(os.path.join(save_dir, name)):
+                    root, e = os.path.splitext(name)
+                    name = f"{root}_{digest[:8]}{e}"
+                used_names.add(name)
+            path = os.path.join(save_dir, name)
+            try:
+                with open(path, "wb") as f:
+                    f.write(data)
+            except OSError as e:
+                with state_lock:
+                    task.failed += 1
+                    task.done += 1
+                return f"失败（写入）{name} ({e})"
+            with state_lock:
+                task.ok += 1
+                task.done += 1
+                saved_files.append(path)
+            return f"完成 {name} ({len(data)/1024:.0f}KB)"
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            for fut in as_completed([pool.submit(download_one, it)
+                                     for it in images]):
+                task.log(fut.result())
+
+        # 上传到 OpenList
+        ol_cfg = cfg.get("openlist", {})
+        if opts.get("upload") and saved_files:
+            if not (ol_cfg.get("url") and ol_cfg.get("username")):
+                task.log("未配置 OpenList，跳过上传")
+            else:
+                remote_dir = ol_cfg.get("remote_dir", "/images").rstrip("/")
+                if cfg.get("subdir_by_category") and subdir:
+                    remote_dir = remote_dir + "/" + subdir
+                client = OpenListClient(ol_cfg["url"], ol_cfg["username"],
+                                        ol_cfg["password"])
+                try:
+                    client.login()
+                    client.ensure_dir(remote_dir)
+                    task.log(f"开始上传 {len(saved_files)} 个文件到 "
+                             f"OpenList {remote_dir}")
+                    for path in saved_files:
+                        try:
+                            client.upload_file(path, remote_dir)
+                            task.uploaded += 1
+                            task.log(f"已上传 {os.path.basename(path)}")
+                        except Exception as e:
+                            task.log(f"上传失败 {os.path.basename(path)} ({e})")
+                except Exception as e:
+                    task.log(f"OpenList 连接失败 ({e})")
+
+        task.status = "done"
+        task.log(f"任务完成：成功 {task.ok}，跳过 {task.skipped}，"
+                 f"失败 {task.failed}，已上传 {task.uploaded}")
+    except Exception as e:
+        task.status = "failed"
+        task.log(f"任务出错: {e}")
+
+
+def start_task(title, opts):
+    task = Task(title)
+    with TASKS_LOCK:
+        TASKS.insert(0, task)
+        del TASKS[20:]
+    threading.Thread(target=run_crawl_task, args=(task, opts),
+                     daemon=True).start()
+    return task
+
+# ---------------------------------------------------------------- Web 服务
+
+SESSIONS = set()
+
+
+def list_local_files(save_root):
+    """列出保存目录（含一层子目录）里的图片，最新在前。"""
+    items = []
+    if not os.path.isdir(save_root):
+        return items
+    for root, dirs, files in os.walk(save_root):
+        depth = os.path.relpath(root, save_root).count(os.sep)
+        if depth > 1:
+            dirs[:] = []
+            continue
+        for name in files:
+            if os.path.splitext(name.lower())[1] not in IMAGE_EXTS:
+                continue
+            path = os.path.join(root, name)
+            try:
+                st = os.stat(path)
+            except OSError:
+                continue
+            rel = os.path.relpath(path, save_root)
+            items.append({"name": name, "rel": rel.replace(os.sep, "/"),
+                          "size_kb": st.st_size // 1024,
+                          "mtime": int(st.st_mtime)})
+    items.sort(key=lambda x: -x["mtime"])
+    return items[:120]
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "ImageScraperUI/1.0"
+
+    def log_message(self, fmt, *args):
+        pass  # 安静一点
+
+    # ---------- 工具 ----------
+    def send_json(self, obj, code=200):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def read_json(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if not length:
+            return {}
+        try:
+            return json.loads(self.rfile.read(length).decode("utf-8"))
+        except ValueError:
+            return {}
+
+    def authed(self):
+        if not CONFIG.get("ui_password"):
+            return True
+        cookie = self.headers.get("Cookie") or ""
+        m = re.search(r"session=([\w\-]+)", cookie)
+        return bool(m and m.group(1) in SESSIONS)
+
+    # ---------- GET ----------
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        path = parsed.path
+        if path == "/":
+            if not self.authed():
+                return self.serve_html(LOGIN_HTML)
+            return self.serve_html(UI_HTML)
+        if not self.authed():
+            return self.send_json({"error": "unauthorized"}, 401)
+        if path == "/api/config":
+            cfg = json.loads(json.dumps(CONFIG))
+            if cfg["openlist"].get("password"):
+                cfg["openlist"]["password"] = "********"
+            cfg["categories"] = CATEGORIES
+            return self.send_json(cfg)
+        if path == "/api/tasks":
+            with TASKS_LOCK:
+                return self.send_json([t.to_dict() for t in TASKS])
+        if path == "/api/files":
+            return self.send_json(list_local_files(CONFIG["save_dir"]))
+        if path.startswith("/files/"):
+            return self.serve_file(unquote(path[len("/files/"):]))
+        return self.send_json({"error": "not found"}, 404)
+
+    def serve_html(self, html):
+        body = html.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def serve_file(self, rel):
+        root = os.path.abspath(CONFIG["save_dir"])
+        full = os.path.abspath(os.path.join(root, rel))
+        if not full.startswith(root + os.sep) or not os.path.isfile(full):
+            return self.send_json({"error": "not found"}, 404)
+        ext = os.path.splitext(full.lower())[1]
+        ctype = {v: k for k, v in CONTENT_TYPE_EXT.items()}.get(
+            ext, "application/octet-stream")
+        with open(full, "rb") as f:
+            data = f.read()
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "max-age=3600")
+        self.end_headers()
+        self.wfile.write(data)
+
+    # ---------- POST ----------
+    def do_POST(self):
+        path = urlparse(self.path).path
+        if path == "/api/login":
+            body = self.read_json()
+            if body.get("password") == CONFIG.get("ui_password"):
+                token = secrets.token_urlsafe(24)
+                SESSIONS.add(token)
+                self.send_response(200)
+                self.send_header("Set-Cookie",
+                                 f"session={token}; Path=/; HttpOnly")
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"ok":true}')
+                return
+            return self.send_json({"error": "密码错误"}, 401)
+        if not self.authed():
+            return self.send_json({"error": "unauthorized"}, 401)
+
+        body = self.read_json()
+        if path == "/api/config":
+            self.update_config(body)
+            return self.send_json({"ok": True})
+        if path == "/api/crawl":
+            return self.handle_crawl(body)
+        if path == "/api/openlist/test":
+            return self.handle_openlist_test(body)
+        if path == "/api/upload":
+            return self.handle_upload(body)
+        return self.send_json({"error": "not found"}, 404)
+
+    def update_config(self, body):
+        if "save_dir" in body and body["save_dir"]:
+            CONFIG["save_dir"] = body["save_dir"]
+        if "subdir_by_category" in body:
+            CONFIG["subdir_by_category"] = bool(body["subdir_by_category"])
+        if "ui_password" in body:
+            CONFIG["ui_password"] = body["ui_password"] or ""
+        ol = body.get("openlist") or {}
+        for k in ("url", "username", "remote_dir"):
+            if k in ol:
+                CONFIG["openlist"][k] = ol[k]
+        if ol.get("password") and ol["password"] != "********":
+            CONFIG["openlist"]["password"] = ol["password"]
+        if "auto_upload" in ol:
+            CONFIG["openlist"]["auto_upload"] = bool(ol["auto_upload"])
+        save_config(CONFIG)
+        os.makedirs(CONFIG["save_dir"], exist_ok=True)
+
+    def handle_crawl(self, body):
+        mode = body.get("mode", "category")
+        opts = {
+            "mode": mode,
+            "count": max(1, min(int(body.get("count") or 24), 500)),
+            "depth": max(0, min(int(body.get("depth") or 0), 3)),
+            "min_size_kb": max(0, int(body.get("min_size_kb") or 0)),
+            "upload": bool(body.get("upload",
+                                    CONFIG["openlist"].get("auto_upload"))),
+        }
+        ext = (body.get("ext") or "").strip()
+        if ext:
+            opts["allowed_exts"] = {"." + e.strip().lower().lstrip(".")
+                                    for e in ext.split(",") if e.strip()}
+        if mode == "category":
+            preset = next((c for c in CATEGORIES
+                           if c["key"] == body.get("category")), None)
+            keyword = (body.get("keyword") or "").strip()
+            opts["category"] = body.get("category")
+            opts["keyword"] = keyword
+            opts["sorting"] = body.get("sorting") or ""
+            name = keyword or (preset or {}).get("name", "分类")
+            opts["subdir"] = re.sub(r'[\\/:*?"<>|\s]+', "_", name)
+            title = f"分类爬取 · {name} × {opts['count']}"
+        else:
+            url = (body.get("url") or "").strip()
+            if not url:
+                return self.send_json({"error": "请填写网址"}, 400)
+            if not urlparse(url).scheme:
+                url = "https://" + url
+            opts["url"] = url
+            opts["subdir"] = urlparse(url).netloc
+            title = f"网址爬取 · {urlparse(url).netloc}"
+        task = start_task(title, opts)
+        return self.send_json({"ok": True, "task_id": task.id})
+
+    def handle_openlist_test(self, body):
+        ol = CONFIG["openlist"]
+        url = body.get("url") or ol.get("url")
+        username = body.get("username") or ol.get("username")
+        password = body.get("password")
+        if not password or password == "********":
+            password = ol.get("password")
+        if not (url and username and password):
+            return self.send_json({"ok": False, "error": "请填写地址、账号和密码"})
+        try:
+            OpenListClient(url, username, password).login()
+            return self.send_json({"ok": True})
+        except Exception as e:
+            return self.send_json({"ok": False, "error": str(e)})
+
+    def handle_upload(self, body):
+        """把本地已下载的图片（全部或指定）上传到 OpenList。"""
+        ol = CONFIG["openlist"]
+        if not (ol.get("url") and ol.get("username")):
+            return self.send_json({"error": "未配置 OpenList"}, 400)
+        files = list_local_files(CONFIG["save_dir"])
+        wanted = set(body.get("files") or [])
+        if wanted:
+            files = [f for f in files if f["rel"] in wanted]
+        if not files:
+            return self.send_json({"error": "没有可上传的文件"}, 400)
+
+        task = Task(f"上传到 OpenList × {len(files)}")
+        task.total = len(files)
+        with TASKS_LOCK:
+            TASKS.insert(0, task)
+            del TASKS[20:]
+
+        def work():
+            try:
+                client = OpenListClient(ol["url"], ol["username"],
+                                        ol["password"])
+                client.login()
+                base_remote = ol.get("remote_dir", "/images").rstrip("/")
+                for f in files:
+                    rel_dir = os.path.dirname(f["rel"])
+                    remote_dir = base_remote + ("/" + rel_dir if rel_dir else "")
+                    try:
+                        client.ensure_dir(remote_dir)
+                        client.upload_file(
+                            os.path.join(CONFIG["save_dir"], f["rel"]),
+                            remote_dir)
+                        task.uploaded += 1
+                        task.ok += 1
+                        task.log(f"已上传 {f['rel']}")
+                    except Exception as e:
+                        task.failed += 1
+                        task.log(f"上传失败 {f['rel']} ({e})")
+                    task.done += 1
+                task.status = "done"
+                task.log(f"上传完成：成功 {task.ok}，失败 {task.failed}")
+            except Exception as e:
+                task.status = "failed"
+                task.log(f"OpenList 连接失败 ({e})")
+
+        threading.Thread(target=work, daemon=True).start()
+        return self.send_json({"ok": True, "task_id": task.id})
+
+
+def main():
+    ap = argparse.ArgumentParser(description="图片爬取工具（Web UI）")
+    ap.add_argument("--host", default="127.0.0.1",
+                    help="监听地址（默认 127.0.0.1，局域网访问用 0.0.0.0）")
+    ap.add_argument("--port", type=int, default=8765, help="端口（默认 8765）")
+    args = ap.parse_args()
+    os.makedirs(CONFIG["save_dir"], exist_ok=True)
+    server = ThreadingHTTPServer((args.host, args.port), Handler)
+    print(f"图片爬取工具已启动: http://{args.host}:{args.port}")
+    print(f"保存目录: {CONFIG['save_dir']}")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\n已停止")
+
+
+LOGIN_HTML = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>图片爬取工具 · 登录</title>
+<style>body{font-family:system-ui,sans-serif;background:#14161a;color:#e8eaed;
+display:flex;align-items:center;justify-content:center;height:100vh;margin:0}
+.box{background:#1e2126;padding:32px;border-radius:12px;width:300px}
+input{width:100%;padding:10px;margin:12px 0;border:1px solid #3a3f47;border-radius:8px;
+background:#14161a;color:#e8eaed;box-sizing:border-box}
+button{width:100%;padding:10px;border:0;border-radius:8px;background:#4f8cff;
+color:#fff;font-size:15px;cursor:pointer}</style></head><body>
+<div class="box"><h3 style="margin:0">图片爬取工具</h3>
+<input type="password" id="pw" placeholder="访问密码">
+<button onclick="login()">登录</button><p id="err" style="color:#ff7b72"></p></div>
+<script>async function login(){const r=await fetch('/api/login',{method:'POST',
+headers:{'Content-Type':'application/json'},
+body:JSON.stringify({password:document.getElementById('pw').value})});
+if(r.ok)location.reload();else document.getElementById('err').textContent='密码错误';}
+document.getElementById('pw').addEventListener('keydown',e=>{if(e.key==='Enter')login()});
+</script></body></html>"""
+
+UI_HTML = r"""<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>图片爬取工具</title>
+<style>
+*{box-sizing:border-box}body{font-family:system-ui,-apple-system,sans-serif;
+background:#14161a;color:#e8eaed;margin:0;padding:20px}
+.wrap{max-width:1080px;margin:0 auto}h1{font-size:22px;margin:4px 0 16px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+@media(max-width:820px){.grid{grid-template-columns:1fr}}
+.card{background:#1e2126;border:1px solid #2c3038;border-radius:12px;padding:16px}
+.card h2{font-size:15px;margin:0 0 12px;color:#9db4d8}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+.chip{padding:7px 14px;border:1px solid #3a3f47;border-radius:999px;cursor:pointer;
+font-size:14px;background:#14161a}
+.chip.on{background:#4f8cff;border-color:#4f8cff;color:#fff}
+label{display:block;font-size:12px;color:#9aa3ad;margin:10px 0 4px}
+input,select{width:100%;padding:9px;border:1px solid #3a3f47;border-radius:8px;
+background:#14161a;color:#e8eaed;font-size:14px}
+.row{display:flex;gap:10px}.row>div{flex:1}
+button{padding:10px 18px;border:0;border-radius:8px;background:#4f8cff;color:#fff;
+font-size:14px;cursor:pointer;margin-top:14px}
+button.ghost{background:#2c3038}button:active{opacity:.85}
+.check{display:flex;align-items:center;gap:8px;font-size:13px;color:#c9d1d9;margin-top:12px}
+.check input{width:auto}
+.task{background:#1e2126;border:1px solid #2c3038;border-radius:12px;padding:14px 16px;margin-top:12px}
+.bar{height:8px;background:#2c3038;border-radius:99px;overflow:hidden;margin:8px 0}
+.bar i{display:block;height:100%;background:#4f8cff;transition:width .4s}
+.logs{font-family:ui-monospace,monospace;font-size:12px;color:#9aa3ad;
+max-height:130px;overflow:auto;white-space:pre-wrap;margin-top:8px}
+.badge{font-size:12px;padding:2px 8px;border-radius:99px;background:#2c3038}
+.badge.run{background:#8a6d1a}.badge.done{background:#1d5c38}.badge.fail{background:#7a2b27}
+.gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;margin-top:12px}
+.gallery figure{margin:0;background:#1e2126;border:1px solid #2c3038;border-radius:10px;overflow:hidden}
+.gallery img{width:100%;height:110px;object-fit:cover;display:block;background:#0d0f12}
+.gallery figcaption{font-size:11px;color:#9aa3ad;padding:6px 8px;white-space:nowrap;
+overflow:hidden;text-overflow:ellipsis}
+.hint{font-size:12px;color:#7d8590;margin-top:8px;line-height:1.6}
+#toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:#2c3038;
+color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
+</style></head><body><div class="wrap">
+<h1>图片爬取工具</h1>
+<div class="grid">
+  <div class="card"><h2>分类爬取</h2>
+    <div class="chips" id="cats"></div>
+    <label>或自定义关键词（英文效果更好，如 sunset, girl, nature）</label>
+    <input id="keyword" placeholder="留空则用上面选中的分类">
+    <div class="row">
+      <div><label>数量</label><input id="count" type="number" value="24" min="1" max="500"></div>
+      <div><label>排序</label><select id="sorting">
+        <option value="">默认</option><option value="relevance">相关</option>
+        <option value="toplist">热门</option><option value="random">随机</option>
+        <option value="date_added">最新</option></select></div>
+      <div><label>最小大小 KB</label><input id="minsize" type="number" value="0" min="0"></div>
+    </div>
+    <label class="check"><input type="checkbox" id="catUpload"> 下载后自动上传到 OpenList</label>
+    <button onclick="crawlCategory()">开始爬取</button>
+  </div>
+  <div class="card"><h2>网址爬取</h2>
+    <label>网页地址</label><input id="url" placeholder="https://example.com/gallery">
+    <div class="row">
+      <div><label>爬取深度（跟随同域名链接）</label>
+        <select id="depth"><option value="0">0 · 只抓当前页</option>
+        <option value="1">1 层</option><option value="2">2 层</option>
+        <option value="3">3 层</option></select></div>
+      <div><label>最多下载</label><input id="urlCount" type="number" value="100" min="1" max="500"></div>
+    </div>
+    <label>只下指定格式（逗号分隔，留空不限）</label>
+    <input id="ext" placeholder="jpg,png,webp">
+    <label class="check"><input type="checkbox" id="urlUpload"> 下载后自动上传到 OpenList</label>
+    <button onclick="crawlUrl()">开始爬取</button>
+  </div>
+  <div class="card"><h2>保存设置</h2>
+    <label>本地保存目录</label><input id="saveDir">
+    <label class="check"><input type="checkbox" id="subdir"> 按分类 / 网站分子目录保存</label>
+    <label>UI 访问密码（留空不设，公网暴露时建议设置）</label>
+    <input id="uiPassword" type="password" placeholder="留空不设密码">
+    <button class="ghost" onclick="saveSettings()">保存设置</button>
+  </div>
+  <div class="card"><h2>OpenList 云盘</h2>
+    <label>OpenList 地址</label><input id="olUrl" placeholder="https://oplist.example.com">
+    <div class="row">
+      <div><label>账号</label><input id="olUser"></div>
+      <div><label>密码</label><input id="olPass" type="password"></div>
+    </div>
+    <label>云盘远程目录</label><input id="olDir" placeholder="/images">
+    <label class="check"><input type="checkbox" id="olAuto"> 爬取后默认自动上传</label>
+    <button class="ghost" onclick="testOpenList()">测试连接</button>
+    <button class="ghost" onclick="saveSettings()">保存设置</button>
+    <button onclick="uploadAll()">上传全部已下载图片</button>
+    <div class="hint">密码保存在服务器本地 config.json（明文，权限 600）。</div>
+  </div>
+</div>
+<h2 style="font-size:15px;color:#9db4d8;margin:22px 0 4px">任务</h2>
+<div id="tasks"><div class="hint">暂无任务</div></div>
+<h2 style="font-size:15px;color:#9db4d8;margin:22px 0 4px">已下载图片
+  <button class="ghost" style="margin:0 0 0 10px;padding:5px 12px" onclick="loadFiles()">刷新</button></h2>
+<div class="gallery" id="gallery"></div>
+</div><div id="toast"></div>
+<script>
+let curCat='scenery';
+function toast(m){const t=document.getElementById('toast');t.textContent=m;
+t.style.display='block';setTimeout(()=>t.style.display='none',2600)}
+async function api(path,body){const r=await fetch(path,body?{method:'POST',
+headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{});
+return r.json()}
+async function loadConfig(){const c=await api('/api/config');
+document.getElementById('saveDir').value=c.save_dir;
+document.getElementById('subdir').checked=c.subdir_by_category;
+document.getElementById('olUrl').value=c.openlist.url||'';
+document.getElementById('olUser').value=c.openlist.username||'';
+document.getElementById('olPass').value=c.openlist.password||'';
+document.getElementById('olDir').value=c.openlist.remote_dir||'/images';
+document.getElementById('olAuto').checked=c.openlist.auto_upload;
+document.getElementById('catUpload').checked=c.openlist.auto_upload;
+document.getElementById('urlUpload').checked=c.openlist.auto_upload;
+const box=document.getElementById('cats');box.innerHTML='';
+c.categories.forEach(cat=>{const d=document.createElement('div');
+d.className='chip'+(cat.key===curCat?' on':'');d.textContent=cat.name;
+d.onclick=()=>{curCat=cat.key;document.querySelectorAll('.chip')
+.forEach(x=>x.classList.remove('on'));d.classList.add('on')};box.appendChild(d)})}
+async function saveSettings(){await api('/api/config',{
+save_dir:document.getElementById('saveDir').value,
+subdir_by_category:document.getElementById('subdir').checked,
+ui_password:document.getElementById('uiPassword').value,
+openlist:{url:document.getElementById('olUrl').value,
+username:document.getElementById('olUser').value,
+password:document.getElementById('olPass').value,
+remote_dir:document.getElementById('olDir').value,
+auto_upload:document.getElementById('olAuto').checked}});toast('设置已保存')}
+async function testOpenList(){await saveSettings();
+const r=await api('/api/openlist/test',{});
+toast(r.ok?'OpenList 连接成功':'连接失败：'+(r.error||''))}
+async function crawlCategory(){const r=await api('/api/crawl',{mode:'category',
+category:curCat,keyword:document.getElementById('keyword').value,
+count:+document.getElementById('count').value,
+sorting:document.getElementById('sorting').value,
+min_size_kb:+document.getElementById('minsize').value,
+upload:document.getElementById('catUpload').checked});
+toast(r.ok?'任务已开始':'失败：'+(r.error||''));loadTasks()}
+async function crawlUrl(){const r=await api('/api/crawl',{mode:'url',
+url:document.getElementById('url').value,
+depth:+document.getElementById('depth').value,
+count:+document.getElementById('urlCount').value,
+ext:document.getElementById('ext').value,
+upload:document.getElementById('urlUpload').checked});
+toast(r.ok?'任务已开始':'失败：'+(r.error||''));loadTasks()}
+async function uploadAll(){const r=await api('/api/upload',{});
+toast(r.ok?'上传任务已开始':'失败：'+(r.error||''));loadTasks()}
+function esc(s){return s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+async function loadTasks(){const tasks=await api('/api/tasks');
+const box=document.getElementById('tasks');
+if(!tasks.length){box.innerHTML='<div class="hint">暂无任务</div>';return}
+box.innerHTML=tasks.map(t=>{const pct=t.total?Math.round(t.done/t.total*100):0;
+const badge=t.status==='running'?'<span class="badge run">进行中</span>':
+t.status==='done'?'<span class="badge done">完成</span>':'<span class="badge fail">失败</span>';
+return `<div class="task"><div style="display:flex;justify-content:space-between">
+<b>${esc(t.title)}</b>${badge}</div>
+<div class="bar"><i style="width:${pct}%"></i></div>
+<div style="font-size:12px;color:#9aa3ad">${t.done}/${t.total} · 成功 ${t.ok} ·
+跳过 ${t.skipped} · 失败 ${t.failed} · 已上传 ${t.uploaded} · ${t.created_at}</div>
+<div class="logs">${esc(t.logs.join('\n'))}</div></div>`}).join('')}
+async function loadFiles(){const files=await api('/api/files');
+document.getElementById('gallery').innerHTML=files.map(f=>
+`<figure><a href="/files/${encodeURIComponent(f.rel)}" target="_blank">
+<img loading="lazy" src="/files/${encodeURIComponent(f.rel)}"></a>
+<figcaption title="${esc(f.rel)}">${esc(f.rel)} · ${f.size_kb}KB</figcaption></figure>`
+).join('')||'<div class="hint">还没有图片</div>'}
+loadConfig();loadTasks();loadFiles();
+setInterval(()=>{loadTasks()},2000);
+setInterval(()=>{loadFiles()},15000);
+</script></body></html>"""
+
+if __name__ == "__main__":
+    main()
