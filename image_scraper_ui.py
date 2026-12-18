@@ -837,13 +837,11 @@ def run_crawl_task(task, opts):
         # 来源二：网址（可多个）
         crawl_all = opts.get("crawl_all")
         url_images = []
-        task.urls = [{"url": u, "state": "pending"}
-                     for u in opts.get("urls") or []]
-        for page_url in opts.get("urls") or []:
-            for entry in task.urls:
-                if entry["url"] == page_url and entry["state"] == "pending":
-                    entry["state"] = "active"
-                    break
+        page_urls = opts.get("urls") or []
+        task.urls = [{"url": u, "state": "pending"} for u in page_urls]
+
+        def crawl_one_url(idx, page_url):
+            task.urls[idx]["state"] = "active"
             task.current = f"{page_url} 正在采集中"
             host = urlparse(page_url).netloc
             if crawl_all:
@@ -855,10 +853,20 @@ def run_crawl_task(task, opts):
                 task.log(f"采集 {page_url}")
                 found = collect_from_url(page_url, opts.get("depth", 0),
                                          task.log, task=task)
-            for entry in task.urls:
-                if entry["url"] == page_url and entry["state"] == "active":
-                    entry["state"] = "done"
-                    break
+            task.urls[idx]["state"] = "done"
+            return host, found
+
+        if opts.get("url_parallel") and len(page_urls) > 1:
+            task.log(f"{len(page_urls)} 个网址同时采集")
+            with ThreadPoolExecutor(
+                    max_workers=min(len(page_urls), 8)) as pool:
+                results = list(pool.map(
+                    lambda p: crawl_one_url(p[0], p[1]),
+                    enumerate(page_urls)))
+        else:
+            results = [crawl_one_url(i, u)
+                       for i, u in enumerate(page_urls)]
+        for host, found in results:
             for u, ref in found:
                 if u not in seen_urls:
                     seen_urls.add(u)
@@ -1284,6 +1292,7 @@ def build_crawl_opts(body):
         "upload": bool(CONFIG["openlist"].get("enabled", True)),
         "sorting": body.get("sorting") or "",
         "crawl_all": bool(body.get("crawl_all")),
+        "url_parallel": bool(body.get("url_parallel")),
         "interval": _parse_interval(body.get("interval")),
         "orientations": {o for o in (body.get("orientations") or [])
                          if o in ("landscape", "portrait", "square")},
@@ -2023,6 +2032,10 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
           <option value="2">当前页面 + 子链接 2 层</option>
           <option value="3">当前页面 + 子链接 3 层</option>
           <option value="all">整站所有页面（全部图片）</option></select></div>
+      <div><label>多网址方式</label>
+        <select id="urlMode">
+          <option value="seq">轮流采集</option>
+          <option value="par">同时采集</option></select></div>
       <div><label>采集间隔（0=不限速）</label><div style="display:flex;gap:6px">
         <input id="interval" type="number" value="0" min="0" step="any">
         <select id="intervalUnit" style="width:76px;flex:0 0 auto">
@@ -2279,7 +2292,7 @@ function applyPrefs(p){
 if(Array.isArray(p.categories))curCats=new Set(p.categories);
 const set=(id,v)=>{if(v!==undefined&&v!==null)document.getElementById(id).value=v};
 set('keyword',p.keyword);set('url',p.urls);set('count',p.count);
-set('sorting',p.sorting);set('depth',p.depth);
+set('sorting',p.sorting);set('depth',p.depth);set('urlMode',p.url_mode);
 set('minsize',p.minsize);set('interval',p.interval);set('minsizeUnit',p.minsize_unit);
 set('intervalUnit',p.interval_unit);
 set('maxsize',p.maxsize);set('maxsizeUnit',p.maxsize_unit);
@@ -2297,6 +2310,7 @@ urls:document.getElementById('url').value,
 count:document.getElementById('count').value,
 sorting:document.getElementById('sorting').value,
 depth:document.getElementById('depth').value,
+url_mode:document.getElementById('urlMode').value,
 minsize:document.getElementById('minsize').value,
 minsize_unit:document.getElementById('minsizeUnit').value,
 maxsize:document.getElementById('maxsize').value,
@@ -2306,6 +2320,7 @@ interval:document.getElementById('interval').value,
 interval_unit:document.getElementById('intervalUnit').value,
 resolutions:pickedRes('resPick'),
 crawl_all:document.getElementById('depth').value==='all',
+url_parallel:document.getElementById('urlMode').value==='par',
 orientations:pickedRes('orientPick'),
 }}
 let prefsTimer=null;
