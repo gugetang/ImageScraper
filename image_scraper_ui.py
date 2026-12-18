@@ -971,6 +971,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.handle_openlist_test(body)
         if path == "/api/upload":
             return self.handle_upload(body)
+        if path == "/api/delete":
+            return self.handle_delete(body)
         return self.send_json({"error": "not found"}, 404)
 
     def update_config(self, body):
@@ -1084,6 +1086,22 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"ok": True})
         except Exception as e:
             return self.send_json({"ok": False, "error": str(e)})
+
+    def handle_delete(self, body):
+        """删除本地已下载的图片（只删保存目录内的文件）。"""
+        root = os.path.abspath(CONFIG["save_dir"])
+        deleted = 0
+        for rel in body.get("files") or []:
+            full = os.path.abspath(os.path.join(root, rel))
+            if not full.startswith(root + os.sep):
+                continue
+            if os.path.isfile(full):
+                try:
+                    os.remove(full)
+                    deleted += 1
+                except OSError:
+                    pass
+        return self.send_json({"ok": True, "deleted": deleted})
 
     def handle_upload(self, body):
         """把本地已下载的图片（全部或指定）上传到 OpenList。"""
@@ -1206,7 +1224,9 @@ max-height:130px;overflow:auto;white-space:pre-wrap;margin-top:8px}
 .badge{font-size:12px;padding:2px 8px;border-radius:99px;background:#2c3038}
 .badge.run{background:#8a6d1a}.badge.done{background:#1d5c38}.badge.fail{background:#7a2b27}
 .gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(var(--thumb-w,150px),1fr));gap:10px;margin-top:12px}
-.gallery figure{margin:0;background:#1e2126;border:1px solid #2c3038;border-radius:10px;overflow:hidden}
+.gallery figure{margin:0;background:#1e2126;border:1px solid #2c3038;border-radius:10px;overflow:hidden;position:relative}
+.gallery figure.sel{border-color:#4f8cff;box-shadow:0 0 0 2px #4f8cff inset}
+.gallery .pick{position:absolute;top:6px;left:6px;width:18px;height:18px;z-index:2;cursor:pointer}
 .gallery img{width:100%;height:var(--thumb-h,110px);object-fit:cover;display:block;background:#0d0f12}
 .gallery figcaption{font-size:11px;color:#9aa3ad;padding:6px 8px;white-space:nowrap;
 overflow:hidden;text-overflow:ellipsis}
@@ -1292,6 +1312,13 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     <option value="s">图标：小</option><option value="m">图标：中</option>
     <option value="l">图标：大</option><option value="xl">图标：特大</option>
   </select></h2>
+<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
+  <button class="ghost" style="margin:0;padding:6px 14px" onclick="selectAllFiles(true)">全选</button>
+  <button class="ghost" style="margin:0;padding:6px 14px" onclick="selectAllFiles(false)">取消选择</button>
+  <button style="margin:0;padding:6px 14px" onclick="uploadSelected()">上传选中到 OpenList</button>
+  <button class="ghost" style="margin:0;padding:6px 14px;color:#ff7b72" onclick="deleteSelected()">删除选中</button>
+  <span class="hint" id="selHint" style="margin:0"></span>
+</div>
 <div class="gallery" id="gallery"></div>
 </div><div id="toast"></div>
 <script>
@@ -1370,12 +1397,35 @@ return `<div class="task"><div style="display:flex;justify-content:space-between
 <div style="font-size:12px;color:#9aa3ad">${t.done}/${t.total} · 成功 ${t.ok} ·
 跳过 ${t.skipped} · 失败 ${t.failed} · 已上传 ${t.uploaded} · ${t.created_at}</div>
 <div class="logs">${esc(t.logs.join('\n'))}</div></div>`}).join('')}
-async function loadFiles(){const files=await api('/api/files');
+let selectedFiles=new Set();let galleryFiles=[];
+function updateSelHint(){document.getElementById('selHint').textContent=
+selectedFiles.size?'已选 '+selectedFiles.size+' 张':''}
+function togglePick(rel,box){box.checked?selectedFiles.add(rel):selectedFiles.delete(rel);
+box.closest('figure').classList.toggle('sel',box.checked);updateSelHint()}
+function selectAllFiles(all){selectedFiles=all?new Set(galleryFiles.map(f=>f.rel)):new Set();
+document.querySelectorAll('#gallery figure').forEach(fig=>{
+const rel=fig.dataset.rel;const on=selectedFiles.has(rel);
+fig.classList.toggle('sel',on);fig.querySelector('.pick').checked=on});
+updateSelHint()}
+async function uploadSelected(){if(!selectedFiles.size){toast('先勾选图片');return}
+const r=await api('/api/upload',{files:[...selectedFiles]});
+toast(r.ok?'上传任务已开始':'失败：'+(r.error||''));loadTasks()}
+async function deleteSelected(){if(!selectedFiles.size){toast('先勾选图片');return}
+if(!confirm('确定删除选中的 '+selectedFiles.size+' 张本地图片？'))return;
+const r=await api('/api/delete',{files:[...selectedFiles]});
+selectedFiles.clear();updateSelHint();loadFiles();
+toast('已删除 '+(r.deleted||0)+' 张')}
+async function loadFiles(){const files=await api('/api/files');galleryFiles=files;
+const alive=new Set(files.map(f=>f.rel));
+selectedFiles=new Set([...selectedFiles].filter(r=>alive.has(r)));
 document.getElementById('gallery').innerHTML=files.map(f=>
-`<figure><a href="/files/${encodeURIComponent(f.rel)}" target="_blank">
+`<figure data-rel="${esc(f.rel)}" class="${selectedFiles.has(f.rel)?'sel':''}">
+<input type="checkbox" class="pick" ${selectedFiles.has(f.rel)?'checked':''}
+onchange="togglePick('${esc(f.rel).replace(/'/g,"\\'")}',this)">
+<a href="/files/${encodeURIComponent(f.rel)}" target="_blank">
 <img loading="lazy" src="/files/${encodeURIComponent(f.rel)}"></a>
 <figcaption title="${esc(f.rel)}">${esc(f.rel)} · ${f.size_kb}KB</figcaption></figure>`
-).join('')||'<div class="hint">还没有图片</div>'}
+).join('')||'<div class="hint">还没有图片</div>';updateSelHint()}
 function applyThumbSize(v){const sizes={s:[100,72],m:[150,110],l:[220,160],xl:[320,230]};
 const s=sizes[v]||sizes.m;const g=document.getElementById('gallery');
 g.style.setProperty('--thumb-w',s[0]+'px');g.style.setProperty('--thumb-h',s[1]+'px');
