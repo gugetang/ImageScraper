@@ -1216,6 +1216,8 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
         if path == "/":
+            if not CONFIG.get("ui_password"):
+                return self.serve_html(REGISTER_HTML)
             if not self.authed():
                 return self.serve_html(LOGIN_HTML)
             return self.serve_html(UI_HTML)
@@ -1269,6 +1271,27 @@ class Handler(BaseHTTPRequestHandler):
     # ---------- POST ----------
     def do_POST(self):
         path = urlparse(self.path).path
+        if path == "/api/register":
+            if CONFIG.get("ui_password"):
+                return self.send_json({"error": "已注册，请登录"}, 400)
+            body = self.read_json()
+            username = (body.get("username") or "").strip()
+            password = body.get("password") or ""
+            if not username or len(password) < 6:
+                return self.send_json(
+                    {"error": "用户名必填，密码至少 6 位"}, 400)
+            CONFIG["ui_username"] = username
+            CONFIG["ui_password"] = password
+            save_config(CONFIG)
+            token = secrets.token_urlsafe(24)
+            SESSIONS.add(token)
+            self.send_response(200)
+            self.send_header("Set-Cookie",
+                             f"session={token}; Path=/; HttpOnly")
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"ok":true}')
+            return
         if path == "/api/login":
             body = self.read_json()
             if (body.get("username") == CONFIG.get("ui_username", "admin")
@@ -1603,6 +1626,38 @@ body:JSON.stringify({username:document.getElementById('un').value.trim(),
 password:document.getElementById('pw').value})});
 if(r.ok)location.reload();else document.getElementById('err').textContent='用户名或密码错误';}
 ['un','pw'].forEach(id=>document.getElementById(id).addEventListener('keydown',e=>{if(e.key==='Enter')login()}));
+</script></body></html>"""
+
+REGISTER_HTML = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>__SITE_NAME__ · 注册</title>
+<style>body{font-family:system-ui,sans-serif;background:#14161a;color:#e8eaed;
+display:flex;align-items:center;justify-content:center;height:100vh;margin:0}
+.box{background:#1e2126;padding:32px;border-radius:12px;width:300px}
+input{width:100%;padding:10px;margin:12px 0;border:1px solid #3a3f47;border-radius:8px;
+background:#14161a;color:#e8eaed;box-sizing:border-box}
+button{width:100%;padding:10px;border:0;border-radius:8px;background:#4f8cff;
+color:#fff;font-size:15px;cursor:pointer}
+.hint{font-size:12px;color:#7d8590}</style></head><body>
+<div class="box"><h3 style="margin:0">__SITE_NAME__</h3>
+<p class="hint">首次使用，请注册管理员账号</p>
+<input id="un" placeholder="用户名" autocomplete="username">
+<input type="password" id="pw" placeholder="密码（至少 6 位）" autocomplete="new-password">
+<input type="password" id="pw2" placeholder="确认密码" autocomplete="new-password">
+<button onclick="register()">注册并登录</button><p id="err" style="color:#ff7b72"></p></div>
+<script>async function register(){
+const pw=document.getElementById('pw').value;
+if(pw!==document.getElementById('pw2').value){
+document.getElementById('err').textContent='两次密码不一致';return}
+const r=await fetch('/api/register',{method:'POST',
+headers:{'Content-Type':'application/json'},
+body:JSON.stringify({username:document.getElementById('un').value.trim(),
+password:pw})});
+if(r.ok)location.reload();
+else{const d=await r.json().catch(()=>({}));
+document.getElementById('err').textContent=d.error||'注册失败'}}
+['un','pw','pw2'].forEach(id=>document.getElementById(id)
+.addEventListener('keydown',e=>{if(e.key==='Enter')register()}));
 </script></body></html>"""
 
 UI_HTML = r"""<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
