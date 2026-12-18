@@ -1274,6 +1274,8 @@ class Handler(BaseHTTPRequestHandler):
         if ext:
             opts["allowed_exts"] = {"." + e.strip().lower().lstrip(".")
                                     for e in ext.split(",") if e.strip()}
+            if ".jpg" in opts["allowed_exts"]:
+                opts["allowed_exts"].add(".jpeg")
         keyword = (body.get("keyword") or "").strip()
         keys = body.get("categories")
         if not isinstance(keys, list):
@@ -1550,7 +1552,14 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
 <h1>图片爬取工具</h1>
 <div class="grid">
   <div class="card" style="grid-column:1/-1"><h2>图片爬取</h2>
-    <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px">
+    <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap">
+      <label style="margin:0">爬取模式</label>
+      <select id="depth" style="width:auto;margin:0">
+        <option value="0">只爬当前页面</option>
+        <option value="1">当前页面 + 子链接 1 层</option>
+        <option value="2">当前页面 + 子链接 2 层</option>
+        <option value="3">当前页面 + 子链接 3 层</option>
+        <option value="all">整站所有页面（全部图片）</option></select>
       <button class="ghost" style="margin:0;padding:6px 14px" onclick="selectAllCats(true)">全选</button>
       <button class="ghost" style="margin:0;padding:6px 14px" onclick="selectAllCats(false)">清空</button>
       <button class="ghost" style="margin:0;padding:6px 14px" id="editCatsBtn" onclick="toggleEditCats()">编辑分类</button>
@@ -1569,19 +1578,16 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
         <option value="">默认</option><option value="relevance">相关</option>
         <option value="toplist">热门</option><option value="random">随机</option>
         <option value="date_added">最新</option></select></div>
-      <div><label>网址爬取模式</label>
-        <select id="depth"><option value="0">只爬当前页面</option>
-        <option value="1">当前页面 + 子链接 1 层</option>
-        <option value="2">当前页面 + 子链接 2 层</option>
-        <option value="3">当前页面 + 子链接 3 层</option>
-        <option value="all">整站所有页面（全部图片）</option></select></div>
       <div><label>最小大小（0/空=不限制）</label><div style="display:flex;gap:6px">
         <input id="minsize" type="number" value="0" min="0" step="any">
         <select id="minsizeUnit" style="width:76px;flex:0 0 auto">
           <option value="KB">KB</option><option value="MB">MB</option>
         </select></div></div>
-      <div><label>只下指定格式（逗号分隔，留空不限）</label>
-        <input id="ext" placeholder="jpg,png,webp"></div>
+      <div><label>图片格式</label>
+        <select id="ext"><option value="">不限</option>
+        <option value="jpg">JPG</option><option value="png">PNG</option>
+        <option value="webp">WebP</option><option value="gif">GIF</option>
+        <option value="avif">AVIF</option></select></div>
     </div>
     <label>清晰度多选</label><div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:6px"><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="1280x720"> HD 1280×720</label><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="1920x1080"> Full HD 1920×1080</label><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="2560x1440"> 2K 2560×1440</label><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="3840x2160"> 4K 3840×2160</label></div>
     <label>方向多选</label><div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:6px"><label class="check" style="margin:0"><input type="checkbox" class="orientPick" value="landscape"> 横屏</label><label class="check" style="margin:0"><input type="checkbox" class="orientPick" value="portrait"> 竖屏</label></div>
