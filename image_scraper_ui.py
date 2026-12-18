@@ -1274,6 +1274,9 @@ class Handler(BaseHTTPRequestHandler):
         presets = [c for c in all_categories() if c["key"] in keys]
         opts["categories"] = [c["key"] for c in presets]
         opts["keyword"] = keyword
+        if opts["crawl_all"]:
+            opts["categories"] = []
+            opts["keyword"] = ""
         raw = body.get("urls")
         if isinstance(raw, str):
             raw = raw.splitlines()
@@ -1583,7 +1586,7 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
         <input id="ext" placeholder="jpg,png,webp"></div>
     </div>
     <label>清晰度多选</label><div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:6px"><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="1280x720"> HD 1280×720</label><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="1920x1080"> Full HD 1920×1080</label><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="2560x1440"> 2K 2560×1440</label><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="3840x2160"> 4K 3840×2160</label></div>
-    <label>方向多选</label><div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:6px"><label class="check" style="margin:0"><input type="checkbox" class="orientPick" value="landscape"> 横屏</label><label class="check" style="margin:0"><input type="checkbox" class="orientPick" value="portrait"> 竖屏</label><label class="check" style="margin:0"><input type="checkbox" class="orientPick" value="square"> 方图</label></div>
+    <label>方向多选</label><div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:6px"><label class="check" style="margin:0"><input type="checkbox" class="orientPick" value="landscape"> 横屏</label><label class="check" style="margin:0"><input type="checkbox" class="orientPick" value="portrait"> 竖屏</label></div>
     <label class="check"><input type="checkbox" id="crawlAll"> 网址整站爬取：递归所有同站页面，下载全部图片（忽略深度和数量上限，最多 2000 页）</label>
     <label class="check"><input type="checkbox" id="upload"> 下载后自动上传到 OpenList（记住选择，下次默认）</label>
     <button onclick="crawl()">开始爬取</button>
@@ -1671,7 +1674,9 @@ x.style.cssText='color:#ff7b72;font-weight:bold';
 x.title='删除这个分类';
 x.onclick=e=>{e.stopPropagation();deleteCategory(cat)};
 d.appendChild(x)}
-d.onclick=()=>{curCats.has(cat.key)?curCats.delete(cat.key):curCats.add(cat.key);
+d.onclick=()=>{if(curCats.has(cat.key))curCats.delete(cat.key);
+else{curCats.add(cat.key);
+document.getElementById('crawlAll').checked=false}
 renderCats()};box.appendChild(d)});
 document.getElementById('catHint').textContent='已选 '+curCats.size+' / '+allCats.length+' 个分类';
 document.getElementById('addCatBox').style.display=editCats?'block':'none';
@@ -1687,7 +1692,11 @@ async function restoreCats(){
 const r=await api('/api/categories',{action:'restore'});
 if(r.ok){toast('内置分类已恢复');loadConfig()}else toast('失败：'+(r.error||''))}
 function selectAllCats(all){curCats=all?new Set(allCats.map(c=>c.key)):new Set();
+if(all)document.getElementById('crawlAll').checked=false;
 renderCats()}
+document.addEventListener('change',e=>{
+if(e.target.id==='crawlAll'&&e.target.checked){
+curCats.clear();renderCats()}});
 async function addCategory(){
 const name=document.getElementById('newCatName').value.trim();
 const q=document.getElementById('newCatQ').value.trim();
