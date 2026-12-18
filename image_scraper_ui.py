@@ -1635,12 +1635,15 @@ max-height:130px;overflow:auto;white-space:pre-wrap;margin-top:8px}
 .gallery figcaption{font-size:11px;color:#9aa3ad;padding:6px 8px;white-space:nowrap;
 overflow:hidden;text-overflow:ellipsis}
 .hint{font-size:12px;color:#7d8590;margin-top:8px;line-height:1.6}
+.sec{font-size:14px;font-weight:600;color:#9db4d8;margin:18px 0 10px;padding-top:14px;border-top:1px solid #2c3038}
+.sec:first-of-type{margin-top:4px;padding-top:0;border-top:0}
 #toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:#2c3038;
 color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
 </style></head><body><div class="wrap">
 <h1>图片爬取工具</h1>
 <div class="grid">
   <div class="card" style="grid-column:1/-1"><h2>图片爬取</h2>
+    <div class="sec">分类管理</div>
     <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap">
       <button class="ghost" style="margin:0;padding:6px 14px" onclick="selectAllCats(true)">全选</button>
       <button class="ghost" style="margin:0;padding:6px 14px" onclick="selectAllCats(false)">清空</button>
@@ -1651,24 +1654,14 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     <div class="row">
       <div><label>临时关键词</label>
         <input id="keyword" placeholder="如 sunset, girl, nature"></div>
-    </div>
-    <label>网址（每行一个）</label>
-    <textarea id="url" rows="2" placeholder="https://example.com/gallery"></textarea>
-    <label>爬取模式</label>
-    <select id="depth">
-      <option value="0">只爬当前页面</option>
-      <option value="1">当前页面 + 子链接 1 层</option>
-      <option value="2">当前页面 + 子链接 2 层</option>
-      <option value="3">当前页面 + 子链接 3 层</option>
-      <option value="all">整站所有页面（全部图片）</option></select>
-    <div class="row">
       <div><label>每个分类数量（0/空=不限制）</label><input id="count" type="number" value="24" min="0" placeholder="不限制"></div>
-      <div><label>排序（分类）</label><select id="sorting">
+      <div><label>排序</label><select id="sorting">
         <option value="">默认</option><option value="relevance">相关</option>
         <option value="toplist">热门</option><option value="random">随机</option>
         <option value="date_added">最新</option></select></div>
-      <div><label>爬取间隔（秒，0=不限速）</label>
-        <input id="interval" type="number" value="0" min="0" step="any"></div>
+    </div>
+    <div class="sec">图片设置</div>
+    <div class="row">
       <div><label>最小大小（0/空=不限制）</label><div style="display:flex;gap:6px">
         <input id="minsize" type="number" value="0" min="0" step="any">
         <select id="minsizeUnit" style="width:76px;flex:0 0 auto">
@@ -1683,6 +1676,20 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     <label>清晰度多选</label><div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:6px"><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="1280x720"> HD 1280×720</label><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="1920x1080"> Full HD 1920×1080</label><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="2560x1440"> 2K 2560×1440</label><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="3840x2160"> 4K 3840×2160</label></div>
     <label>方向多选</label><div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:6px"><label class="check" style="margin:0"><input type="checkbox" class="orientPick" value="landscape"> 横屏</label><label class="check" style="margin:0"><input type="checkbox" class="orientPick" value="portrait"> 竖屏</label></div>
     <label class="check"><input type="checkbox" id="upload"> 下载后自动上传到 OpenList（记住选择，下次默认）</label>
+    <div class="sec">爬取管理</div>
+    <label>网址（每行一个）</label>
+    <textarea id="url" rows="2" placeholder="https://example.com/gallery"></textarea>
+    <div class="row">
+      <div><label>爬取模式</label>
+        <select id="depth">
+          <option value="0">只爬当前页面</option>
+          <option value="1">当前页面 + 子链接 1 层</option>
+          <option value="2">当前页面 + 子链接 2 层</option>
+          <option value="3">当前页面 + 子链接 3 层</option>
+          <option value="all">整站所有页面（全部图片）</option></select></div>
+      <div><label>爬取间隔（秒，0=不限速）</label>
+        <input id="interval" type="number" value="0" min="0" step="any"></div>
+    </div>
     <button onclick="crawl()">开始爬取</button>
     <button class="ghost" id="pauseBtn" onclick="togglePauseLatest()">暂停爬取</button>
     <button class="ghost" onclick="clearTraces()">清空痕迹</button>
