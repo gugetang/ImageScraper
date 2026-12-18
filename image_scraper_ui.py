@@ -901,6 +901,10 @@ def run_crawl_task(task, opts):
             task.log(f"去重索引已有 {len(index['hashes'])} 张，"
                      "已下载的会自动跳过")
         seen_hashes, used_names = set(), set()
+        known_names = set()
+        if dedupe and index:
+            for info in index["hashes"].values():
+                known_names.add(os.path.basename(info.get("rel", "")))
         state_lock = threading.Lock()
         throttle_lock = threading.Lock()
         throttle_last = [0.0]
@@ -926,6 +930,20 @@ def run_crawl_task(task, opts):
                     task.skipped += 1
                     task.done += 1
                 return f"跳过（已下载过）{url}"
+            # 下载前去重：文件名已在索引里就直接跳过，不下载
+            url_name = os.path.basename(urlparse(url).path)
+            if dedupe and url_name and url_name in known_names:
+                with state_lock:
+                    task.skipped += 1
+                    task.done += 1
+                return f"跳过（已下载过）{url_name}"
+            if allowed and url_name:
+                ext0 = os.path.splitext(url_name.lower())[1]
+                if ext0 in IMAGE_EXTS and ext0 not in allowed:
+                    with state_lock:
+                        task.skipped += 1
+                        task.done += 1
+                    return f"跳过（格式不符）{url_name}"
             try:
                 data, ctype, _ = fetch(url, referer=referer, timeout=30)
             except (URLError, HTTPError, OSError) as e:
@@ -1005,6 +1023,7 @@ def run_crawl_task(task, opts):
                 task.ok += 1
                 task.done += 1
                 saved_files.append(path)
+                known_names.add(name)
                 if dedupe:
                     rel = os.path.relpath(path, save_root).replace(os.sep, "/")
                     index["hashes"][digest] = {"rel": rel, "uploaded": False}
