@@ -1661,10 +1661,17 @@ left:0;right:0;background:#1c1f24;border:1px solid #3a3f47;border-radius:8px;
 padding:4px 12px 10px;box-shadow:0 8px 24px rgba(0,0,0,.5)}
 .mselPanel.open{display:flex;flex-wrap:wrap;gap:6px 14px}
 .mselPanel .check{margin:4px 0;cursor:pointer;white-space:nowrap}
-#toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:#2c3038;
+header{position:sticky;top:0;z-index:40;background:#14161a;
+padding:10px 0 8px;margin:-6px 0 8px}
+header h1{margin:0}
+footer{position:fixed;left:0;right:0;bottom:0;z-index:40;
+background:#14161a;border-top:1px solid #2c3038;text-align:center;
+color:#7d8590;font-size:12px;padding:10px 12px;line-height:1.6}
+body{padding-bottom:64px}
+#toast{position:fixed;bottom:64px;left:50%;transform:translateX(-50%);background:#2c3038;
 color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
 </style></head><body><div class="wrap">
-<h1>__SITE_NAME__</h1>
+<header><h1>__SITE_NAME__</h1></header>
 <div class="grid">
   <div class="card" style="grid-column:1/-1">
     <div class="sec">分类管理</div>
@@ -1785,9 +1792,8 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
   <span class="hint" id="selHint" style="margin:0"></span>
 </div>
 <div class="gallery" id="gallery"></div>
-<footer style="text-align:center;color:#7d8590;font-size:12px;
-margin:28px 0 8px;line-height:1.8">
-© <span id="year"></span> AlicloudImageScraper · <a href="https://github.com/gugetang/ImageScraper" target="_blank" title="GitHub 项目地址" style="color:#9db4d8;text-decoration:none"><svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" style="vertical-align:-3px"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg></a>
+<footer>
+© <span id="year"></span> AlicloudImageScraper · <a href="https://github.com/gugetang/ImageScraper" target="_blank" title="GitHub 项目地址" style="color:#9db4d8;text-decoration:none"><svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" style="vertical-align:-3px"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg> GitHub</a>
 </footer>
 </div><div id="toast"></div>
 <div id="addCatModal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);
