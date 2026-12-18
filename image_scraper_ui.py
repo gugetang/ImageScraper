@@ -895,13 +895,26 @@ def run_crawl_task(task, opts):
                     task.skipped += 1
                     task.done += 1
                 return f"跳过（太小 {len(data)//1024}KB）{url}"
-            if tiers:
+            orientations = opts.get("orientations") or set()
+            if tiers or orientations:
                 dims = image_dimensions(data)
-                if dims and not resolution_ok(dims[0], dims[1], tiers):
+                if dims and tiers and not resolution_ok(
+                        dims[0], dims[1], tiers):
                     with state_lock:
                         task.skipped += 1
                         task.done += 1
                     return f"跳过（清晰度 {dims[0]}x{dims[1]} 不在选中档位）{url}"
+                if dims and orientations:
+                    w, h = dims
+                    orient = ("landscape" if w > h else
+                              "portrait" if h > w else "square")
+                    if orient not in orientations:
+                        label = {"landscape": "横屏", "portrait": "竖屏",
+                                 "square": "方图"}[orient]
+                        with state_lock:
+                            task.skipped += 1
+                            task.done += 1
+                        return f"跳过（方向 {label} {w}x{h} 不在选中）{url}"
             digest = hashlib.md5(data).hexdigest()
             name = safe_filename(url, ctype)
             if allowed and os.path.splitext(name)[1] not in allowed:
@@ -1231,6 +1244,8 @@ class Handler(BaseHTTPRequestHandler):
                                     CONFIG["openlist"].get("auto_upload"))),
             "sorting": body.get("sorting") or "",
             "crawl_all": bool(body.get("crawl_all")),
+            "orientations": {o for o in (body.get("orientations") or [])
+                             if o in ("landscape", "portrait", "square")},
         }
         tier_by_value = {f"{w}x{h}": i
                          for i, (w, h) in enumerate(RESOLUTION_TIERS)}
@@ -1561,6 +1576,7 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
         <input id="ext" placeholder="jpg,png,webp"></div>
     </div>
     <label>清晰度多选（不选=不限；图片按最高档归类，横竖图都算）</label><div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:6px"><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="1280x720"> HD 1280×720</label><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="1920x1080"> Full HD 1920×1080</label><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="2560x1440"> 2K 2560×1440</label><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="3840x2160"> 4K 3840×2160</label></div>
+    <label>方向多选（不选=不限）</label><div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:6px"><label class="check" style="margin:0"><input type="checkbox" class="orientPick" value="landscape"> 横屏</label><label class="check" style="margin:0"><input type="checkbox" class="orientPick" value="portrait"> 竖屏</label><label class="check" style="margin:0"><input type="checkbox" class="orientPick" value="square"> 方图</label></div>
     <label class="check"><input type="checkbox" id="crawlAll"> 网址整站爬取：递归所有同站页面，下载全部图片（忽略深度和数量上限，最多 2000 页）</label>
     <label class="check"><input type="checkbox" id="upload"> 下载后自动上传到 OpenList</label>
     <button onclick="crawl()">开始爬取</button>
@@ -1701,7 +1717,9 @@ set('minsize',p.minsize);set('minsizeUnit',p.minsize_unit);set('ext',p.ext);
 if(Array.isArray(p.resolutions))document.querySelectorAll('.resPick')
 .forEach(x=>x.checked=p.resolutions.includes(x.value));
 if(p.upload!==undefined)document.getElementById('upload').checked=!!p.upload;
-if(p.crawl_all!==undefined)document.getElementById('crawlAll').checked=!!p.crawl_all}
+if(p.crawl_all!==undefined)document.getElementById('crawlAll').checked=!!p.crawl_all;
+if(Array.isArray(p.orientations))document.querySelectorAll('.orientPick')
+.forEach(x=>x.checked=p.orientations.includes(x.value))}
 function collectPrefs(){return{categories:[...curCats],
 keyword:document.getElementById('keyword').value,
 urls:document.getElementById('url').value,
@@ -1714,6 +1732,7 @@ minsize_unit:document.getElementById('minsizeUnit').value,
 ext:document.getElementById('ext').value,
 resolutions:pickedRes('resPick'),
 crawl_all:document.getElementById('crawlAll').checked,
+orientations:pickedRes('orientPick'),
 upload:document.getElementById('upload').checked}}
 let prefsTimer=null;
 function savePrefs(){clearTimeout(prefsTimer);
@@ -1742,6 +1761,7 @@ min_size_kb:minSizeKb('minsize','minsizeUnit'),
 resolutions:pickedRes('resPick'),
 ext:document.getElementById('ext').value,
 crawl_all:document.getElementById('crawlAll').checked,
+orientations:pickedRes('orientPick'),
 upload:document.getElementById('upload').checked});
 toast(r.ok?'任务已开始':'失败：'+(r.error||''));loadTasks()}
 async function uploadAll(){const r=await api('/api/upload',{});
