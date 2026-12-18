@@ -343,13 +343,29 @@ def image_dimensions(data):
     return None
 
 
-def resolution_ok(width, height, min_w, min_h):
-    """清晰度是否达标：长边 >= min_w 且短边 >= min_h（横竖图都算）。"""
-    if not min_w and not min_h:
-        return True
+# 清晰度档位（长边 x 短边，横竖图都算）：图片属于它能达到的最高档，
+# 多选表示只要选中档位的图片；一个都不选 = 不限
+RESOLUTION_TIERS = [(1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)]
+
+
+def resolution_tier(width, height):
+    """图片的清晰度档位下标，低于 HD 返回 -1，尺寸未知返回 None。"""
     if not width or not height:
-        return True  # 尺寸未知不拦截
-    return max(width, height) >= min_w and min(width, height) >= min_h
+        return None
+    long_edge, short_edge = max(width, height), min(width, height)
+    tier = -1
+    for i, (tw, th) in enumerate(RESOLUTION_TIERS):
+        if long_edge >= tw and short_edge >= th:
+            tier = i
+    return tier
+
+
+def resolution_ok(width, height, tiers):
+    """tiers 是选中的档位下标集合；空集 = 不限，尺寸未知不拦截。"""
+    if not tiers:
+        return True
+    tier = resolution_tier(width, height)
+    return tier is None or tier in tiers
 
 
 def collect_from_url(start_url, depth, log, max_pages=50):
@@ -405,7 +421,7 @@ def collect_from_url(start_url, depth, log, max_pages=50):
 
 
 def _wallhaven(preset, keyword, sorting, count, min_size_kb, log,
-               min_w=0, min_h=0):
+               tiers=None):
     q = keyword or (preset or {}).get("q", "")
     categories = (preset or {}).get("categories", "111")
     sorting = sorting or (preset or {}).get("sorting", "relevance")
@@ -423,7 +439,7 @@ def _wallhaven(preset, keyword, sorting, count, min_size_kb, log,
             if min_size_kb and it.get("file_size", 0) < min_size_kb * 1024:
                 continue
             if not resolution_ok(it.get("dimension_x"), it.get("dimension_y"),
-                                 min_w, min_h):
+                                 tiers):
                 continue
             results.append((it["path"], "https://wallhaven.cc/"))
             if len(results) >= count:
@@ -438,7 +454,7 @@ def _wallhaven(preset, keyword, sorting, count, min_size_kb, log,
 
 
 def _openverse(preset, keyword, sorting, count, min_size_kb, log,
-               min_w=0, min_h=0):
+               tiers=None):
     q = keyword or (preset or {}).get("query", "")
     results, page = [], 1
     while len(results) < count and page <= 10:
@@ -456,7 +472,7 @@ def _openverse(preset, keyword, sorting, count, min_size_kb, log,
             if min_size_kb and (it.get("filesize") or 0) < min_size_kb * 1024:
                 continue
             if not resolution_ok(it.get("width"), it.get("height"),
-                                 min_w, min_h):
+                                 tiers):
                 continue
             results.append((it["url"], "https://openverse.org/"))
             if len(results) >= count:
@@ -469,7 +485,7 @@ def _openverse(preset, keyword, sorting, count, min_size_kb, log,
 
 
 def _commons(preset, keyword, sorting, count, min_size_kb, log,
-             min_w=0, min_h=0):
+             tiers=None):
     q = keyword or (preset or {}).get("query", "")
     results, offset = [], 0
     while len(results) < count and offset < 500:
@@ -490,7 +506,7 @@ def _commons(preset, keyword, sorting, count, min_size_kb, log,
             if min_size_kb and (ii.get("size") or 0) < min_size_kb * 1024:
                 continue
             if not resolution_ok(ii.get("width"), ii.get("height"),
-                                 min_w, min_h):
+                                 tiers):
                 continue
             url = ii.get("thumburl") or ii.get("url")
             if url:
@@ -506,7 +522,7 @@ def _commons(preset, keyword, sorting, count, min_size_kb, log,
 
 
 def collect_from_category(preset, keyword, sorting, count, min_size_kb, log,
-                          min_w=0, min_h=0):
+                          tiers=None):
     """按分类/关键词搜索图片，多数据源自动兜底，返回 [(url, referer)]。"""
     sources = [("Wallhaven", _wallhaven),
                ("Openverse", _openverse),
@@ -515,7 +531,7 @@ def collect_from_category(preset, keyword, sorting, count, min_size_kb, log,
         try:
             log(f"正在从 {name} 搜索…")
             results = fn(preset, keyword, sorting, count, min_size_kb, log,
-                         min_w, min_h)
+                         tiers)
         except Exception as e:
             log(f"{name} 不可用（{e}），换下一个数据源")
             continue
@@ -750,7 +766,7 @@ def run_crawl_task(task, opts):
             save_dir = save_root
         os.makedirs(save_dir, exist_ok=True)
 
-        min_w, min_h = opts.get("min_w", 0), opts.get("min_h", 0)
+        tiers = opts.get("tiers") or set()
         if opts["mode"] == "category":
             keyword = opts.get("keyword", "")
             keys = opts.get("categories") or [opts.get("category")]
@@ -759,7 +775,7 @@ def run_crawl_task(task, opts):
                 found = collect_from_category(
                     presets[0] if presets else None, keyword,
                     opts.get("sorting", ""), opts.get("count", 24),
-                    opts.get("min_size_kb", 0), task.log, min_w, min_h)
+                    opts.get("min_size_kb", 0), task.log, tiers)
                 images = [(u, ref, None) for u, ref in found]
             else:
                 images, seen_urls = [], set()
@@ -768,7 +784,7 @@ def run_crawl_task(task, opts):
                     found = collect_from_category(
                         preset, "", opts.get("sorting", ""),
                         opts.get("count", 24), opts.get("min_size_kb", 0),
-                        task.log, min_w, min_h)
+                        task.log, tiers)
                     sub = re.sub(r'[\\/:*?"<>|\s]+', "_", preset["name"])
                     for u, ref in found:
                         if u not in seen_urls:
@@ -837,14 +853,13 @@ def run_crawl_task(task, opts):
                     task.skipped += 1
                     task.done += 1
                 return f"跳过（太小 {len(data)//1024}KB）{url}"
-            if min_w or min_h:
+            if tiers:
                 dims = image_dimensions(data)
-                if dims and not resolution_ok(dims[0], dims[1], min_w, min_h):
+                if dims and not resolution_ok(dims[0], dims[1], tiers):
                     with state_lock:
                         task.skipped += 1
                         task.done += 1
-                    return (f"跳过（清晰度 {dims[0]}x{dims[1]} "
-                            f"低于 {min_w}x{min_h}）{url}")
+                    return f"跳过（清晰度 {dims[0]}x{dims[1]} 不在选中档位）{url}"
             digest = hashlib.md5(data).hexdigest()
             name = safe_filename(url, ctype)
             if allowed and os.path.splitext(name)[1] not in allowed:
@@ -1142,10 +1157,17 @@ class Handler(BaseHTTPRequestHandler):
             "upload": bool(body.get("upload",
                                     CONFIG["openlist"].get("auto_upload"))),
         }
-        res = (body.get("resolution") or "").strip().lower()
-        m = re.match(r"^(\d+)x(\d+)$", res)
-        if m:
-            opts["min_w"], opts["min_h"] = int(m.group(1)), int(m.group(2))
+        tier_by_value = {f"{w}x{h}": i
+                         for i, (w, h) in enumerate(RESOLUTION_TIERS)}
+        picked = body.get("resolutions")
+        if isinstance(picked, list):
+            opts["tiers"] = {tier_by_value[v] for v in picked
+                             if v in tier_by_value}
+        else:
+            res = (body.get("resolution") or "").strip().lower()
+            if res in tier_by_value:
+                opts["tiers"] = set(range(tier_by_value[res],
+                                          len(RESOLUTION_TIERS)))
         ext = (body.get("ext") or "").strip()
         if ext:
             opts["allowed_exts"] = {"." + e.strip().lower().lstrip(".")
@@ -1427,12 +1449,13 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
         <option value="">默认</option><option value="relevance">相关</option>
         <option value="toplist">热门</option><option value="random">随机</option>
         <option value="date_added">最新</option></select></div>
-      <div><label>最小大小 KB</label><input id="minsize" type="number" value="0" min="0"></div>
+      <div><label>最小大小</label><div style="display:flex;gap:6px">
+        <input id="minsize" type="number" value="0" min="0" step="any">
+        <select id="minsizeUnit" style="width:76px;flex:0 0 auto">
+          <option value="KB">KB</option><option value="MB">MB</option>
+        </select></div></div>
     </div>
-    <label>清晰度（长边×短边，横竖图都算）</label><select id="catRes"><option value="">不限</option><option value="1280x720">HD ≥1280×720</option>
-        <option value="1920x1080">Full HD ≥1920×1080</option>
-        <option value="2560x1440">2K ≥2560×1440</option>
-        <option value="3840x2160">4K ≥3840×2160</option></select>
+    <label>清晰度多选（不选=不限；图片按最高档归类，横竖图都算）</label><div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:6px"><label class="check" style="margin:0"><input type="checkbox" class="catRes" value="1280x720"> HD 1280×720</label><label class="check" style="margin:0"><input type="checkbox" class="catRes" value="1920x1080"> Full HD 1920×1080</label><label class="check" style="margin:0"><input type="checkbox" class="catRes" value="2560x1440"> 2K 2560×1440</label><label class="check" style="margin:0"><input type="checkbox" class="catRes" value="3840x2160"> 4K 3840×2160</label></div>
     <label class="check"><input type="checkbox" id="catUpload"> 下载后自动上传到 OpenList</label>
     <button onclick="crawlCategory()">开始爬取</button>
   </div>
@@ -1446,10 +1469,12 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
         <option value="3">3 层</option></select></div>
       <div><label>最多下载</label><input id="urlCount" type="number" value="100" min="1" max="500"></div>
     </div>
-    <label>清晰度（长边×短边，横竖图都算）</label><select id="urlRes"><option value="">不限</option><option value="1280x720">HD ≥1280×720</option>
-        <option value="1920x1080">Full HD ≥1920×1080</option>
-        <option value="2560x1440">2K ≥2560×1440</option>
-        <option value="3840x2160">4K ≥3840×2160</option></select>
+    <label>清晰度多选（不选=不限；图片按最高档归类，横竖图都算）</label><div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:6px"><label class="check" style="margin:0"><input type="checkbox" class="urlRes" value="1280x720"> HD 1280×720</label><label class="check" style="margin:0"><input type="checkbox" class="urlRes" value="1920x1080"> Full HD 1920×1080</label><label class="check" style="margin:0"><input type="checkbox" class="urlRes" value="2560x1440"> 2K 2560×1440</label><label class="check" style="margin:0"><input type="checkbox" class="urlRes" value="3840x2160"> 4K 3840×2160</label></div>
+    <label>最小大小</label><div style="display:flex;gap:6px">
+      <input id="urlMinsize" type="number" value="0" min="0" step="any">
+      <select id="urlMinsizeUnit" style="width:76px;flex:0 0 auto">
+        <option value="KB">KB</option><option value="MB">MB</option>
+      </select></div>
     <label>只下指定格式（逗号分隔，留空不限）</label>
     <input id="ext" placeholder="jpg,png,webp">
     <label class="check"><input type="checkbox" id="urlUpload"> 下载后自动上传到 OpenList</label>
@@ -1561,6 +1586,12 @@ delete_after_upload:document.getElementById('olDelete').checked}});toast('设置
 async function testOpenList(){await saveSettings();
 const r=await api('/api/openlist/test',{});
 toast(r.ok?'OpenList 连接成功':'连接失败：'+(r.error||''))}
+function pickedRes(cls){return [...document.querySelectorAll('.'+cls+':checked')]
+.map(x=>x.value)}
+function minSizeKb(inputId,unitId){
+const v=parseFloat(document.getElementById(inputId).value)||0;
+return Math.round(document.getElementById(unitId).value==='MB'?v*1024:v)}
+function fmtSize(kb){return kb>=1024?(kb/1024).toFixed(1)+'MB':kb+'KB'}
 async function crawlCategory(){
 if(!curCats.size&&!document.getElementById('keyword').value.trim()){
 toast('请先选择分类，或填自定义关键词');return}
@@ -1568,13 +1599,14 @@ const r=await api('/api/crawl',{mode:'category',
 categories:[...curCats],keyword:document.getElementById('keyword').value,
 count:+document.getElementById('count').value,
 sorting:document.getElementById('sorting').value,
-min_size_kb:+document.getElementById('minsize').value,
-resolution:document.getElementById('catRes').value,
+min_size_kb:minSizeKb('minsize','minsizeUnit'),
+resolutions:pickedRes('catRes'),
 upload:document.getElementById('catUpload').checked});
 toast(r.ok?'任务已开始':'失败：'+(r.error||''));loadTasks()}
 async function crawlUrl(){const r=await api('/api/crawl',{mode:'url',
 urls:document.getElementById('url').value.split('\n'),
-resolution:document.getElementById('urlRes').value,
+resolutions:pickedRes('urlRes'),
+min_size_kb:minSizeKb('urlMinsize','urlMinsizeUnit'),
 depth:+document.getElementById('depth').value,
 count:+document.getElementById('urlCount').value,
 ext:document.getElementById('ext').value,
@@ -1622,7 +1654,7 @@ document.getElementById('gallery').innerHTML=files.map(f=>
 onchange="togglePick('${esc(f.rel).replace(/'/g,"\\'")}',this)">
 <a href="/files/${encodeURIComponent(f.rel)}" target="_blank">
 <img loading="lazy" src="/files/${encodeURIComponent(f.rel)}"></a>
-<figcaption title="${esc(f.rel)}">${esc(f.rel)} · ${f.size_kb}KB</figcaption></figure>`
+<figcaption title="${esc(f.rel)}">${esc(f.rel)} · ${fmtSize(f.size_kb)}</figcaption></figure>`
 ).join('')||'<div class="hint">还没有图片</div>';updateSelHint()}
 function applyThumbSize(v){const sizes={s:[100,72],m:[150,110],l:[220,160],xl:[320,230]};
 const s=sizes[v]||sizes.m;const g=document.getElementById('gallery');
