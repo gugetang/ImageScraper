@@ -1706,7 +1706,8 @@ transition:left .2s}
 .check input[type=checkbox]:checked{background:#4f8cff}
 .check input[type=checkbox]:checked::after{left:21px}
 .check input[type=checkbox]:disabled{opacity:.45;cursor:not-allowed}
-.card .check{justify-content:flex-start}
+.card .check{justify-content:space-between}
+.mselPanel .check{justify-content:flex-start}
 .task{background:#1e2126;border:1px solid #2c3038;border-radius:12px;padding:14px 16px;margin-top:12px}
 .bar{height:8px;background:#2c3038;border-radius:99px;overflow:hidden;margin:8px 0}
 .bar i{display:block;height:100%;background:#4f8cff;transition:width .4s}
@@ -1803,9 +1804,12 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     <button class="ghost" onclick="clearTraces()">清空痕迹</button>
     <div style="display:flex;gap:8px;align-items:center;margin-top:12px;flex-wrap:wrap">
       <label style="margin:0">定时采集</label>
+      <label class="check" style="margin:0">
+        <input type="checkbox" id="schedEnabled"></label>
       <select id="schedFreq" style="width:auto;margin:0">
-        <option value="">关闭</option><option value="hourly">每小时</option>
-        <option value="daily">每天</option><option value="weekly">每周</option></select>
+        <option value="hourly">每小时</option>
+        <option value="daily" selected>每天</option>
+        <option value="weekly">每周</option></select>
       <select id="schedWeekday" style="width:auto;margin:0">
         <option value="0">周一</option><option value="1">周二</option>
         <option value="2">周三</option><option value="3">周四</option>
@@ -1910,7 +1914,8 @@ document.getElementById('olPass').value=c.openlist.password||'';
 document.getElementById('siteName').value=c.site_name||'Alicloud采集工具';
 document.getElementById('uiUsername').value=c.ui_username||'admin';
 const sc=c.schedule||{};
-document.getElementById('schedFreq').value=sc.freq||'';
+document.getElementById('schedEnabled').checked=!!sc.freq;
+document.getElementById('schedFreq').value=sc.freq||'daily';
 const _t=(sc.time||'08:00').split(':');
 document.getElementById('schedHour').value=_t[0].padStart(2,'0');
 document.getElementById('schedMinute').value=(_t[1]||'00').padStart(2,'0');
@@ -2095,7 +2100,8 @@ toast('请选择分类、填关键词或填网址');return}
 const r=await api('/api/crawl',body);
 toast(r.ok?'任务已开始':'失败：'+(r.error||''));loadTasks()}
 async function saveSchedule(){
-const freq=document.getElementById('schedFreq').value;
+const freq=document.getElementById('schedEnabled').checked?
+document.getElementById('schedFreq').value:'';
 const{keyword,urls,body}=crawlBody();
 if(freq&&!curCats.size&&!keyword&&!urls.length){
 toast('先选分类、填关键词或网址，再保存定时');return}
