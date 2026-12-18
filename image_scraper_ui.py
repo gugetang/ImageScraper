@@ -1249,7 +1249,7 @@ class Handler(BaseHTTPRequestHandler):
 
         opts = {
             "count": parse_limit("count", 24),
-            "url_count": parse_limit("url_count", 100),
+            "url_count": parse_limit("url_count", 0),
             "depth": max(0, min(int(body.get("depth") or 0), 3)),
             "min_size_kb": max(0, int(body.get("min_size_kb") or 0)),
             "upload": bool(body.get("upload",
@@ -1575,7 +1575,6 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
         <option value="2">当前页面 + 子链接 2 层</option>
         <option value="3">当前页面 + 子链接 3 层</option>
         <option value="all">整站所有页面（全部图片）</option></select></div>
-      <div><label>网址最多下载（0/空=不限制）</label><input id="urlCount" type="number" value="100" min="0" placeholder="不限制"></div>
       <div><label>最小大小（0/空=不限制）</label><div style="display:flex;gap:6px">
         <input id="minsize" type="number" value="0" min="0" step="any">
         <select id="minsizeUnit" style="width:76px;flex:0 0 auto">
@@ -1757,7 +1756,7 @@ function applyPrefs(p){
 if(Array.isArray(p.categories))curCats=new Set(p.categories);
 const set=(id,v)=>{if(v!==undefined&&v!==null)document.getElementById(id).value=v};
 set('keyword',p.keyword);set('url',p.urls);set('count',p.count);
-set('urlCount',p.url_count);set('sorting',p.sorting);set('depth',p.depth);
+set('sorting',p.sorting);set('depth',p.depth);
 set('minsize',p.minsize);set('minsizeUnit',p.minsize_unit);set('ext',p.ext);
 if(Array.isArray(p.resolutions))document.querySelectorAll('.resPick')
 .forEach(x=>x.checked=p.resolutions.includes(x.value));
@@ -1769,7 +1768,6 @@ function collectPrefs(){return{categories:[...curCats],
 keyword:document.getElementById('keyword').value,
 urls:document.getElementById('url').value,
 count:document.getElementById('count').value,
-url_count:document.getElementById('urlCount').value,
 sorting:document.getElementById('sorting').value,
 depth:document.getElementById('depth').value,
 minsize:document.getElementById('minsize').value,
@@ -1800,8 +1798,6 @@ const r=await api('/api/crawl',{
 categories:[...curCats],keyword:keyword,urls:urls,
 count:document.getElementById('count').value===''?null:
 +document.getElementById('count').value,
-url_count:document.getElementById('urlCount').value===''?null:
-+document.getElementById('urlCount').value,
 depth:document.getElementById('depth').value==='all'?0:
 +document.getElementById('depth').value,
 sorting:document.getElementById('sorting').value,
