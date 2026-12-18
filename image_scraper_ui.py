@@ -1592,6 +1592,7 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     <label class="check"><input type="checkbox" id="upload"> 下载后自动上传到 OpenList（记住选择，下次默认）</label>
     <button onclick="crawl()">开始爬取</button>
     <button class="ghost" id="pauseBtn" onclick="togglePauseLatest()">暂停爬取</button>
+    <button class="ghost" onclick="clearTraces()">清空痕迹</button>
   </div>
   <div class="card"><h2>保存设置</h2>
     <label>本地保存目录</label><input id="saveDir">
@@ -1621,9 +1622,7 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     <div class="hint">密码保存在服务器本地 config.json（明文，权限 600）。</div>
   </div>
 </div>
-<h2 style="font-size:15px;color:#9db4d8;margin:22px 0 4px">任务
-<button class="ghost" style="margin:0 0 0 10px;padding:6px 14px;font-size:13px"
-onclick="clearTraces()">清空痕迹</button></h2>
+<h2 style="font-size:15px;color:#9db4d8;margin:22px 0 4px">任务</h2>
 <div id="tasks"><div class="hint">暂无任务</div></div>
 <h2 style="font-size:15px;color:#9db4d8;margin:22px 0 4px">已下载图片
   <button class="ghost" style="margin:0 0 0 10px;padding:5px 12px" onclick="loadFiles()">刷新</button>
