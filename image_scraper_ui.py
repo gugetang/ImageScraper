@@ -117,6 +117,7 @@ DEFAULT_CONFIG = {
     or os.path.join(BASE_DIR, "images"),
     "subdir_by_category": True,
     "concurrency": 8,
+    "dedupe": True,
     "ui_password": "",
     "openlist": {
         "url": "",
@@ -599,6 +600,88 @@ class OpenListClient:
             raise RuntimeError(f"上传失败 {name}: {res.get('message', res)}")
         return remote_path
 
+# ---------------------------------------------------------------- 去重索引
+# 索引文件放在保存目录下，记录已下载图片的 URL 和内容哈希，
+# 服务重启、隔天再爬同一分类都不会重复下载。
+# 结构: {"hashes": {md5: {"rel": 相对路径, "uploaded": 是否已上传后删本地}},
+#        "urls": {url: md5}}
+
+INDEX_NAME = ".image_hashes.json"
+
+
+def _index_path(save_root):
+    return os.path.join(save_root, INDEX_NAME)
+
+
+def load_hash_index(save_root, log=lambda *a: None):
+    index = {"hashes": {}, "urls": {}}
+    path = _index_path(save_root)
+    if os.path.exists(path):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                saved = json.load(f)
+            index["hashes"] = saved.get("hashes") or {}
+            index["urls"] = saved.get("urls") or {}
+        except Exception:
+            pass
+    # 清理：本地文件已不存在且不是「上传后删除」的记录，视为用户手动删除，
+    # 允许以后重新下载
+    dead = {h for h, info in index["hashes"].items()
+            if not info.get("uploaded")
+            and not os.path.isfile(os.path.join(save_root, info.get("rel", "")))}
+    for h in dead:
+        del index["hashes"][h]
+    if dead:
+        index["urls"] = {u: h for u, h in index["urls"].items()
+                         if h not in dead}
+    # 扫描保存目录里索引还没记录的图片（旧版本下载的、手动拷入的），补建索引
+    known = {info.get("rel") for info in index["hashes"].values()}
+    added = 0
+    if os.path.isdir(save_root):
+        for root, _dirs, files in os.walk(save_root):
+            for name in files:
+                if os.path.splitext(name.lower())[1] not in IMAGE_EXTS:
+                    continue
+                full = os.path.join(root, name)
+                rel = os.path.relpath(full, save_root).replace(os.sep, "/")
+                if rel in known:
+                    continue
+                try:
+                    digest = hashlib.md5()
+                    with open(full, "rb") as f:
+                        for chunk in iter(lambda: f.read(1 << 20), b""):
+                            digest.update(chunk)
+                except OSError:
+                    continue
+                index["hashes"].setdefault(
+                    digest.hexdigest(), {"rel": rel, "uploaded": False})
+                added += 1
+    if added:
+        log(f"去重索引补建：扫描到 {added} 张已有图片")
+        save_hash_index(save_root, index)
+    return index
+
+
+def save_hash_index(save_root, index):
+    try:
+        os.makedirs(save_root, exist_ok=True)
+        tmp = _index_path(save_root) + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(index, f, ensure_ascii=False)
+        os.replace(tmp, _index_path(save_root))
+    except OSError:
+        pass
+
+
+def mark_uploaded(save_root, rel):
+    """文件上传后删本地时标记索引，避免以后重新下载。"""
+    index = load_hash_index(save_root)
+    for info in index["hashes"].values():
+        if info.get("rel") == rel:
+            info["uploaded"] = True
+    save_hash_index(save_root, index)
+
+
 # ---------------------------------------------------------------- 任务
 
 
@@ -700,6 +783,11 @@ def run_crawl_task(task, opts):
 
         min_bytes = opts.get("min_size_kb", 0) * 1024
         allowed = opts.get("allowed_exts")
+        dedupe = cfg.get("dedupe", True)
+        index = load_hash_index(save_root, task.log) if dedupe else None
+        if dedupe:
+            task.log(f"去重索引已有 {len(index['hashes'])} 张，"
+                     "已下载的会自动跳过")
         seen_hashes, used_names = set(), set()
         state_lock = threading.Lock()
         saved_files = []
@@ -712,6 +800,11 @@ def run_crawl_task(task, opts):
             else:
                 item_dir = save_root
             os.makedirs(item_dir, exist_ok=True)
+            if dedupe and url in index["urls"]:
+                with state_lock:
+                    task.skipped += 1
+                    task.done += 1
+                return f"跳过（已下载过）{url}"
             try:
                 data, ctype, _ = fetch(url, referer=referer, timeout=30)
             except (URLError, HTTPError, OSError) as e:
@@ -750,6 +843,11 @@ def run_crawl_task(task, opts):
                     task.skipped += 1
                     task.done += 1
                     return f"跳过（内容重复）{name}"
+                if dedupe and digest in index["hashes"]:
+                    index["urls"][url] = digest
+                    task.skipped += 1
+                    task.done += 1
+                    return f"跳过（已下载过，内容相同）{name}"
                 seen_hashes.add(digest)
                 if (name in used_names
                         or os.path.exists(os.path.join(item_dir, name))):
@@ -769,6 +867,10 @@ def run_crawl_task(task, opts):
                 task.ok += 1
                 task.done += 1
                 saved_files.append(path)
+                if dedupe:
+                    rel = os.path.relpath(path, save_root).replace(os.sep, "/")
+                    index["hashes"][digest] = {"rel": rel, "uploaded": False}
+                    index["urls"][url] = digest
             return f"完成 {name} ({len(data)/1024:.0f}KB)"
 
         workers = max(1, min(int(cfg.get("concurrency") or 8), 64))
@@ -777,6 +879,8 @@ def run_crawl_task(task, opts):
             for fut in as_completed([pool.submit(download_one, it)
                                      for it in images]):
                 task.log(fut.result())
+        if dedupe:
+            save_hash_index(save_root, index)
 
         # 上传到 OpenList
         ol_cfg = cfg.get("openlist", {})
@@ -807,12 +911,20 @@ def run_crawl_task(task, opts):
                             task.log(f"已上传 {os.path.basename(path)}")
                             if ol_cfg.get("delete_after_upload"):
                                 os.remove(path)
+                                if dedupe:
+                                    rel = os.path.relpath(
+                                        path, save_root).replace(os.sep, "/")
+                                    for info in index["hashes"].values():
+                                        if info.get("rel") == rel:
+                                            info["uploaded"] = True
                                 task.log(f"已删除本地 {os.path.basename(path)}")
                         except Exception as e:
                             task.log(f"上传失败 {os.path.basename(path)} ({e})")
                 except Exception as e:
                     task.log(f"OpenList 连接失败 ({e})")
 
+        if dedupe:
+            save_hash_index(save_root, index)
         task.status = "done"
         task.log(f"任务完成：成功 {task.ok}，跳过 {task.skipped}，"
                  f"失败 {task.failed}，已上传 {task.uploaded}")
@@ -980,6 +1092,8 @@ class Handler(BaseHTTPRequestHandler):
             CONFIG["save_dir"] = body["save_dir"]
         if "subdir_by_category" in body:
             CONFIG["subdir_by_category"] = bool(body["subdir_by_category"])
+        if "dedupe" in body:
+            CONFIG["dedupe"] = bool(body["dedupe"])
         if "concurrency" in body:
             try:
                 CONFIG["concurrency"] = max(
@@ -1090,7 +1204,7 @@ class Handler(BaseHTTPRequestHandler):
     def handle_delete(self, body):
         """删除本地已下载的图片（只删保存目录内的文件）。"""
         root = os.path.abspath(CONFIG["save_dir"])
-        deleted = 0
+        deleted, deleted_rels = 0, set()
         for rel in body.get("files") or []:
             full = os.path.abspath(os.path.join(root, rel))
             if not full.startswith(root + os.sep):
@@ -1099,8 +1213,19 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     os.remove(full)
                     deleted += 1
+                    deleted_rels.add(
+                        os.path.relpath(full, root).replace(os.sep, "/"))
                 except OSError:
                     pass
+        if deleted_rels:
+            index = load_hash_index(root)
+            dead = {h for h, info in index["hashes"].items()
+                    if info.get("rel") in deleted_rels}
+            for h in dead:
+                del index["hashes"][h]
+            index["urls"] = {u: h for u, h in index["urls"].items()
+                             if h not in dead}
+            save_hash_index(root, index)
         return self.send_json({"ok": True, "deleted": deleted})
 
     def handle_upload(self, body):
@@ -1141,6 +1266,7 @@ class Handler(BaseHTTPRequestHandler):
                         if ol.get("delete_after_upload"):
                             os.remove(os.path.join(CONFIG["save_dir"],
                                                    f["rel"]))
+                            mark_uploaded(CONFIG["save_dir"], f["rel"])
                             task.log(f"已删除本地 {f['rel']}")
                     except Exception as e:
                         task.failed += 1
@@ -1282,6 +1408,7 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
   <div class="card"><h2>保存设置</h2>
     <label>本地保存目录</label><input id="saveDir">
     <label class="check"><input type="checkbox" id="subdir"> 按分类 / 网站分子目录保存</label>
+    <label class="check"><input type="checkbox" id="dedupe"> 去重：跳过已下载图片（重启服务也有效）</label>
     <label>下载并发数（1-64，越大越快，也越容易被对方限流）</label>
     <input id="concurrency" type="number" value="8" min="1" max="64">
     <label>UI 访问密码（留空不设，公网暴露时建议设置）</label>
@@ -1332,6 +1459,7 @@ async function loadConfig(){const c=await api('/api/config');
 document.getElementById('saveDir').value=c.save_dir;
 document.getElementById('subdir').checked=c.subdir_by_category;
 document.getElementById('concurrency').value=c.concurrency||8;
+document.getElementById('dedupe').checked=c.dedupe!==false;
 document.getElementById('olUrl').value=c.openlist.url||'';
 document.getElementById('olUser').value=c.openlist.username||'';
 document.getElementById('olPass').value=c.openlist.password||'';
@@ -1353,6 +1481,7 @@ async function saveSettings(){await api('/api/config',{
 save_dir:document.getElementById('saveDir').value,
 subdir_by_category:document.getElementById('subdir').checked,
 concurrency:+document.getElementById('concurrency').value||8,
+dedupe:document.getElementById('dedupe').checked,
 ui_password:document.getElementById('uiPassword').value,
 openlist:{url:document.getElementById('olUrl').value,
 username:document.getElementById('olUser').value,
