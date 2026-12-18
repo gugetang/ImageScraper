@@ -767,43 +767,43 @@ def run_crawl_task(task, opts):
         os.makedirs(save_dir, exist_ok=True)
 
         tiers = opts.get("tiers") or set()
-        if opts["mode"] == "category":
-            keyword = opts.get("keyword", "")
-            keys = opts.get("categories") or [opts.get("category")]
-            presets = [c for c in all_categories() if c["key"] in keys]
-            if keyword or not presets:
-                found = collect_from_category(
-                    presets[0] if presets else None, keyword,
-                    opts.get("sorting", ""), opts.get("count", 24),
-                    opts.get("min_size_kb", 0), task.log, tiers)
-                images = [(u, ref, None) for u, ref in found]
-            else:
-                images, seen_urls = [], set()
-                for preset in presets:
-                    task.log(f"分类「{preset['name']}」搜索中…")
-                    found = collect_from_category(
-                        preset, "", opts.get("sorting", ""),
-                        opts.get("count", 24), opts.get("min_size_kb", 0),
-                        task.log, tiers)
-                    sub = re.sub(r'[\\/:*?"<>|\s]+', "_", preset["name"])
-                    for u, ref in found:
-                        if u not in seen_urls:
-                            seen_urls.add(u)
-                            images.append((u, ref, sub))
-                images = images[:500]
+        images, seen_urls = [], set()
+
+        def add_found(found, sub):
+            for u, ref in found:
+                if u not in seen_urls:
+                    seen_urls.add(u)
+                    images.append((u, ref, sub))
+
+        # 来源一：分类 / 关键词
+        keyword = opts.get("keyword", "")
+        keys = opts.get("categories") or []
+        presets = [c for c in all_categories() if c["key"] in keys]
+        if keyword:
+            add_found(collect_from_category(
+                presets[0] if presets else None, keyword,
+                opts.get("sorting", ""), opts.get("count", 24),
+                opts.get("min_size_kb", 0), task.log, tiers), None)
         else:
-            images, seen_urls = [], set()
-            for page_url in opts.get("urls") or [opts["url"]]:
-                host = urlparse(page_url).netloc
-                task.log(f"爬取 {page_url}")
-                for u, ref in collect_from_url(page_url,
-                                               opts.get("depth", 0),
-                                               task.log):
-                    if u not in seen_urls:
-                        seen_urls.add(u)
-                        images.append((u, ref, host))
-            if opts.get("count"):
-                images = images[:opts["count"]]
+            for preset in presets:
+                task.log(f"分类「{preset['name']}」搜索中…")
+                sub = re.sub(r'[\\/:*?"<>|\s]+', "_", preset["name"])
+                add_found(collect_from_category(
+                    preset, "", opts.get("sorting", ""),
+                    opts.get("count", 24), opts.get("min_size_kb", 0),
+                    task.log, tiers), sub)
+        # 来源二：网址（可多个）
+        url_images = []
+        for page_url in opts.get("urls") or []:
+            host = urlparse(page_url).netloc
+            task.log(f"爬取 {page_url}")
+            for u, ref in collect_from_url(page_url, opts.get("depth", 0),
+                                           task.log):
+                if u not in seen_urls:
+                    seen_urls.add(u)
+                    url_images.append((u, ref, host))
+        images.extend(url_images[:opts.get("url_count", 100)])
+        images = images[:1000]
 
         task.total = len(images)
         task.log(f"共 {len(images)} 张，保存到 {save_dir}")
@@ -1148,14 +1148,16 @@ class Handler(BaseHTTPRequestHandler):
         os.makedirs(CONFIG["save_dir"], exist_ok=True)
 
     def handle_crawl(self, body):
-        mode = body.get("mode", "category")
+        """整合爬取：分类 / 关键词 / 网址可任意组合，同一任务一起爬。"""
         opts = {
-            "mode": mode,
             "count": max(1, min(int(body.get("count") or 24), 500)),
+            "url_count": max(1, min(int(body.get("url_count")
+                                        or body.get("count") or 100), 500)),
             "depth": max(0, min(int(body.get("depth") or 0), 3)),
             "min_size_kb": max(0, int(body.get("min_size_kb") or 0)),
             "upload": bool(body.get("upload",
                                     CONFIG["openlist"].get("auto_upload"))),
+            "sorting": body.get("sorting") or "",
         }
         tier_by_value = {f"{w}x{h}": i
                          for i, (w, h) in enumerate(RESOLUTION_TIERS)}
@@ -1172,55 +1174,49 @@ class Handler(BaseHTTPRequestHandler):
         if ext:
             opts["allowed_exts"] = {"." + e.strip().lower().lstrip(".")
                                     for e in ext.split(",") if e.strip()}
-        if mode == "category":
-            keyword = (body.get("keyword") or "").strip()
-            keys = body.get("categories")
-            if not isinstance(keys, list) or not keys:
-                keys = [body.get("category")]
-            presets = [c for c in all_categories() if c["key"] in keys]
-            if not keyword and not presets:
-                return self.send_json({"error": "请选择分类"}, 400)
-            opts["categories"] = [c["key"] for c in presets]
-            opts["keyword"] = keyword
-            opts["sorting"] = body.get("sorting") or ""
-            if keyword:
-                name = keyword
-                opts["subdir"] = re.sub(r'[\\/:*?"<>|\s]+', "_", name)
-                title = f"分类爬取 · {name} × {opts['count']}"
+        keyword = (body.get("keyword") or "").strip()
+        keys = body.get("categories")
+        if not isinstance(keys, list):
+            keys = [body.get("category")] if body.get("category") else []
+        presets = [c for c in all_categories() if c["key"] in keys]
+        opts["categories"] = [c["key"] for c in presets]
+        opts["keyword"] = keyword
+        raw = body.get("urls")
+        if isinstance(raw, str):
+            raw = raw.splitlines()
+        if not raw:
+            raw = (body.get("url") or "").splitlines()
+        urls = []
+        for line in raw or []:
+            u = (line or "").strip()
+            if not u:
+                continue
+            if not urlparse(u).scheme:
+                u = "https://" + u
+            if u not in urls:
+                urls.append(u)
+        opts["urls"] = urls[:50]
+        if not keyword and not presets and not urls:
+            return self.send_json(
+                {"error": "请选择分类、填关键词或填网址"}, 400)
+        opts["subdir"] = (re.sub(r'[\\/:*?"<>|\s]+', "_", keyword)
+                          if keyword else "")
+        parts = []
+        if keyword:
+            parts.append(f"关键词「{keyword}」")
+        elif presets:
+            if len(presets) == 1:
+                parts.append(presets[0]["name"])
+            elif len(presets) == len(all_categories()):
+                parts.append(f"全部{len(presets)}个分类")
             else:
-                opts["subdir"] = ""
-                if len(presets) == 1:
-                    name = presets[0]["name"]
-                elif len(presets) == len(all_categories()):
-                    name = f"全部{len(presets)}个分类"
-                else:
-                    name = "+".join(c["name"] for c in presets[:4])
-                    if len(presets) > 4:
-                        name += f"等{len(presets)}个分类"
-                title = f"分类爬取 · {name} × 每类{opts['count']}"
-        else:
-            raw = body.get("urls")
-            if isinstance(raw, str):
-                raw = raw.splitlines()
-            if not raw:
-                raw = (body.get("url") or "").splitlines()
-            urls = []
-            for line in raw:
-                u = (line or "").strip()
-                if not u:
-                    continue
-                if not urlparse(u).scheme:
-                    u = "https://" + u
-                if u not in urls:
-                    urls.append(u)
-            if not urls:
-                return self.send_json({"error": "请填写网址"}, 400)
-            opts["urls"] = urls[:50]
-            opts["subdir"] = ""
-            if len(urls) == 1:
-                title = f"网址爬取 · {urlparse(urls[0]).netloc}"
-            else:
-                title = f"网址爬取 · {len(opts['urls'])} 个网址"
+                name = "+".join(c["name"] for c in presets[:4])
+                if len(presets) > 4:
+                    name += f"等{len(presets)}个分类"
+                parts.append(name)
+        if urls:
+            parts.append(f"{len(opts['urls'])}个网址")
+        title = "爬取 · " + " + ".join(parts)
         task = start_task(title, opts)
         return self.send_json({"ok": True, "task_id": task.id})
 
@@ -1427,7 +1423,7 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
 </style></head><body><div class="wrap">
 <h1>图片爬取工具</h1>
 <div class="grid">
-  <div class="card"><h2>分类爬取</h2>
+  <div class="card" style="grid-column:1/-1"><h2>图片爬取（分类 / 关键词 / 网址可组合）</h2>
     <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px">
       <button class="ghost" style="margin:0;padding:6px 14px" onclick="selectAllCats(true)">全选</button>
       <button class="ghost" style="margin:0;padding:6px 14px" onclick="selectAllCats(false)">清空</button>
@@ -1441,44 +1437,34 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
         <button class="ghost" style="margin:0" onclick="addCategory()">+ 添加分类</button></div>
     </div>
     <div class="hint">自定义分类右上角点 × 删除（不删已下载图片），保存在配置里重启不丢。</div>
-    <label>或自定义关键词（英文效果更好，如 sunset, girl, nature）</label>
-    <input id="keyword" placeholder="留空则用上面选中的分类">
+    <div class="row">
+      <div><label>自定义关键词（英文效果更好，填了则代替分类搜索）</label>
+        <input id="keyword" placeholder="如 sunset, girl, nature"></div>
+      <div><label>网址（每行一个，可填多个，和分类一起爬）</label>
+        <textarea id="url" rows="2" placeholder="https://example.com/gallery"></textarea></div>
+    </div>
     <div class="row">
       <div><label>每个分类数量</label><input id="count" type="number" value="24" min="1" max="500"></div>
-      <div><label>排序</label><select id="sorting">
+      <div><label>排序（分类）</label><select id="sorting">
         <option value="">默认</option><option value="relevance">相关</option>
         <option value="toplist">热门</option><option value="random">随机</option>
         <option value="date_added">最新</option></select></div>
+      <div><label>网址爬取深度</label>
+        <select id="depth"><option value="0">0 · 只抓当前页</option>
+        <option value="1">1 层</option><option value="2">2 层</option>
+        <option value="3">3 层</option></select></div>
+      <div><label>网址最多下载</label><input id="urlCount" type="number" value="100" min="1" max="500"></div>
       <div><label>最小大小</label><div style="display:flex;gap:6px">
         <input id="minsize" type="number" value="0" min="0" step="any">
         <select id="minsizeUnit" style="width:76px;flex:0 0 auto">
           <option value="KB">KB</option><option value="MB">MB</option>
         </select></div></div>
+      <div><label>只下指定格式（逗号分隔，留空不限）</label>
+        <input id="ext" placeholder="jpg,png,webp"></div>
     </div>
-    <label>清晰度多选（不选=不限；图片按最高档归类，横竖图都算）</label><div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:6px"><label class="check" style="margin:0"><input type="checkbox" class="catRes" value="1280x720"> HD 1280×720</label><label class="check" style="margin:0"><input type="checkbox" class="catRes" value="1920x1080"> Full HD 1920×1080</label><label class="check" style="margin:0"><input type="checkbox" class="catRes" value="2560x1440"> 2K 2560×1440</label><label class="check" style="margin:0"><input type="checkbox" class="catRes" value="3840x2160"> 4K 3840×2160</label></div>
-    <label class="check"><input type="checkbox" id="catUpload"> 下载后自动上传到 OpenList</label>
-    <button onclick="crawlCategory()">开始爬取</button>
-  </div>
-  <div class="card"><h2>网址爬取</h2>
-    <label>网页地址（每行一个，可填多个）</label>
-    <textarea id="url" rows="3" placeholder="https://example.com/gallery&#10;https://another.com/photos"></textarea>
-    <div class="row">
-      <div><label>爬取深度（跟随同域名链接）</label>
-        <select id="depth"><option value="0">0 · 只抓当前页</option>
-        <option value="1">1 层</option><option value="2">2 层</option>
-        <option value="3">3 层</option></select></div>
-      <div><label>最多下载</label><input id="urlCount" type="number" value="100" min="1" max="500"></div>
-    </div>
-    <label>清晰度多选（不选=不限；图片按最高档归类，横竖图都算）</label><div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:6px"><label class="check" style="margin:0"><input type="checkbox" class="urlRes" value="1280x720"> HD 1280×720</label><label class="check" style="margin:0"><input type="checkbox" class="urlRes" value="1920x1080"> Full HD 1920×1080</label><label class="check" style="margin:0"><input type="checkbox" class="urlRes" value="2560x1440"> 2K 2560×1440</label><label class="check" style="margin:0"><input type="checkbox" class="urlRes" value="3840x2160"> 4K 3840×2160</label></div>
-    <label>最小大小</label><div style="display:flex;gap:6px">
-      <input id="urlMinsize" type="number" value="0" min="0" step="any">
-      <select id="urlMinsizeUnit" style="width:76px;flex:0 0 auto">
-        <option value="KB">KB</option><option value="MB">MB</option>
-      </select></div>
-    <label>只下指定格式（逗号分隔，留空不限）</label>
-    <input id="ext" placeholder="jpg,png,webp">
-    <label class="check"><input type="checkbox" id="urlUpload"> 下载后自动上传到 OpenList</label>
-    <button onclick="crawlUrl()">开始爬取</button>
+    <label>清晰度多选（不选=不限；图片按最高档归类，横竖图都算）</label><div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:6px"><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="1280x720"> HD 1280×720</label><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="1920x1080"> Full HD 1920×1080</label><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="2560x1440"> 2K 2560×1440</label><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="3840x2160"> 4K 3840×2160</label></div>
+    <label class="check"><input type="checkbox" id="upload"> 下载后自动上传到 OpenList</label>
+    <button onclick="crawl()">开始爬取</button>
   </div>
   <div class="card"><h2>保存设置</h2>
     <label>本地保存目录</label><input id="saveDir">
@@ -1541,8 +1527,7 @@ document.getElementById('olPass').value=c.openlist.password||'';
 document.getElementById('olDir').value=c.openlist.remote_dir||'/images';
 document.getElementById('olAuto').checked=c.openlist.auto_upload;
 document.getElementById('olDelete').checked=c.openlist.delete_after_upload;
-document.getElementById('catUpload').checked=c.openlist.auto_upload;
-document.getElementById('urlUpload').checked=c.openlist.auto_upload;
+document.getElementById('upload').checked=c.openlist.auto_upload;
 allCats=c.categories;renderCats()}
 function renderCats(){const box=document.getElementById('cats');box.innerHTML='';
 allCats.forEach(cat=>{const d=document.createElement('div');
@@ -1592,25 +1577,22 @@ function minSizeKb(inputId,unitId){
 const v=parseFloat(document.getElementById(inputId).value)||0;
 return Math.round(document.getElementById(unitId).value==='MB'?v*1024:v)}
 function fmtSize(kb){return kb>=1024?(kb/1024).toFixed(1)+'MB':kb+'KB'}
-async function crawlCategory(){
-if(!curCats.size&&!document.getElementById('keyword').value.trim()){
-toast('请先选择分类，或填自定义关键词');return}
-const r=await api('/api/crawl',{mode:'category',
-categories:[...curCats],keyword:document.getElementById('keyword').value,
+async function crawl(){
+const keyword=document.getElementById('keyword').value.trim();
+const urls=document.getElementById('url').value.split('\n')
+.map(s=>s.trim()).filter(Boolean);
+if(!curCats.size&&!keyword&&!urls.length){
+toast('请选择分类、填关键词或填网址');return}
+const r=await api('/api/crawl',{
+categories:[...curCats],keyword:keyword,urls:urls,
 count:+document.getElementById('count').value,
+url_count:+document.getElementById('urlCount').value,
+depth:+document.getElementById('depth').value,
 sorting:document.getElementById('sorting').value,
 min_size_kb:minSizeKb('minsize','minsizeUnit'),
-resolutions:pickedRes('catRes'),
-upload:document.getElementById('catUpload').checked});
-toast(r.ok?'任务已开始':'失败：'+(r.error||''));loadTasks()}
-async function crawlUrl(){const r=await api('/api/crawl',{mode:'url',
-urls:document.getElementById('url').value.split('\n'),
-resolutions:pickedRes('urlRes'),
-min_size_kb:minSizeKb('urlMinsize','urlMinsizeUnit'),
-depth:+document.getElementById('depth').value,
-count:+document.getElementById('urlCount').value,
+resolutions:pickedRes('resPick'),
 ext:document.getElementById('ext').value,
-upload:document.getElementById('urlUpload').checked});
+upload:document.getElementById('upload').checked});
 toast(r.ok?'任务已开始':'失败：'+(r.error||''));loadTasks()}
 async function uploadAll(){const r=await api('/api/upload',{});
 toast(r.ok?'上传任务已开始':'失败：'+(r.error||''));loadTasks()}
