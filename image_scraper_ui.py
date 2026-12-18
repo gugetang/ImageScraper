@@ -435,7 +435,7 @@ def _wallhaven(preset, keyword, sorting, count, min_size_kb, log,
     categories = (preset or {}).get("categories", "111")
     sorting = sorting or (preset or {}).get("sorting", "relevance")
     results, page = [], 1
-    while len(results) < count and page <= 20:
+    while len(results) < count and page <= (200 if count > 500 else 20):
         params = (f"q={quote(q)}&categories={categories}&purity=100"
                   f"&sorting={sorting}&page={page}")
         data, _, _ = fetch(f"https://wallhaven.cc/api/v1/search?{params}",
@@ -466,7 +466,7 @@ def _openverse(preset, keyword, sorting, count, min_size_kb, log,
                tiers=None):
     q = keyword or (preset or {}).get("query", "")
     results, page = [], 1
-    while len(results) < count and page <= 10:
+    while len(results) < count and page <= (100 if count > 500 else 10):
         params = (f"q={quote(q)}&page_size=50&page={page}"
                   f"&license_type=all&filter_dead=false")
         data, _, _ = fetch(f"https://api.openverse.org/v1/images/?{params}",
@@ -497,7 +497,7 @@ def _commons(preset, keyword, sorting, count, min_size_kb, log,
              tiers=None):
     q = keyword or (preset or {}).get("query", "")
     results, offset = [], 0
-    while len(results) < count and offset < 500:
+    while len(results) < count and offset < (5000 if count > 500 else 500):
         search = quote(f"{q} filetype:bitmap")
         api = ("https://commons.wikimedia.org/w/api.php?action=query"
                f"&format=json&generator=search&gsrsearch={search}"
@@ -812,7 +812,7 @@ def run_crawl_task(task, opts):
             task.log(f"关键词「{keyword}」搜索中…")
             add_found(collect_from_category(
                 presets[0] if presets else None, keyword,
-                opts.get("sorting", ""), opts.get("count", 24),
+                opts.get("sorting", ""), opts.get("count") or 10 ** 9,
                 opts.get("min_size_kb", 0), task.log, tiers), None)
         if not keyword or presets:
             for preset in presets:
@@ -820,7 +820,7 @@ def run_crawl_task(task, opts):
                 sub = re.sub(r'[\\/:*?"<>|\s]+', "_", preset["name"])
                 add_found(collect_from_category(
                     preset, "", opts.get("sorting", ""),
-                    opts.get("count", 24), opts.get("min_size_kb", 0),
+                    opts.get("count") or 10 ** 9, opts.get("min_size_kb", 0),
                     task.log, tiers), sub)
         # 来源二：网址（可多个）
         crawl_all = opts.get("crawl_all")
@@ -840,11 +840,11 @@ def run_crawl_task(task, opts):
                 if u not in seen_urls:
                     seen_urls.add(u)
                     url_images.append((u, ref, host))
-        if crawl_all:
+        if crawl_all or not opts.get("url_count"):
             images.extend(url_images)
             images = images[:20000]
         else:
-            images.extend(url_images[:opts.get("url_count", 100)])
+            images.extend(url_images[:opts["url_count"]])
             images = images[:1000]
 
         task.total = len(images)
@@ -1239,10 +1239,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def handle_crawl(self, body):
         """整合爬取：分类 / 关键词 / 网址可任意组合，同一任务一起爬。"""
+        def parse_limit(key, default):
+            if key not in body:
+                return default
+            try:
+                return max(0, int(body.get(key) or 0))
+            except (TypeError, ValueError):
+                return 0
+
         opts = {
-            "count": max(1, min(int(body.get("count") or 24), 500)),
-            "url_count": max(1, min(int(body.get("url_count")
-                                        or body.get("count") or 100), 500)),
+            "count": parse_limit("count", 24),
+            "url_count": parse_limit("url_count", 100),
             "depth": max(0, min(int(body.get("depth") or 0), 3)),
             "min_size_kb": max(0, int(body.get("min_size_kb") or 0)),
             "upload": bool(body.get("upload",
@@ -1567,7 +1574,7 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
         <textarea id="url" rows="2" placeholder="https://example.com/gallery"></textarea></div>
     </div>
     <div class="row">
-      <div><label>每个分类数量</label><input id="count" type="number" value="24" min="1" max="500"></div>
+      <div><label>每个分类数量（0/空=不限制）</label><input id="count" type="number" value="24" min="0" placeholder="不限制"></div>
       <div><label>排序（分类）</label><select id="sorting">
         <option value="">默认</option><option value="relevance">相关</option>
         <option value="toplist">热门</option><option value="random">随机</option>
@@ -1578,8 +1585,8 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
         <option value="2">当前页面 + 子链接 2 层</option>
         <option value="3">当前页面 + 子链接 3 层</option>
         <option value="all">整站所有页面（全部图片）</option></select></div>
-      <div><label>网址最多下载</label><input id="urlCount" type="number" value="100" min="1" max="500"></div>
-      <div><label>最小大小</label><div style="display:flex;gap:6px">
+      <div><label>网址最多下载（0/空=不限制）</label><input id="urlCount" type="number" value="100" min="0" placeholder="不限制"></div>
+      <div><label>最小大小（0/空=不限制）</label><div style="display:flex;gap:6px">
         <input id="minsize" type="number" value="0" min="0" step="any">
         <select id="minsizeUnit" style="width:76px;flex:0 0 auto">
           <option value="KB">KB</option><option value="MB">MB</option>
@@ -1756,8 +1763,8 @@ if(Array.isArray(p.orientations))document.querySelectorAll('.orientPick')
 function collectPrefs(){return{categories:[...curCats],
 keyword:document.getElementById('keyword').value,
 urls:document.getElementById('url').value,
-count:+document.getElementById('count').value,
-url_count:+document.getElementById('urlCount').value,
+count:document.getElementById('count').value,
+url_count:document.getElementById('urlCount').value,
 sorting:document.getElementById('sorting').value,
 depth:document.getElementById('depth').value,
 minsize:document.getElementById('minsize').value,
@@ -1786,8 +1793,10 @@ if(!curCats.size&&!keyword&&!urls.length){
 toast('请选择分类、填关键词或填网址');return}
 const r=await api('/api/crawl',{
 categories:[...curCats],keyword:keyword,urls:urls,
-count:+document.getElementById('count').value,
-url_count:+document.getElementById('urlCount').value,
+count:document.getElementById('count').value===''?null:
++document.getElementById('count').value,
+url_count:document.getElementById('urlCount').value===''?null:
++document.getElementById('urlCount').value,
 depth:document.getElementById('depth').value==='all'?0:
 +document.getElementById('depth').value,
 sorting:document.getElementById('sorting').value,
