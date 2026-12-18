@@ -1804,7 +1804,7 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     <button class="ghost" onclick="clearTraces()">清空痕迹</button>
     <div style="display:flex;gap:8px;align-items:center;margin-top:12px;flex-wrap:wrap">
       <label style="margin:0">定时采集</label>
-      <label class="check" style="margin:0">
+      <label class="check" style="margin:0 0 0 auto">
         <input type="checkbox" id="schedEnabled"></label>
       <select id="schedFreq" style="width:auto;margin:0">
         <option value="hourly">每小时</option>
