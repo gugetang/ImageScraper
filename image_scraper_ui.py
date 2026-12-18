@@ -128,6 +128,7 @@ DEFAULT_CONFIG = {
     "ui_username": "admin",
     "ui_password": "",
     "openlist": {
+        "enabled": True,
         "url": "",
         "username": "",
         "password": "",
@@ -991,7 +992,9 @@ def run_crawl_task(task, opts):
         # 上传到 OpenList
         ol_cfg = cfg.get("openlist", {})
         if opts.get("upload") and saved_files:
-            if not (ol_cfg.get("url") and ol_cfg.get("username")):
+            if not ol_cfg.get("enabled", True):
+                task.log("OpenList 已关闭，跳过上传")
+            elif not (ol_cfg.get("url") and ol_cfg.get("username")):
                 task.log("未配置 OpenList，跳过上传")
             else:
                 base_remote = ol_cfg.get("remote_dir", "/images").rstrip("/")
@@ -1365,6 +1368,8 @@ class Handler(BaseHTTPRequestHandler):
                 CONFIG["openlist"][k] = ol[k]
         if ol.get("password") and ol["password"] != "********":
             CONFIG["openlist"]["password"] = ol["password"]
+        if "enabled" in ol:
+            CONFIG["openlist"]["enabled"] = bool(ol["enabled"])
         if "auto_upload" in ol:
             CONFIG["openlist"]["auto_upload"] = bool(ol["auto_upload"])
         if "delete_after_upload" in ol:
@@ -1462,6 +1467,8 @@ class Handler(BaseHTTPRequestHandler):
     def handle_upload(self, body):
         """把本地已下载的图片（全部或指定）上传到 OpenList。"""
         ol = CONFIG["openlist"]
+        if not ol.get("enabled", True):
+            return self.send_json({"error": "OpenList 已关闭"}, 400)
         if not (ol.get("url") and ol.get("username")):
             return self.send_json({"error": "未配置 OpenList"}, 400)
         files = list_local_files(CONFIG["save_dir"])
@@ -1761,7 +1768,9 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     <button class="ghost" onclick="clearUiPassword()">清除 UI 密码</button>
     <div class="hint" id="configPathHint"></div>
   </div>
-  <div class="card"><h2>OpenList 设置</h2>
+  <div class="card" id="olCard"><h2>OpenList 设置
+    <label class="check" style="float:right;margin:0;font-weight:400">
+    <input type="checkbox" id="olEnabled" onchange="toggleOpenList()"> 启用</label></h2>
     <label>OpenList 地址</label><input id="olUrl" placeholder="https://oplist.example.com">
     <div class="row">
       <div><label>账号</label><input id="olUser"></div>
@@ -1771,7 +1780,6 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     <label class="check"><input type="checkbox" id="olDelete"> 上传成功后删除本地文件</label>
     <button class="ghost" onclick="testOpenList()">测试连接</button>
     <button class="ghost" onclick="saveSettings()">保存设置</button>
-    <button onclick="uploadAll()">上传全部已下载图片</button>
     <div class="hint">密码保存在服务器本地 config.json（明文，权限 600）。</div>
   </div>
 </div>
@@ -1787,7 +1795,7 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
 <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
   <button class="ghost" style="margin:0;padding:6px 14px" onclick="selectAllFiles(true)">全选</button>
   <button class="ghost" style="margin:0;padding:6px 14px" onclick="selectAllFiles(false)">取消选择</button>
-  <button style="margin:0;padding:6px 14px" onclick="uploadSelected()">上传选中到 OpenList</button>
+  <button id="uploadSelBtn" style="margin:0;padding:6px 14px" onclick="uploadSelected()">上传选中到 OpenList</button>
   <button class="ghost" style="margin:0;padding:6px 14px;color:#ff7b72" onclick="deleteSelected()">删除选中</button>
   <span class="hint" id="selHint" style="margin:0"></span>
 </div>
@@ -1850,6 +1858,8 @@ document.getElementById('uiPassword').placeholder=c.ui_password?'已设置，留
 document.getElementById('olDir').value=c.openlist.remote_dir||'/images';
 document.getElementById('olDelete').checked=c.openlist.delete_after_upload;
 document.getElementById('upload').checked=c.openlist.auto_upload;
+document.getElementById('olEnabled').checked=c.openlist.enabled!==false;
+applyOlEnabled();
 allCats=c.categories;hiddenCount=(c.hidden_categories||[]).length;
 applyPrefs(c.ui_prefs||{});
 document.getElementById('configPathHint').textContent=
@@ -1914,13 +1924,25 @@ dedupe:document.getElementById('dedupe').checked,
 site_name:document.getElementById('siteName').value,
 ui_username:document.getElementById('uiUsername').value,
 ui_password:document.getElementById('uiPassword').value,
-openlist:{url:document.getElementById('olUrl').value,
+openlist:{enabled:document.getElementById('olEnabled').checked,
+url:document.getElementById('olUrl').value,
 username:document.getElementById('olUser').value,
 password:document.getElementById('olPass').value,
 remote_dir:document.getElementById('olDir').value,
 auto_upload:document.getElementById('upload').checked,
 delete_after_upload:document.getElementById('olDelete').checked}});
 toast(r.ok?'设置已保存':'保存失败：'+(r.error||'未知错误'))}
+function applyOlEnabled(){const on=document.getElementById('olEnabled').checked;
+document.querySelectorAll('#olCard input,#olCard button').forEach(el=>{
+if(el.id!=='olEnabled')el.disabled=!on});
+document.getElementById('upload').disabled=!on;
+document.getElementById('uploadSelBtn').disabled=!on;
+document.getElementById('olCard').style.opacity=on?'':'0.55'}
+async function toggleOpenList(){applyOlEnabled();
+const r=await api('/api/config',{openlist:
+{enabled:document.getElementById('olEnabled').checked}});
+toast(r.ok?(document.getElementById('olEnabled').checked?
+'OpenList 已启用':'OpenList 已关闭'):'保存失败')}
 async function testOpenList(){await saveSettings();
 const r=await api('/api/openlist/test',{});
 toast(r.ok?'OpenList 连接成功':'连接失败：'+(r.error||''))}
@@ -2021,8 +2043,6 @@ time:document.getElementById('schedHour').value+':'+document.getElementById('sch
 weekday:+document.getElementById('schedWeekday').value,crawl:body});
 toast(r.ok?(freq?'定时已保存，按当前采集设置执行':'定时已关闭')
 :'失败：'+(r.error||''));loadConfig()}
-async function uploadAll(){const r=await api('/api/upload',{});
-toast(r.ok?'上传任务已开始':'失败：'+(r.error||''));loadTasks()}
 function esc(s){return s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
 async function loadTasks(){const tasks=await api('/api/tasks');
 const box=document.getElementById('tasks');
