@@ -801,6 +801,19 @@ TASKS = []
 TASKS_LOCK = threading.Lock()
 
 
+def _retry_upload(client, path, remote_dir, retries, log):
+    for attempt in range(retries + 1):
+        try:
+            client.upload_file(path, remote_dir)
+            return
+        except Exception:
+            if attempt >= retries:
+                raise
+            log(f"上传重试 {attempt + 1}/{retries} "
+                f"{os.path.basename(path)}")
+            time.sleep(min(2 * (attempt + 1), 10))
+
+
 def run_crawl_task(task, opts):
     try:
         cfg = CONFIG
@@ -944,13 +957,19 @@ def run_crawl_task(task, opts):
                         task.skipped += 1
                         task.done += 1
                     return f"跳过（格式不符）{url_name}"
-            try:
-                data, ctype, _ = fetch(url, referer=referer, timeout=30)
-            except (URLError, HTTPError, OSError) as e:
-                with state_lock:
-                    task.failed += 1
-                    task.done += 1
-                return f"失败 {url} ({e})"
+            retries = opts.get("retry_count", 0)
+            for attempt in range(retries + 1):
+                try:
+                    data, ctype, _ = fetch(url, referer=referer, timeout=30)
+                    break
+                except (URLError, HTTPError, OSError) as e:
+                    if attempt >= retries:
+                        with state_lock:
+                            task.failed += 1
+                            task.done += 1
+                        return f"失败 {url} ({e})"
+                    task.log(f"重试 {attempt + 1}/{retries} {url}")
+                    time.sleep(min(2 * (attempt + 1), 10))
             ext = os.path.splitext(urlparse(url).path.lower())[1]
             if ctype and not ctype.startswith("image/") and ext not in IMAGE_EXTS:
                 with state_lock:
@@ -1074,7 +1093,9 @@ def run_crawl_task(task, opts):
                             if remote_dir not in ensured:
                                 client.ensure_dir(remote_dir)
                                 ensured.add(remote_dir)
-                            client.upload_file(path, remote_dir)
+                            _retry_upload(client, path, remote_dir,
+                                          opts.get("retry_count", 0),
+                                          task.log)
                             task.uploaded += 1
                             task.upload_done += 1
                             task.log(f"已上传 {os.path.basename(path)}")
@@ -1327,6 +1348,7 @@ def build_crawl_opts(body):
         "sorting": body.get("sorting") or "",
         "crawl_all": bool(body.get("crawl_all")),
         "url_parallel": bool(body.get("url_parallel")),
+        "retry_count": max(0, min(int(body.get("retry_count") or 0), 50)),
         "interval": _parse_interval(body.get("interval")),
         "orientations": {o for o in (body.get("orientations") or [])
                          if o in ("landscape", "portrait", "square")},
@@ -1760,9 +1782,12 @@ class Handler(BaseHTTPRequestHandler):
                     remote_dir = base_remote + ("/" + rel_dir if rel_dir else "")
                     try:
                         client.ensure_dir(remote_dir)
-                        client.upload_file(
+                        _retry_upload(
+                            client,
                             os.path.join(CONFIG["save_dir"], f["rel"]),
-                            remote_dir)
+                            remote_dir,
+                            max(0, min(int(body.get("retry_count") or 0), 50)),
+                            task.log)
                         task.uploaded += 1
                         task.upload_done += 1
                         task.ok += 1
@@ -2074,6 +2099,7 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
         <select id="urlMode">
           <option value="seq">轮流采集</option>
           <option value="par">同时采集</option></select></div>
+      <div><label>失败重试次数</label><input id="retryCount" type="number" value="10" min="0" max="50"></div>
       <div><label>采集间隔（0=不限速）</label><div style="display:flex;gap:6px">
         <input id="interval" type="number" value="0" min="0" step="any">
         <select id="intervalUnit" style="width:76px;flex:0 0 auto">
@@ -2330,7 +2356,7 @@ function applyPrefs(p){
 if(Array.isArray(p.categories))curCats=new Set(p.categories);
 const set=(id,v)=>{if(v!==undefined&&v!==null)document.getElementById(id).value=v};
 set('keyword',p.keyword);set('url',p.urls);set('count',p.count);
-set('sorting',p.sorting);set('depth',p.depth);set('urlMode',p.url_mode);
+set('sorting',p.sorting);set('depth',p.depth);set('urlMode',p.url_mode);set('retryCount',p.retry_count);
 set('minsize',p.minsize);set('interval',p.interval);set('minsizeUnit',p.minsize_unit);
 set('intervalUnit',p.interval_unit);
 set('maxsize',p.maxsize);set('maxsizeUnit',p.maxsize_unit);
@@ -2349,6 +2375,7 @@ count:document.getElementById('count').value,
 sorting:document.getElementById('sorting').value,
 depth:document.getElementById('depth').value,
 url_mode:document.getElementById('urlMode').value,
+retry_count:document.getElementById('retryCount').value,
 minsize:document.getElementById('minsize').value,
 minsize_unit:document.getElementById('minsizeUnit').value,
 maxsize:document.getElementById('maxsize').value,
@@ -2359,6 +2386,7 @@ interval_unit:document.getElementById('intervalUnit').value,
 resolutions:pickedRes('resPick'),
 crawl_all:document.getElementById('depth').value==='all',
 url_parallel:document.getElementById('urlMode').value==='par',
+retry_count:+document.getElementById('retryCount').value||0,
 orientations:pickedRes('orientPick'),
 }}
 let prefsTimer=null;
@@ -2497,7 +2525,7 @@ const rel=fig.dataset.rel;const on=selectedFiles.has(rel);
 fig.classList.toggle('sel',on);fig.querySelector('.pick').checked=on});
 updateSelHint()}
 async function uploadSelected(){if(!selectedFiles.size){toast('先勾选图片');return}
-const r=await api('/api/upload',{files:[...selectedFiles]});
+const r=await api('/api/upload',{files:[...selectedFiles],retry_count:+document.getElementById('retryCount').value||0});
 toast(r.ok?'上传任务已开始':'失败：'+(r.error||''));loadTasks()}
 async function deleteSelected(){if(!selectedFiles.size){toast('先勾选图片');return}
 if(!confirm('确定删除选中的 '+selectedFiles.size+' 张本地图片？'))return;
