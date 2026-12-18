@@ -374,12 +374,14 @@ def resolution_ok(width, height, tiers):
     return tier is None or tier in tiers
 
 
-def collect_from_url(start_url, depth, log, max_pages=50):
+def collect_from_url(start_url, depth, log, max_pages=50, task=None):
     """从网页抓图片地址，返回 [(url, referer)]。"""
     start_host = urlparse(start_url).netloc
     seen_pages, queue = set(), [(start_url, 0)]
     image_urls, seen_images = [], set()
     while queue and len(seen_pages) < max_pages:
+        if task is not None:
+            task.wait_if_paused()
         page_url, level = queue.pop(0)
         if page_url in seen_pages:
             continue
@@ -820,17 +822,29 @@ def run_crawl_task(task, opts):
                     opts.get("count", 24), opts.get("min_size_kb", 0),
                     task.log, tiers), sub)
         # 来源二：网址（可多个）
+        crawl_all = opts.get("crawl_all")
         url_images = []
         for page_url in opts.get("urls") or []:
             host = urlparse(page_url).netloc
-            task.log(f"爬取 {page_url}")
-            for u, ref in collect_from_url(page_url, opts.get("depth", 0),
-                                           task.log):
+            if crawl_all:
+                task.log(f"整站爬取 {page_url}（递归所有同站页面，"
+                         f"最多 2000 页）")
+                found = collect_from_url(page_url, 999, task.log,
+                                         max_pages=2000, task=task)
+            else:
+                task.log(f"爬取 {page_url}")
+                found = collect_from_url(page_url, opts.get("depth", 0),
+                                         task.log, task=task)
+            for u, ref in found:
                 if u not in seen_urls:
                     seen_urls.add(u)
                     url_images.append((u, ref, host))
-        images.extend(url_images[:opts.get("url_count", 100)])
-        images = images[:1000]
+        if crawl_all:
+            images.extend(url_images)
+            images = images[:20000]
+        else:
+            images.extend(url_images[:opts.get("url_count", 100)])
+            images = images[:1000]
 
         task.total = len(images)
         task.log(f"共 {len(images)} 张，保存到 {save_dir}")
@@ -1216,6 +1230,7 @@ class Handler(BaseHTTPRequestHandler):
             "upload": bool(body.get("upload",
                                     CONFIG["openlist"].get("auto_upload"))),
             "sorting": body.get("sorting") or "",
+            "crawl_all": bool(body.get("crawl_all")),
         }
         tier_by_value = {f"{w}x{h}": i
                          for i, (w, h) in enumerate(RESOLUTION_TIERS)}
@@ -1546,6 +1561,7 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
         <input id="ext" placeholder="jpg,png,webp"></div>
     </div>
     <label>清晰度多选（不选=不限；图片按最高档归类，横竖图都算）</label><div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:6px"><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="1280x720"> HD 1280×720</label><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="1920x1080"> Full HD 1920×1080</label><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="2560x1440"> 2K 2560×1440</label><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="3840x2160"> 4K 3840×2160</label></div>
+    <label class="check"><input type="checkbox" id="crawlAll"> 网址整站爬取：递归所有同站页面，下载全部图片（忽略深度和数量上限，最多 2000 页）</label>
     <label class="check"><input type="checkbox" id="upload"> 下载后自动上传到 OpenList</label>
     <button onclick="crawl()">开始爬取</button>
   </div>
@@ -1684,7 +1700,8 @@ set('urlCount',p.url_count);set('sorting',p.sorting);set('depth',p.depth);
 set('minsize',p.minsize);set('minsizeUnit',p.minsize_unit);set('ext',p.ext);
 if(Array.isArray(p.resolutions))document.querySelectorAll('.resPick')
 .forEach(x=>x.checked=p.resolutions.includes(x.value));
-if(p.upload!==undefined)document.getElementById('upload').checked=!!p.upload}
+if(p.upload!==undefined)document.getElementById('upload').checked=!!p.upload;
+if(p.crawl_all!==undefined)document.getElementById('crawlAll').checked=!!p.crawl_all}
 function collectPrefs(){return{categories:[...curCats],
 keyword:document.getElementById('keyword').value,
 urls:document.getElementById('url').value,
@@ -1696,6 +1713,7 @@ minsize:document.getElementById('minsize').value,
 minsize_unit:document.getElementById('minsizeUnit').value,
 ext:document.getElementById('ext').value,
 resolutions:pickedRes('resPick'),
+crawl_all:document.getElementById('crawlAll').checked,
 upload:document.getElementById('upload').checked}}
 let prefsTimer=null;
 function savePrefs(){clearTimeout(prefsTimer);
@@ -1723,6 +1741,7 @@ sorting:document.getElementById('sorting').value,
 min_size_kb:minSizeKb('minsize','minsizeUnit'),
 resolutions:pickedRes('resPick'),
 ext:document.getElementById('ext').value,
+crawl_all:document.getElementById('crawlAll').checked,
 upload:document.getElementById('upload').checked});
 toast(r.ok?'任务已开始':'失败：'+(r.error||''));loadTasks()}
 async function uploadAll(){const r=await api('/api/upload',{});
