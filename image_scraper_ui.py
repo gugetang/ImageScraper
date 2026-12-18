@@ -1640,6 +1640,18 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
 </div>
 <div class="gallery" id="gallery"></div>
 </div><div id="toast"></div>
+<div id="modal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);
+z-index:50;align-items:center;justify-content:center;padding:20px">
+<div style="background:#1e2126;border:1px solid #2c313a;border-radius:12px;
+max-width:380px;width:100%;padding:22px">
+<h3 style="margin:0 0 10px;font-size:16px">清空痕迹</h3>
+<p style="margin:0 0 18px;font-size:14px;line-height:1.6;color:#c8cdd4">
+将清除任务记录和去重索引，之前下载过的图片可以重新爬取。<br>
+图片文件和设置不受影响。</p>
+<div style="display:flex;gap:10px;justify-content:flex-end">
+<button class="ghost" style="margin:0" onclick="closeModal()">取消</button>
+<button style="margin:0;background:#ff7b72" onclick="confirmClearTraces()">确认清空</button>
+</div></div></div>
 <script>
 let curCats=new Set(['scenery']);let allCats=[];let editCats=false;let hiddenCount=0;
 function toast(m){const t=document.getElementById('toast');t.textContent=m;
@@ -1817,8 +1829,14 @@ async function taskControl(id,action){
 const r=await api('/api/task-control',{id,action});
 toast(r.ok?(action==='pause'?'已暂停':'已继续'):'失败：'+(r.error||''));
 loadTasks()}
-async function clearTraces(){
-if(!confirm('清空痕迹？将清除任务记录和去重索引，之前下载过的图片可以重新爬取。图片文件和设置不受影响。'))return;
+function clearTraces(){
+document.getElementById('modal').style.display='flex'}
+function closeModal(){
+document.getElementById('modal').style.display='none'}
+document.getElementById('modal').addEventListener('click',e=>{
+if(e.target.id==='modal')closeModal()});
+async function confirmClearTraces(){
+closeModal();
 const r=await api('/api/clear-traces',{});
 toast(r.ok?'痕迹已清空':'失败：'+(r.error||''));loadTasks()}
 let selectedFiles=new Set();let galleryFiles=[];
