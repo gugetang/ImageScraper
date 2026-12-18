@@ -752,6 +752,8 @@ class Task:
         self.created_at = time.strftime("%H:%M:%S")
         self.lock = threading.Lock()
         self.paused = False
+        self.urls = []       # [{url, state: pending/active/done}]
+        self.current = ""    # 当前来源提示
         self._resume = threading.Event()
         self._resume.set()
 
@@ -782,6 +784,8 @@ class Task:
                 "total": self.total, "done": self.done, "ok": self.ok,
                 "skipped": self.skipped, "failed": self.failed,
                 "uploaded": self.uploaded, "logs": list(self.logs[-30:]),
+                "urls": [dict(u) for u in self.urls],
+                "current": self.current,
                 "created_at": self.created_at,
             }
 
@@ -815,6 +819,7 @@ def run_crawl_task(task, opts):
         keys = opts.get("categories") or []
         presets = [c for c in all_categories() if c["key"] in keys]
         if keyword:
+            task.current = f"关键词「{keyword}」正在采集中"
             task.log(f"关键词「{keyword}」搜索中…")
             add_found(collect_from_category(
                 presets[0] if presets else None, keyword,
@@ -822,6 +827,7 @@ def run_crawl_task(task, opts):
                 opts.get("min_size_kb", 0), task.log, tiers), None)
         if not keyword or presets:
             for preset in presets:
+                task.current = f"分类「{preset['name']}」正在采集中"
                 task.log(f"分类「{preset['name']}」搜索中…")
                 sub = re.sub(r'[\\/:*?"<>|\s]+', "_", preset["name"])
                 add_found(collect_from_category(
@@ -831,7 +837,14 @@ def run_crawl_task(task, opts):
         # 来源二：网址（可多个）
         crawl_all = opts.get("crawl_all")
         url_images = []
+        task.urls = [{"url": u, "state": "pending"}
+                     for u in opts.get("urls") or []]
         for page_url in opts.get("urls") or []:
+            for entry in task.urls:
+                if entry["url"] == page_url and entry["state"] == "pending":
+                    entry["state"] = "active"
+                    break
+            task.current = f"{page_url} 正在采集中"
             host = urlparse(page_url).netloc
             if crawl_all:
                 task.log(f"整站采集 {page_url}（递归所有同站页面，"
@@ -842,6 +855,10 @@ def run_crawl_task(task, opts):
                 task.log(f"采集 {page_url}")
                 found = collect_from_url(page_url, opts.get("depth", 0),
                                          task.log, task=task)
+            for entry in task.urls:
+                if entry["url"] == page_url and entry["state"] == "active":
+                    entry["state"] = "done"
+                    break
             for u, ref in found:
                 if u not in seen_urls:
                     seen_urls.add(u)
@@ -854,6 +871,7 @@ def run_crawl_task(task, opts):
             images = images[:1000]
 
         task.total = len(images)
+        task.current = "正在下载图片"
         task.log(f"共 {len(images)} 张，保存到 {save_dir}")
         if not images:
             task.status = "done"
@@ -1894,6 +1912,10 @@ button{padding:12px 16px;font-size:15px}
 font-size:14px;background:#14161a}
 .chip.on{background:#4f8cff;border-color:#4f8cff;color:#fff}
 #crawlCard.locked .chips{opacity:.45;pointer-events:none}
+#urlStatus{margin-top:6px;font-size:13px;line-height:1.9;word-break:break-all}
+#urlStatus .uPending{color:#8a919c}
+#urlStatus .uActive{color:#2ecc71;font-weight:600}
+#urlStatus .uDone{color:#4f8cff}
 #crawlCard.locked input:disabled,#crawlCard.locked select:disabled,#crawlCard.locked textarea:disabled,#crawlCard.locked button:disabled{opacity:.45;cursor:not-allowed}
 label{display:block;font-size:12px;color:#9aa3ad;margin:10px 0 4px}
 input,select,textarea{width:100%;padding:9px;border:1px solid #3a3f47;border-radius:8px;
@@ -1992,6 +2014,7 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     <div class="sec">采集管理</div>
     <label>网址（每行一个）</label>
     <textarea id="url" rows="2" placeholder="https://example.com/gallery"></textarea>
+    <div id="urlStatus"></div>
     <div class="row">
       <div><label>采集模式</label>
         <select id="depth">
@@ -2361,11 +2384,21 @@ function lockCrawlSettings(lock){
     el.disabled=lock;});
   if(lock)document.querySelectorAll('.mselPanel.open').forEach(p=>p.classList.remove('open'));
 }
+
+function renderUrlStatus(act){
+  const box=document.getElementById('urlStatus');if(!box)return;
+  if(!act||!act.urls||!act.urls.length){box.innerHTML='';return}
+  box.innerHTML=act.urls.map(u=>{
+    const cls=u.state==='active'?'uActive':u.state==='done'?'uDone':'uPending';
+    const tag=u.state==='active'?'● 正在采集中':u.state==='done'?'✓ 已采集':'○ 待采集';
+    return `<div class="${cls}">${tag} ${esc(u.url)}</div>`}).join('');
+}
 async function loadTasks(){const tasks=await api('/api/tasks');
 const box=document.getElementById('tasks');
-if(!tasks.length){lockCrawlSettings(false);box.innerHTML='<div class="hint">暂无任务</div>';return}
+if(!tasks.length){lockCrawlSettings(false);renderUrlStatus(null);box.innerHTML='<div class="hint">暂无任务</div>';return}
 const act=tasks.find(x=>x.status==='running'||x.status==='paused');
 lockCrawlSettings(!!act);
+renderUrlStatus(act);
 document.getElementById('pauseBtn').textContent=act&&act.status==='paused'?'继续采集':'暂停采集';
 box.innerHTML=tasks.map(t=>{const pct=t.total?Math.round(t.done/t.total*100):0;
 const badge=t.status==='running'?'<span class="badge run">进行中</span>':
@@ -2376,7 +2409,7 @@ const ctrl=t.status==='running'?
 t.status==='paused'?
 `<button style="margin:8px 0 0;padding:6px 16px" onclick="taskControl(${t.id},'resume')">继续采集</button>`:'';
 return `<div class="task"><div style="display:flex;justify-content:space-between">
-<b>${esc(t.title)}</b>${badge}</div>
+<b>${esc(t.title)}</b>${badge}</div>${t.current&&(t.status==='running'||t.status==='paused')?`<div class="hint" style="color:#2ecc71">${esc(t.current)}</div>`:''}
 <div class="bar"><i style="width:${pct}%"></i></div>
 <div style="font-size:12px;color:#9aa3ad">${t.done}/${t.total} · 成功 ${t.ok} ·
 跳过 ${t.skipped} · 失败 ${t.failed} · 已上传 ${t.uploaded} · ${t.created_at}</div>
