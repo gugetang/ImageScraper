@@ -2049,17 +2049,15 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     <button class="ghost" onclick="testOpenList()">测试连接</button>
     <button class="ghost" onclick="saveSettings()">保存设置</button>
     <div class="hint">密码保存在服务器本地 config.json（明文，权限 600）。</div>
-  </div>
-  <div class="card" id="tgCard"><h2>Telegram 推送
-    <label class="check" style="float:right;margin:0;font-weight:400">
-    <input type="checkbox" id="tgEnabled" onchange="toggleTelegram()"> 启用</label></h2>
+    <div class="sec">Telegram 设置
+      <label class="check" style="float:right;margin:0;font-weight:400">
+      <input type="checkbox" id="tgEnabled" onchange="toggleTelegram()"> 启用</label></div>
     <label>Bot Token（@BotFather 创建）</label>
     <input id="tgToken" type="password" placeholder="123456:ABC-DEF...">
     <label>Chat ID（给机器人发消息后用 @userinfobot 查询）</label>
     <input id="tgChatId" placeholder="123456789">
-    <button class="ghost" onclick="testTelegram()">测试推送</button>
-    <button class="ghost" onclick="saveSettings()">保存设置</button>
-    <div class="hint">任务完成 / 失败时推送到 Telegram。</div>
+    <button class="ghost" id="tgTestBtn" onclick="testTelegram()">测试推送</button>
+    <div class="hint">任务开始 / 暂停 / 完成 / 失败推送到 Telegram，可用按钮控制。</div>
   </div>
 </div>
 <h2 style="font-size:15px;color:#9db4d8;margin:22px 0 4px">任务</h2>
@@ -2229,9 +2227,8 @@ const r=await api('/api/config',{openlist:
 toast(r.ok?(document.getElementById('olEnabled').checked?
 'OpenList 已启用':'OpenList 已关闭'):'保存失败')}
 function applyTgEnabled(){const on=document.getElementById('tgEnabled').checked;
-document.querySelectorAll('#tgCard input,#tgCard button').forEach(el=>{
-if(el.id!=='tgEnabled')el.disabled=!on});
-document.getElementById('tgCard').style.opacity=on?'':'0.55'}
+['tgToken','tgChatId','tgTestBtn'].forEach(id=>{
+document.getElementById(id).disabled=!on})}
 async function toggleTelegram(){applyTgEnabled();
 const r=await api('/api/config',{telegram:
 {enabled:document.getElementById('tgEnabled').checked}});
