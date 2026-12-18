@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-图片爬取工具（带 Web UI 管理）— 纯标准库，无需安装任何依赖
+图片采集工具（带 Web UI 管理）— 纯标准库，无需安装任何依赖
 
 功能:
-  - 分类爬取：24 个分类（美女 / 风景 / 动漫 / 游戏 / 猫咪 / 汽车 / 太空等，数据源 Wallhaven）
-  - 网址爬取：输入任意网页地址（可多个，每行一个），抓取页面图片（可跟随同域名链接）
+  - 分类采集：24 个分类（美女 / 风景 / 动漫 / 游戏 / 猫咪 / 汽车 / 太空等，数据源 Wallhaven）
+  - 网址采集：输入任意网页地址（可多个，每行一个），抓取页面图片（可跟随同域名链接）
   - 清晰度过滤（HD / Full HD / 2K / 4K）、下载并发数可调、画廊图标大小可调
   - 保存到本地指定目录（可按分类分子目录）
   - 通过 OpenList 上传到云盘（自动建目录，支持自动上传）
@@ -830,12 +830,12 @@ def run_crawl_task(task, opts):
         for page_url in opts.get("urls") or []:
             host = urlparse(page_url).netloc
             if crawl_all:
-                task.log(f"整站爬取 {page_url}（递归所有同站页面，"
+                task.log(f"整站采集 {page_url}（递归所有同站页面，"
                          f"最多 2000 页）")
                 found = collect_from_url(page_url, 999, task.log,
                                          max_pages=2000, task=task)
             else:
-                task.log(f"爬取 {page_url}")
+                task.log(f"采集 {page_url}")
                 found = collect_from_url(page_url, opts.get("depth", 0),
                                          task.log, task=task)
             for u, ref in found:
@@ -970,7 +970,7 @@ def run_crawl_task(task, opts):
 
         interval = opts.get("interval") or 0
         if interval:
-            task.log(f"爬取间隔 {interval} 秒")
+            task.log(f"采集间隔 {interval} 秒")
         workers = max(1, min(int(cfg.get("concurrency") or 8), 64))
         task.log(f"下载并发数 {workers}")
         with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -1080,7 +1080,7 @@ def _parse_interval(value):
 
 
 def build_crawl_opts(body):
-    """把爬取请求参数整理成任务 opts，返回 (opts, title, error)。"""
+    """把采集请求参数整理成任务 opts，返回 (opts, title, error)。"""
     def parse_limit(key, default):
         if key not in body:
             return default
@@ -1163,7 +1163,7 @@ def build_crawl_opts(body):
             parts.append(name)
     if urls:
         parts.append(f"{len(opts['urls'])}个网址")
-    title = "爬取 · " + " + ".join(parts)
+    title = "采集 · " + " + ".join(parts)
     return opts, title, None
 
 
@@ -1359,7 +1359,7 @@ class Handler(BaseHTTPRequestHandler):
         os.makedirs(CONFIG["save_dir"], exist_ok=True)
 
     def handle_crawl(self, body):
-        """整合爬取：分类 / 关键词 / 网址可任意组合，同一任务一起爬。"""
+        """整合采集：分类 / 关键词 / 网址可任意组合，同一任务一起爬。"""
         opts, title, error = build_crawl_opts(body)
         if error:
             return self.send_json({"error": error}, 400)
@@ -1500,7 +1500,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def scheduler_loop():
-    """定时爬取：每小时 / 每天 / 每周，按配置里保存的爬取参数执行。"""
+    """定时采集：每小时 / 每天 / 每周，按配置里保存的采集参数执行。"""
     import datetime
     while True:
         time.sleep(10)
@@ -1546,7 +1546,7 @@ def scheduler_loop():
 
 
 def main():
-    ap = argparse.ArgumentParser(description="图片爬取工具（Web UI）")
+    ap = argparse.ArgumentParser(description="图片采集工具（Web UI）")
     ap.add_argument("--host", default="127.0.0.1",
                     help="监听地址（默认 127.0.0.1，局域网访问用 0.0.0.0）")
     ap.add_argument("--port", type=int, default=8765, help="端口（默认 8765）")
@@ -1554,7 +1554,7 @@ def main():
     os.makedirs(CONFIG["save_dir"], exist_ok=True)
     threading.Thread(target=scheduler_loop, daemon=True).start()
     server = ThreadingHTTPServer((args.host, args.port), Handler)
-    print(f"图片爬取工具已启动: http://{args.host}:{args.port}")
+    print(f"图片采集工具已启动: http://{args.host}:{args.port}")
     print(f"保存目录: {CONFIG['save_dir']}")
     try:
         server.serve_forever()
@@ -1564,7 +1564,7 @@ def main():
 
 LOGIN_HTML = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>图片爬取工具 · 登录</title>
+<title>图片采集工具 · 登录</title>
 <style>body{font-family:system-ui,sans-serif;background:#14161a;color:#e8eaed;
 display:flex;align-items:center;justify-content:center;height:100vh;margin:0}
 .box{background:#1e2126;padding:32px;border-radius:12px;width:300px}
@@ -1572,7 +1572,7 @@ input{width:100%;padding:10px;margin:12px 0;border:1px solid #3a3f47;border-radi
 background:#14161a;color:#e8eaed;box-sizing:border-box}
 button{width:100%;padding:10px;border:0;border-radius:8px;background:#4f8cff;
 color:#fff;font-size:15px;cursor:pointer}</style></head><body>
-<div class="box"><h3 style="margin:0">图片爬取工具</h3>
+<div class="box"><h3 style="margin:0">图片采集工具</h3>
 <input id="un" placeholder="用户名" autocomplete="username">
 <input type="password" id="pw" placeholder="密码" autocomplete="current-password">
 <button onclick="login()">登录</button><p id="err" style="color:#ff7b72"></p></div>
@@ -1586,7 +1586,7 @@ if(r.ok)location.reload();else document.getElementById('err').textContent='用�
 
 UI_HTML = r"""<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>图片爬取工具</title>
+<title>图片采集工具</title>
 <style>
 *{box-sizing:border-box}body{font-family:system-ui,-apple-system,sans-serif;
 background:#14161a;color:#e8eaed;margin:0;padding:20px}
@@ -1640,9 +1640,9 @@ overflow:hidden;text-overflow:ellipsis}
 #toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:#2c3038;
 color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
 </style></head><body><div class="wrap">
-<h1>图片爬取工具</h1>
+<h1>图片采集工具</h1>
 <div class="grid">
-  <div class="card" style="grid-column:1/-1"><h2>图片爬取</h2>
+  <div class="card" style="grid-column:1/-1"><h2>图片采集</h2>
     <div class="sec">分类管理</div>
     <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap">
       <button class="ghost" style="margin:0;padding:6px 14px" onclick="selectAllCats(true)">全选</button>
@@ -1676,25 +1676,25 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     <label>清晰度多选</label><div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:6px"><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="1280x720"> HD 1280×720</label><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="1920x1080"> Full HD 1920×1080</label><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="2560x1440"> 2K 2560×1440</label><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="3840x2160"> 4K 3840×2160</label></div>
     <label>方向多选</label><div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:6px"><label class="check" style="margin:0"><input type="checkbox" class="orientPick" value="landscape"> 横屏</label><label class="check" style="margin:0"><input type="checkbox" class="orientPick" value="portrait"> 竖屏</label></div>
     <label class="check"><input type="checkbox" id="upload"> 下载后自动上传到 OpenList（记住选择，下次默认）</label>
-    <div class="sec">爬取管理</div>
+    <div class="sec">采集管理</div>
     <label>网址（每行一个）</label>
     <textarea id="url" rows="2" placeholder="https://example.com/gallery"></textarea>
     <div class="row">
-      <div><label>爬取模式</label>
+      <div><label>采集模式</label>
         <select id="depth">
           <option value="0">只爬当前页面</option>
           <option value="1">当前页面 + 子链接 1 层</option>
           <option value="2">当前页面 + 子链接 2 层</option>
           <option value="3">当前页面 + 子链接 3 层</option>
           <option value="all">整站所有页面（全部图片）</option></select></div>
-      <div><label>爬取间隔（秒，0=不限速）</label>
+      <div><label>采集间隔（秒，0=不限速）</label>
         <input id="interval" type="number" value="0" min="0" step="any"></div>
     </div>
-    <button onclick="crawl()">开始爬取</button>
-    <button class="ghost" id="pauseBtn" onclick="togglePauseLatest()">暂停爬取</button>
+    <button onclick="crawl()">开始采集</button>
+    <button class="ghost" id="pauseBtn" onclick="togglePauseLatest()">暂停采集</button>
     <button class="ghost" onclick="clearTraces()">清空痕迹</button>
     <div style="display:flex;gap:8px;align-items:center;margin-top:12px;flex-wrap:wrap">
-      <label style="margin:0">定时爬取</label>
+      <label style="margin:0">定时采集</label>
       <select id="schedFreq" style="width:auto;margin:0">
         <option value="">关闭</option><option value="hourly">每小时</option>
         <option value="daily">每天</option><option value="weekly">每周</option></select>
@@ -1771,7 +1771,7 @@ z-index:50;align-items:center;justify-content:center;padding:20px">
 max-width:380px;width:100%;padding:22px">
 <h3 style="margin:0 0 10px;font-size:16px">清空痕迹</h3>
 <p style="margin:0 0 18px;font-size:14px;line-height:1.6;color:#c8cdd4">
-将清除任务记录和去重索引，之前下载过的图片可以重新爬取。<br>
+将清除任务记录和去重索引，之前下载过的图片可以重新采集。<br>
 图片文件和设置不受影响。</p>
 <div style="display:flex;gap:10px;justify-content:flex-end">
 <button class="ghost" style="margin:0" onclick="closeModal()">取消</button>
@@ -1947,7 +1947,7 @@ toast('先选分类、填关键词或网址，再保存定时');return}
 const r=await api('/api/schedule',{freq:freq,
 time:document.getElementById('schedTime').value||'08:00',
 weekday:+document.getElementById('schedWeekday').value,crawl:body});
-toast(r.ok?(freq?'定时已保存，按当前爬取设置执行':'定时已关闭')
+toast(r.ok?(freq?'定时已保存，按当前采集设置执行':'定时已关闭')
 :'失败：'+(r.error||''));loadConfig()}
 async function uploadAll(){const r=await api('/api/upload',{});
 toast(r.ok?'上传任务已开始':'失败：'+(r.error||''));loadTasks()}
@@ -1956,15 +1956,15 @@ async function loadTasks(){const tasks=await api('/api/tasks');
 const box=document.getElementById('tasks');
 if(!tasks.length){box.innerHTML='<div class="hint">暂无任务</div>';return}
 const act=tasks.find(x=>x.status==='running'||x.status==='paused');
-document.getElementById('pauseBtn').textContent=act&&act.status==='paused'?'继续爬取':'暂停爬取';
+document.getElementById('pauseBtn').textContent=act&&act.status==='paused'?'继续采集':'暂停采集';
 box.innerHTML=tasks.map(t=>{const pct=t.total?Math.round(t.done/t.total*100):0;
 const badge=t.status==='running'?'<span class="badge run">进行中</span>':
 t.status==='paused'?'<span class="badge">已暂停</span>':
 t.status==='done'?'<span class="badge done">完成</span>':'<span class="badge fail">失败</span>';
 const ctrl=t.status==='running'?
-`<button class="ghost" style="margin:8px 0 0;padding:6px 16px" onclick="taskControl(${t.id},'pause')">暂停爬取</button>`:
+`<button class="ghost" style="margin:8px 0 0;padding:6px 16px" onclick="taskControl(${t.id},'pause')">暂停采集</button>`:
 t.status==='paused'?
-`<button style="margin:8px 0 0;padding:6px 16px" onclick="taskControl(${t.id},'resume')">继续爬取</button>`:'';
+`<button style="margin:8px 0 0;padding:6px 16px" onclick="taskControl(${t.id},'resume')">继续采集</button>`:'';
 return `<div class="task"><div style="display:flex;justify-content:space-between">
 <b>${esc(t.title)}</b>${badge}</div>
 <div class="bar"><i style="width:${pct}%"></i></div>
@@ -1974,7 +1974,7 @@ return `<div class="task"><div style="display:flex;justify-content:space-between
 async function togglePauseLatest(){
 const tasks=await api('/api/tasks');
 const t=tasks.find(x=>x.status==='running'||x.status==='paused');
-if(!t){toast('没有正在爬取的任务');return}
+if(!t){toast('没有正在采集的任务');return}
 taskControl(t.id,t.status==='paused'?'resume':'pause')}
 async function taskControl(id,action){
 const r=await api('/api/task-control',{id,action});
