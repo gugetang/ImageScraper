@@ -1106,8 +1106,7 @@ def build_crawl_opts(body):
         "depth": max(0, min(int(body.get("depth") or 0), 3)),
         "min_size_kb": max(0, int(body.get("min_size_kb") or 0)),
         "max_size_kb": max(0, int(body.get("max_size_kb") or 0)),
-        "upload": bool(body.get("upload",
-                                CONFIG["openlist"].get("auto_upload"))),
+        "upload": bool(CONFIG["openlist"].get("enabled", True)),
         "sorting": body.get("sorting") or "",
         "crawl_all": bool(body.get("crawl_all")),
         "interval": _parse_interval(body.get("interval")),
@@ -1642,6 +1641,16 @@ font-size:14px;cursor:pointer;margin-top:14px}
 button.ghost{background:#2c3038}button:active{opacity:.85}
 .check{display:flex;align-items:center;gap:8px;font-size:13px;color:#c9d1d9;margin-top:12px}
 .check input{width:auto}
+.check input[type=checkbox]{appearance:none;-webkit-appearance:none;
+width:40px;height:22px;border-radius:999px;background:#3a3f47;
+position:relative;cursor:pointer;transition:background .2s;flex:0 0 auto;
+margin:0}
+.check input[type=checkbox]::after{content:'';position:absolute;top:3px;
+left:3px;width:16px;height:16px;border-radius:50%;background:#e8eaed;
+transition:left .2s}
+.check input[type=checkbox]:checked{background:#4f8cff}
+.check input[type=checkbox]:checked::after{left:21px}
+.check input[type=checkbox]:disabled{opacity:.45;cursor:not-allowed}
 .task{background:#1e2126;border:1px solid #2c3038;border-radius:12px;padding:14px 16px;margin-top:12px}
 .bar{height:8px;background:#2c3038;border-radius:99px;overflow:hidden;margin:8px 0}
 .bar i{display:block;height:100%;background:#4f8cff;transition:width .4s}
@@ -1714,7 +1723,6 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
       <div class="msel"><label>画质</label><button type="button" class="mselBtn" onclick="toggleMsel(event,'resPanel')">不限 ▾</button><div class="mselPanel" id="resPanel"><label class="check"><input type="checkbox" class="resPick" value="1280x720" onchange="mselLabel('resPanel')"> HD 1280×720</label><label class="check"><input type="checkbox" class="resPick" value="1920x1080" onchange="mselLabel('resPanel')"> Full HD 1920×1080</label><label class="check"><input type="checkbox" class="resPick" value="2560x1440" onchange="mselLabel('resPanel')"> 2K 2560×1440</label><label class="check"><input type="checkbox" class="resPick" value="3840x2160" onchange="mselLabel('resPanel')"> 4K 3840×2160</label></div></div>
       <div class="msel"><label>图片方向</label><button type="button" class="mselBtn" onclick="toggleMsel(event,'orientPanel')">不限 ▾</button><div class="mselPanel" id="orientPanel"><label class="check"><input type="checkbox" class="orientPick" value="landscape" onchange="mselLabel('orientPanel')"> 横屏</label><label class="check"><input type="checkbox" class="orientPick" value="portrait" onchange="mselLabel('orientPanel')"> 竖屏</label></div></div>
     </div>
-    <label class="check"><input type="checkbox" id="upload"> 下载后自动上传到 OpenList（记住选择，下次默认）</label>
     <div class="sec">采集管理</div>
     <label>网址（每行一个）</label>
     <textarea id="url" rows="2" placeholder="https://example.com/gallery"></textarea>
@@ -1770,7 +1778,7 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
   </div>
   <div class="card" id="olCard"><h2>OpenList 设置
     <label class="check" style="float:right;margin:0;font-weight:400">
-    <input type="checkbox" id="olEnabled" onchange="toggleOpenList()"> 启用</label></h2>
+    <input type="checkbox" id="olEnabled" checked onchange="toggleOpenList()"> 启用</label></h2>
     <label>OpenList 地址</label><input id="olUrl" placeholder="https://oplist.example.com">
     <div class="row">
       <div><label>账号</label><input id="olUser"></div>
@@ -1857,7 +1865,6 @@ document.getElementById('schedHint').textContent=sc.freq?
 document.getElementById('uiPassword').placeholder=c.ui_password?'已设置，留空不修改':'未设置，填了保存即生效';
 document.getElementById('olDir').value=c.openlist.remote_dir||'/images';
 document.getElementById('olDelete').checked=c.openlist.delete_after_upload;
-document.getElementById('upload').checked=c.openlist.auto_upload;
 document.getElementById('olEnabled').checked=c.openlist.enabled!==false;
 applyOlEnabled();
 allCats=c.categories;hiddenCount=(c.hidden_categories||[]).length;
@@ -1929,13 +1936,11 @@ url:document.getElementById('olUrl').value,
 username:document.getElementById('olUser').value,
 password:document.getElementById('olPass').value,
 remote_dir:document.getElementById('olDir').value,
-auto_upload:document.getElementById('upload').checked,
 delete_after_upload:document.getElementById('olDelete').checked}});
 toast(r.ok?'设置已保存':'保存失败：'+(r.error||'未知错误'))}
 function applyOlEnabled(){const on=document.getElementById('olEnabled').checked;
 document.querySelectorAll('#olCard input,#olCard button').forEach(el=>{
 if(el.id!=='olEnabled')el.disabled=!on});
-document.getElementById('upload').disabled=!on;
 document.getElementById('uploadSelBtn').disabled=!on;
 document.getElementById('olCard').style.opacity=on?'':'0.55'}
 async function toggleOpenList(){applyOlEnabled();
@@ -1958,7 +1963,6 @@ if(p.ext)document.querySelectorAll('.extPick')
 .forEach(x=>x.checked=String(p.ext).split(',').includes(x.value));
 if(Array.isArray(p.resolutions))document.querySelectorAll('.resPick')
 .forEach(x=>x.checked=p.resolutions.includes(x.value));
-if(p.upload!==undefined)document.getElementById('upload').checked=!!p.upload;
 if(p.crawl_all)document.getElementById('depth').value='all';
 if(Array.isArray(p.orientations))document.querySelectorAll('.orientPick')
 .forEach(x=>x.checked=p.orientations.includes(x.value));
@@ -1979,7 +1983,7 @@ interval_unit:document.getElementById('intervalUnit').value,
 resolutions:pickedRes('resPick'),
 crawl_all:document.getElementById('depth').value==='all',
 orientations:pickedRes('orientPick'),
-upload:document.getElementById('upload').checked}}
+}}
 let prefsTimer=null;
 function savePrefs(){clearTimeout(prefsTimer);
 prefsTimer=setTimeout(()=>api('/api/config',{ui_prefs:collectPrefs()}),600)}
@@ -2026,7 +2030,7 @@ ext:pickedRes('extPick').join(','),
 crawl_all:document.getElementById('depth').value==='all',
 orientations:pickedRes('orientPick'),
 interval:(+document.getElementById('interval').value||0)*+document.getElementById('intervalUnit').value,
-upload:document.getElementById('upload').checked}}}
+}}}
 async function crawl(){
 const{keyword,urls,body}=crawlBody();
 if(!curCats.size&&!keyword&&!urls.length){
