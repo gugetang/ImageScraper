@@ -1642,13 +1642,6 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
 <div class="grid">
   <div class="card" style="grid-column:1/-1"><h2>图片爬取</h2>
     <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap">
-      <label style="margin:0">爬取模式</label>
-      <select id="depth" style="width:auto;margin:0">
-        <option value="0">只爬当前页面</option>
-        <option value="1">当前页面 + 子链接 1 层</option>
-        <option value="2">当前页面 + 子链接 2 层</option>
-        <option value="3">当前页面 + 子链接 3 层</option>
-        <option value="all">整站所有页面（全部图片）</option></select>
       <button class="ghost" style="margin:0;padding:6px 14px" onclick="selectAllCats(true)">全选</button>
       <button class="ghost" style="margin:0;padding:6px 14px" onclick="selectAllCats(false)">清空</button>
       <button class="ghost" style="margin:0;padding:6px 14px" id="editCatsBtn" onclick="toggleEditCats()">编辑分类</button>
@@ -1661,6 +1654,13 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     </div>
     <label>网址（每行一个）</label>
     <textarea id="url" rows="2" placeholder="https://example.com/gallery"></textarea>
+    <label>爬取模式</label>
+    <select id="depth">
+      <option value="0">只爬当前页面</option>
+      <option value="1">当前页面 + 子链接 1 层</option>
+      <option value="2">当前页面 + 子链接 2 层</option>
+      <option value="3">当前页面 + 子链接 3 层</option>
+      <option value="all">整站所有页面（全部图片）</option></select>
     <div class="row">
       <div><label>每个分类数量（0/空=不限制）</label><input id="count" type="number" value="24" min="0" placeholder="不限制"></div>
       <div><label>排序（分类）</label><select id="sorting">
