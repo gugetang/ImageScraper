@@ -120,6 +120,7 @@ DEFAULT_CONFIG = {
     "dedupe": True,
     "custom_categories": [],
     "hidden_categories": [],
+    "ui_prefs": {},
     "ui_password": "",
     "openlist": {
         "url": "",
@@ -1132,6 +1133,8 @@ class Handler(BaseHTTPRequestHandler):
             CONFIG["subdir_by_category"] = bool(body["subdir_by_category"])
         if "dedupe" in body:
             CONFIG["dedupe"] = bool(body["dedupe"])
+        if isinstance(body.get("ui_prefs"), dict):
+            CONFIG["ui_prefs"] = body["ui_prefs"]
         if "concurrency" in body:
             try:
                 CONFIG["concurrency"] = max(
@@ -1549,6 +1552,7 @@ document.getElementById('olAuto').checked=c.openlist.auto_upload;
 document.getElementById('olDelete').checked=c.openlist.delete_after_upload;
 document.getElementById('upload').checked=c.openlist.auto_upload;
 allCats=c.categories;hiddenCount=(c.hidden_categories||[]).length;
+applyPrefs(c.ui_prefs||{});
 document.getElementById('configPathHint').textContent=
 '配置文件：'+(c.config_path||'')+'（Docker 部署需把 /data 挂卷，更新容器才不丢设置）';
 renderCats()}
@@ -1587,7 +1591,7 @@ if(!confirm('删除分类「'+cat.name+'」？已下载图片不受影响'))retu
 const r=await api('/api/categories',{action:'delete',key:cat.key});
 if(r.ok){toast('已删除');curCats.delete(cat.key);loadConfig()}
 else toast('失败：'+(r.error||''))}
-async function saveSettings(){await api('/api/config',{
+async function saveSettings(){const r=await api('/api/config',{
 save_dir:document.getElementById('saveDir').value,
 subdir_by_category:document.getElementById('subdir').checked,
 concurrency:+document.getElementById('concurrency').value||8,
@@ -1598,10 +1602,37 @@ username:document.getElementById('olUser').value,
 password:document.getElementById('olPass').value,
 remote_dir:document.getElementById('olDir').value,
 auto_upload:document.getElementById('olAuto').checked,
-delete_after_upload:document.getElementById('olDelete').checked}});toast('设置已保存')}
+delete_after_upload:document.getElementById('olDelete').checked}});
+toast(r.ok?'设置已保存':'保存失败：'+(r.error||'未知错误'))}
 async function testOpenList(){await saveSettings();
 const r=await api('/api/openlist/test',{});
 toast(r.ok?'OpenList 连接成功':'连接失败：'+(r.error||''))}
+function applyPrefs(p){
+if(Array.isArray(p.categories))curCats=new Set(p.categories);
+const set=(id,v)=>{if(v!==undefined&&v!==null)document.getElementById(id).value=v};
+set('keyword',p.keyword);set('url',p.urls);set('count',p.count);
+set('urlCount',p.url_count);set('sorting',p.sorting);set('depth',p.depth);
+set('minsize',p.minsize);set('minsizeUnit',p.minsize_unit);set('ext',p.ext);
+if(Array.isArray(p.resolutions))document.querySelectorAll('.resPick')
+.forEach(x=>x.checked=p.resolutions.includes(x.value));
+if(p.upload!==undefined)document.getElementById('upload').checked=!!p.upload}
+function collectPrefs(){return{categories:[...curCats],
+keyword:document.getElementById('keyword').value,
+urls:document.getElementById('url').value,
+count:+document.getElementById('count').value,
+url_count:+document.getElementById('urlCount').value,
+sorting:document.getElementById('sorting').value,
+depth:+document.getElementById('depth').value,
+minsize:document.getElementById('minsize').value,
+minsize_unit:document.getElementById('minsizeUnit').value,
+ext:document.getElementById('ext').value,
+resolutions:pickedRes('resPick'),
+upload:document.getElementById('upload').checked}}
+let prefsTimer=null;
+function savePrefs(){clearTimeout(prefsTimer);
+prefsTimer=setTimeout(()=>api('/api/config',{ui_prefs:collectPrefs()}),600)}
+document.addEventListener('change',e=>{
+if(e.target.closest('.card'))savePrefs()});
 function pickedRes(cls){return [...document.querySelectorAll('.'+cls+':checked')]
 .map(x=>x.value)}
 function minSizeKb(inputId,unitId){
