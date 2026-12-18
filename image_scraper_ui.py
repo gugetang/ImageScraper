@@ -121,6 +121,8 @@ DEFAULT_CONFIG = {
     "custom_categories": [],
     "hidden_categories": [],
     "ui_prefs": {},
+    "schedule": {"freq": "", "time": "08:00", "weekday": 0,
+                 "body": None, "last_run": ""},
     "ui_username": "admin",
     "ui_password": "",
     "openlist": {
@@ -862,6 +864,8 @@ def run_crawl_task(task, opts):
                      "已下载的会自动跳过")
         seen_hashes, used_names = set(), set()
         state_lock = threading.Lock()
+        throttle_lock = threading.Lock()
+        throttle_last = [0.0]
         saved_files = []
 
         def download_one(item):
@@ -873,6 +877,12 @@ def run_crawl_task(task, opts):
                 item_dir = save_root
             os.makedirs(item_dir, exist_ok=True)
             task.wait_if_paused()
+            if opts.get("interval"):
+                with throttle_lock:
+                    wait = throttle_last[0] + opts["interval"] - time.time()
+                    if wait > 0:
+                        time.sleep(wait)
+                    throttle_last[0] = time.time()
             if dedupe and url in index["urls"]:
                 with state_lock:
                     task.skipped += 1
@@ -958,6 +968,9 @@ def run_crawl_task(task, opts):
                     index["urls"][url] = digest
             return f"完成 {name} ({len(data)/1024:.0f}KB)"
 
+        interval = opts.get("interval") or 0
+        if interval:
+            task.log(f"爬取间隔 {interval} 秒")
         workers = max(1, min(int(cfg.get("concurrency") or 8), 64))
         task.log(f"下载并发数 {workers}")
         with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -1057,6 +1070,101 @@ def list_local_files(save_root):
                           "mtime": int(st.st_mtime)})
     items.sort(key=lambda x: -x["mtime"])
     return items[:120]
+
+
+def _parse_interval(value):
+    try:
+        return max(0.0, min(float(value or 0), 3600))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def build_crawl_opts(body):
+    """把爬取请求参数整理成任务 opts，返回 (opts, title, error)。"""
+    def parse_limit(key, default):
+        if key not in body:
+            return default
+        try:
+            return max(0, int(body.get(key) or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    opts = {
+        "count": parse_limit("count", 24),
+        "url_count": parse_limit("url_count", 0),
+        "depth": max(0, min(int(body.get("depth") or 0), 3)),
+        "min_size_kb": max(0, int(body.get("min_size_kb") or 0)),
+        "upload": bool(body.get("upload",
+                                CONFIG["openlist"].get("auto_upload"))),
+        "sorting": body.get("sorting") or "",
+        "crawl_all": bool(body.get("crawl_all")),
+        "interval": _parse_interval(body.get("interval")),
+        "orientations": {o for o in (body.get("orientations") or [])
+                         if o in ("landscape", "portrait", "square")},
+    }
+    tier_by_value = {f"{w}x{h}": i
+                     for i, (w, h) in enumerate(RESOLUTION_TIERS)}
+    picked = body.get("resolutions")
+    if isinstance(picked, list):
+        opts["tiers"] = {tier_by_value[v] for v in picked
+                         if v in tier_by_value}
+    else:
+        res = (body.get("resolution") or "").strip().lower()
+        if res in tier_by_value:
+            opts["tiers"] = set(range(tier_by_value[res],
+                                      len(RESOLUTION_TIERS)))
+    ext = (body.get("ext") or "").strip()
+    if ext:
+        opts["allowed_exts"] = {"." + e.strip().lower().lstrip(".")
+                                for e in ext.split(",") if e.strip()}
+        if ".jpg" in opts["allowed_exts"]:
+            opts["allowed_exts"].add(".jpeg")
+    keyword = (body.get("keyword") or "").strip()
+    keys = body.get("categories")
+    if not isinstance(keys, list):
+        keys = [body.get("category")] if body.get("category") else []
+    presets = [c for c in all_categories() if c["key"] in keys]
+    opts["categories"] = [c["key"] for c in presets]
+    opts["keyword"] = keyword
+    if opts["crawl_all"]:
+        opts["categories"] = []
+        opts["keyword"] = ""
+    raw = body.get("urls")
+    if isinstance(raw, str):
+        raw = raw.splitlines()
+    if not raw:
+        raw = (body.get("url") or "").splitlines()
+    urls = []
+    for line in raw or []:
+        u = (line or "").strip()
+        if not u:
+            continue
+        if not urlparse(u).scheme:
+            u = "https://" + u
+        if u not in urls:
+            urls.append(u)
+    opts["urls"] = urls[:50]
+    if not keyword and not presets and not urls:
+        return None, None, "请选择分类、填关键词或填网址"
+    opts["subdir"] = (re.sub(r'[\\/:*?"<>|\s]+', "_", keyword)
+                      if keyword else "")
+    parts = []
+    if keyword:
+        parts.append(f"关键词「{keyword}」")
+    if presets:
+        if len(presets) == 1:
+            parts.append(presets[0]["name"])
+        elif len(presets) == len(all_categories()):
+            parts.append(f"全部{len(presets)}个分类")
+        else:
+            name = "+".join(c["name"] for c in presets[:4])
+            if len(presets) > 4:
+                name += f"等{len(presets)}个分类"
+            parts.append(name)
+    if urls:
+        parts.append(f"{len(opts['urls'])}个网址")
+    title = "爬取 · " + " + ".join(parts)
+    return opts, title, None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1191,6 +1299,19 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 return self.send_json({"error": "未知操作"}, 400)
             return self.send_json({"ok": True})
+        if path == "/api/schedule":
+            freq = body.get("freq") or ""
+            if freq not in ("", "hourly", "daily", "weekly"):
+                return self.send_json({"error": "频率不对"}, 400)
+            CONFIG["schedule"] = {
+                "freq": freq,
+                "time": (body.get("time") or "08:00")[:5],
+                "weekday": max(0, min(int(body.get("weekday") or 0), 6)),
+                "body": body.get("crawl") if freq else None,
+                "last_run": "",
+            }
+            save_config(CONFIG)
+            return self.send_json({"ok": True})
         if path == "/api/clear-traces":
             with TASKS_LOCK:
                 running = [t for t in TASKS if t.status == "running"]
@@ -1239,91 +1360,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def handle_crawl(self, body):
         """整合爬取：分类 / 关键词 / 网址可任意组合，同一任务一起爬。"""
-        def parse_limit(key, default):
-            if key not in body:
-                return default
-            try:
-                return max(0, int(body.get(key) or 0))
-            except (TypeError, ValueError):
-                return 0
-
-        opts = {
-            "count": parse_limit("count", 24),
-            "url_count": parse_limit("url_count", 0),
-            "depth": max(0, min(int(body.get("depth") or 0), 3)),
-            "min_size_kb": max(0, int(body.get("min_size_kb") or 0)),
-            "upload": bool(body.get("upload",
-                                    CONFIG["openlist"].get("auto_upload"))),
-            "sorting": body.get("sorting") or "",
-            "crawl_all": bool(body.get("crawl_all")),
-            "orientations": {o for o in (body.get("orientations") or [])
-                             if o in ("landscape", "portrait", "square")},
-        }
-        tier_by_value = {f"{w}x{h}": i
-                         for i, (w, h) in enumerate(RESOLUTION_TIERS)}
-        picked = body.get("resolutions")
-        if isinstance(picked, list):
-            opts["tiers"] = {tier_by_value[v] for v in picked
-                             if v in tier_by_value}
-        else:
-            res = (body.get("resolution") or "").strip().lower()
-            if res in tier_by_value:
-                opts["tiers"] = set(range(tier_by_value[res],
-                                          len(RESOLUTION_TIERS)))
-        ext = (body.get("ext") or "").strip()
-        if ext:
-            opts["allowed_exts"] = {"." + e.strip().lower().lstrip(".")
-                                    for e in ext.split(",") if e.strip()}
-            if ".jpg" in opts["allowed_exts"]:
-                opts["allowed_exts"].add(".jpeg")
-        keyword = (body.get("keyword") or "").strip()
-        keys = body.get("categories")
-        if not isinstance(keys, list):
-            keys = [body.get("category")] if body.get("category") else []
-        presets = [c for c in all_categories() if c["key"] in keys]
-        opts["categories"] = [c["key"] for c in presets]
-        opts["keyword"] = keyword
-        if opts["crawl_all"]:
-            opts["categories"] = []
-            opts["keyword"] = ""
-        raw = body.get("urls")
-        if isinstance(raw, str):
-            raw = raw.splitlines()
-        if not raw:
-            raw = (body.get("url") or "").splitlines()
-        urls = []
-        for line in raw or []:
-            u = (line or "").strip()
-            if not u:
-                continue
-            if not urlparse(u).scheme:
-                u = "https://" + u
-            if u not in urls:
-                urls.append(u)
-        opts["urls"] = urls[:50]
-        if not keyword and not presets and not urls:
-            return self.send_json(
-                {"error": "请选择分类、填关键词或填网址"}, 400)
-        opts["subdir"] = (re.sub(r'[\\/:*?"<>|\s]+', "_", keyword)
-                          if keyword else "")
-        parts = []
-        if keyword:
-            parts.append(f"关键词「{keyword}」")
-        if presets:
-            if len(presets) == 1:
-                parts.append(presets[0]["name"])
-            elif len(presets) == len(all_categories()):
-                parts.append(f"全部{len(presets)}个分类")
-            else:
-                name = "+".join(c["name"] for c in presets[:4])
-                if len(presets) > 4:
-                    name += f"等{len(presets)}个分类"
-                parts.append(name)
-        if urls:
-            parts.append(f"{len(opts['urls'])}个网址")
-        title = "爬取 · " + " + ".join(parts)
+        opts, title, error = build_crawl_opts(body)
+        if error:
+            return self.send_json({"error": error}, 400)
         task = start_task(title, opts)
         return self.send_json({"ok": True, "task_id": task.id})
+
 
     def handle_openlist_test(self, body):
         ol = CONFIG["openlist"]
@@ -1457,6 +1499,52 @@ class Handler(BaseHTTPRequestHandler):
         return self.send_json({"ok": True, "task_id": task.id})
 
 
+def scheduler_loop():
+    """定时爬取：每小时 / 每天 / 每周，按配置里保存的爬取参数执行。"""
+    import datetime
+    while True:
+        time.sleep(10)
+        try:
+            sched = CONFIG.get("schedule") or {}
+            freq = sched.get("freq")
+            body = sched.get("body")
+            if not freq or not body:
+                continue
+            now = datetime.datetime.now()
+            try:
+                hh, mm = (int(x) for x in
+                          (sched.get("time") or "08:00").split(":"))
+            except ValueError:
+                continue
+            if freq == "hourly":
+                when = now.replace(minute=mm, second=0, microsecond=0)
+                marker = when.strftime("%Y-%m-%d %H")
+            elif freq == "daily":
+                when = now.replace(hour=hh, minute=mm, second=0,
+                                   microsecond=0)
+                marker = when.strftime("%Y-%m-%d")
+            elif freq == "weekly":
+                if now.weekday() != int(sched.get("weekday") or 0):
+                    continue
+                when = now.replace(hour=hh, minute=mm, second=0,
+                                   microsecond=0)
+                marker = when.strftime("%Y-%m-%d")
+            else:
+                continue
+            # 到点后 2 分钟内触发一次（防错过整分钟）
+            if not (0 <= (now - when).total_seconds() < 120):
+                continue
+            if sched.get("last_run") == marker:
+                continue
+            sched["last_run"] = marker
+            save_config(CONFIG)
+            opts, title, error = build_crawl_opts(body)
+            if not error:
+                start_task("定时" + title, opts)
+        except Exception:
+            pass
+
+
 def main():
     ap = argparse.ArgumentParser(description="图片爬取工具（Web UI）")
     ap.add_argument("--host", default="127.0.0.1",
@@ -1464,6 +1552,7 @@ def main():
     ap.add_argument("--port", type=int, default=8765, help="端口（默认 8765）")
     args = ap.parse_args()
     os.makedirs(CONFIG["save_dir"], exist_ok=True)
+    threading.Thread(target=scheduler_loop, daemon=True).start()
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     print(f"图片爬取工具已启动: http://{args.host}:{args.port}")
     print(f"保存目录: {CONFIG['save_dir']}")
@@ -1578,6 +1667,8 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
         <option value="">默认</option><option value="relevance">相关</option>
         <option value="toplist">热门</option><option value="random">随机</option>
         <option value="date_added">最新</option></select></div>
+      <div><label>爬取间隔（秒，0=不限速）</label>
+        <input id="interval" type="number" value="0" min="0" step="any"></div>
       <div><label>最小大小（0/空=不限制）</label><div style="display:flex;gap:6px">
         <input id="minsize" type="number" value="0" min="0" step="any">
         <select id="minsizeUnit" style="width:76px;flex:0 0 auto">
@@ -1595,6 +1686,20 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     <button onclick="crawl()">开始爬取</button>
     <button class="ghost" id="pauseBtn" onclick="togglePauseLatest()">暂停爬取</button>
     <button class="ghost" onclick="clearTraces()">清空痕迹</button>
+    <div style="display:flex;gap:8px;align-items:center;margin-top:12px;flex-wrap:wrap">
+      <label style="margin:0">定时爬取</label>
+      <select id="schedFreq" style="width:auto;margin:0">
+        <option value="">关闭</option><option value="hourly">每小时</option>
+        <option value="daily">每天</option><option value="weekly">每周</option></select>
+      <select id="schedWeekday" style="width:auto;margin:0">
+        <option value="0">周一</option><option value="1">周二</option>
+        <option value="2">周三</option><option value="3">周四</option>
+        <option value="4">周五</option><option value="5">周六</option>
+        <option value="6">周日</option></select>
+      <input id="schedTime" type="time" value="08:00" style="width:auto;margin:0">
+      <button class="ghost" style="margin:0;padding:8px 16px" onclick="saveSchedule()">保存定时</button>
+      <span class="hint" id="schedHint" style="margin:0"></span>
+    </div>
   </div>
   <div class="card"><h2>保存设置</h2>
     <label>本地保存目录</label><input id="saveDir">
@@ -1681,6 +1786,14 @@ document.getElementById('olUrl').value=c.openlist.url||'';
 document.getElementById('olUser').value=c.openlist.username||'';
 document.getElementById('olPass').value=c.openlist.password||'';
 document.getElementById('uiUsername').value=c.ui_username||'admin';
+const sc=c.schedule||{};
+document.getElementById('schedFreq').value=sc.freq||'';
+document.getElementById('schedTime').value=sc.time||'08:00';
+document.getElementById('schedWeekday').value=sc.weekday||0;
+document.getElementById('schedHint').textContent=sc.freq?
+'已开启：'+({hourly:'每小时',daily:'每天',weekly:'每周'}[sc.freq])+
+(sc.freq==='weekly'?'周'+'一二三四五六日'[sc.weekday||0]:'')+
+' '+sc.time+' 执行':'';
 document.getElementById('uiPassword').placeholder=c.ui_password?'已设置，留空不修改':'未设置，填了保存即生效';
 document.getElementById('olDir').value=c.openlist.remote_dir||'/images';
 document.getElementById('olDelete').checked=c.openlist.delete_after_upload;
@@ -1763,7 +1876,7 @@ if(Array.isArray(p.categories))curCats=new Set(p.categories);
 const set=(id,v)=>{if(v!==undefined&&v!==null)document.getElementById(id).value=v};
 set('keyword',p.keyword);set('url',p.urls);set('count',p.count);
 set('sorting',p.sorting);set('depth',p.depth);
-set('minsize',p.minsize);set('minsizeUnit',p.minsize_unit);set('ext',p.ext);
+set('minsize',p.minsize);set('interval',p.interval);set('minsizeUnit',p.minsize_unit);set('ext',p.ext);
 if(Array.isArray(p.resolutions))document.querySelectorAll('.resPick')
 .forEach(x=>x.checked=p.resolutions.includes(x.value));
 if(p.upload!==undefined)document.getElementById('upload').checked=!!p.upload;
@@ -1779,6 +1892,7 @@ depth:document.getElementById('depth').value,
 minsize:document.getElementById('minsize').value,
 minsize_unit:document.getElementById('minsizeUnit').value,
 ext:document.getElementById('ext').value,
+interval:document.getElementById('interval').value,
 resolutions:pickedRes('resPick'),
 crawl_all:document.getElementById('depth').value==='all',
 orientations:pickedRes('orientPick'),
@@ -1794,13 +1908,11 @@ function minSizeKb(inputId,unitId){
 const v=parseFloat(document.getElementById(inputId).value)||0;
 return Math.round(document.getElementById(unitId).value==='MB'?v*1024:v)}
 function fmtSize(kb){return kb>=1024?(kb/1024).toFixed(1)+'MB':kb+'KB'}
-async function crawl(){
+function crawlBody(){
 const keyword=document.getElementById('keyword').value.trim();
 const urls=document.getElementById('url').value.split('\n')
 .map(s=>s.trim()).filter(Boolean);
-if(!curCats.size&&!keyword&&!urls.length){
-toast('请选择分类、填关键词或填网址');return}
-const r=await api('/api/crawl',{
+return{keyword:keyword,urls:urls,body:{
 categories:[...curCats],keyword:keyword,urls:urls,
 count:document.getElementById('count').value===''?null:
 +document.getElementById('count').value,
@@ -1812,8 +1924,24 @@ resolutions:pickedRes('resPick'),
 ext:document.getElementById('ext').value,
 crawl_all:document.getElementById('depth').value==='all',
 orientations:pickedRes('orientPick'),
-upload:document.getElementById('upload').checked});
+interval:+document.getElementById('interval').value||0,
+upload:document.getElementById('upload').checked}}}
+async function crawl(){
+const{keyword,urls,body}=crawlBody();
+if(!curCats.size&&!keyword&&!urls.length){
+toast('请选择分类、填关键词或填网址');return}
+const r=await api('/api/crawl',body);
 toast(r.ok?'任务已开始':'失败：'+(r.error||''));loadTasks()}
+async function saveSchedule(){
+const freq=document.getElementById('schedFreq').value;
+const{keyword,urls,body}=crawlBody();
+if(freq&&!curCats.size&&!keyword&&!urls.length){
+toast('先选分类、填关键词或网址，再保存定时');return}
+const r=await api('/api/schedule',{freq:freq,
+time:document.getElementById('schedTime').value||'08:00',
+weekday:+document.getElementById('schedWeekday').value,crawl:body});
+toast(r.ok?(freq?'定时已保存，按当前爬取设置执行':'定时已关闭')
+:'失败：'+(r.error||''));loadConfig()}
 async function uploadAll(){const r=await api('/api/upload',{});
 toast(r.ok?'上传任务已开始':'失败：'+(r.error||''));loadTasks()}
 function esc(s){return s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
