@@ -1653,7 +1653,7 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
 </style></head><body><div class="wrap">
 <h1>图片采集工具</h1>
 <div class="grid">
-  <div class="card" style="grid-column:1/-1"><h2>图片采集</h2>
+  <div class="card" style="grid-column:1/-1">
     <div class="sec">分类管理</div>
     <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap">
       <button class="ghost" style="margin:0;padding:6px 14px" onclick="selectAllCats(true)">全选</button>
