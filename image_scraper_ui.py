@@ -136,6 +136,7 @@ DEFAULT_CONFIG = {
         "auto_upload": False,
         "delete_after_upload": False,
     },
+    "telegram": {"enabled": False, "bot_token": "", "chat_id": ""},
 }
 
 # ---------------------------------------------------------------- 配置
@@ -1043,6 +1044,34 @@ def run_crawl_task(task, opts):
         task.log(f"任务出错: {e}")
     finally:
         clear_pending()
+        site = CONFIG.get("site_name") or "Alicloud采集工具"
+        if task.status == "done":
+            tg_notify(f"✅ {site} 任务完成：{task.title}\n"
+                      f"成功 {task.ok}，跳过 {task.skipped}，"
+                      f"失败 {task.failed}，已上传 {task.uploaded}")
+        elif task.status == "failed":
+            tg_notify(f"❌ {site} 任务失败：{task.title}")
+
+
+def tg_notify(text):
+    """Telegram 推送（任务完成/失败时）。"""
+    tg = CONFIG.get("telegram") or {}
+    if not tg.get("enabled"):
+        return False, "未启用"
+    token = (tg.get("bot_token") or "").strip()
+    chat_id = str(tg.get("chat_id") or "").strip()
+    if not token or not chat_id:
+        return False, "未填写 Bot Token 或 Chat ID"
+    try:
+        data = json.dumps({"chat_id": chat_id, "text": text}).encode()
+        req = Request(
+            f"https://api.telegram.org/bot{token}/sendMessage",
+            data=data, headers={"Content-Type": "application/json"})
+        with urlopen(req, timeout=15) as resp:
+            ok = json.loads(resp.read().decode()).get("ok")
+        return bool(ok), "" if ok else "Telegram 返回失败"
+    except Exception as e:
+        return False, str(e)
 
 
 PENDING_PATH = os.path.join(
@@ -1254,6 +1283,8 @@ class Handler(BaseHTTPRequestHandler):
                 cfg["openlist"]["password"] = "********"
             if cfg.get("ui_password"):
                 cfg["ui_password"] = "********"
+            if (cfg.get("telegram") or {}).get("bot_token"):
+                cfg["telegram"]["bot_token"] = "********"
             cfg["categories"] = all_categories()
             cfg["config_path"] = CONFIG_PATH
             return self.send_json(cfg)
@@ -1343,6 +1374,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.handle_crawl(body)
         if path == "/api/openlist/test":
             return self.handle_openlist_test(body)
+        if path == "/api/telegram/test":
+            site = CONFIG.get("site_name") or "Alicloud采集工具"
+            ok, err = tg_notify(f"✅ {site} Telegram 推送测试成功")
+            return self.send_json({"ok": ok, "error": err})
         if path == "/api/upload":
             return self.handle_upload(body)
         if path == "/api/delete":
@@ -1422,6 +1457,17 @@ class Handler(BaseHTTPRequestHandler):
         if "delete_after_upload" in ol:
             CONFIG["openlist"]["delete_after_upload"] = bool(
                 ol["delete_after_upload"])
+        tg = body.get("telegram") or {}
+        if tg:
+            cur = CONFIG.setdefault(
+                "telegram",
+                {"enabled": False, "bot_token": "", "chat_id": ""})
+            if "enabled" in tg:
+                cur["enabled"] = bool(tg["enabled"])
+            if tg.get("bot_token") and tg["bot_token"] != "********":
+                cur["bot_token"] = tg["bot_token"].strip()
+            if "chat_id" in tg:
+                cur["chat_id"] = str(tg["chat_id"]).strip()
         save_config(CONFIG)
         os.makedirs(CONFIG["save_dir"], exist_ok=True)
 
@@ -1894,6 +1940,17 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     <button class="ghost" onclick="saveSettings()">保存设置</button>
     <div class="hint">密码保存在服务器本地 config.json（明文，权限 600）。</div>
   </div>
+  <div class="card" id="tgCard"><h2>Telegram 推送
+    <label class="check" style="float:right;margin:0;font-weight:400">
+    <input type="checkbox" id="tgEnabled" onchange="toggleTelegram()"> 启用</label></h2>
+    <label>Bot Token（@BotFather 创建）</label>
+    <input id="tgToken" type="password" placeholder="123456:ABC-DEF...">
+    <label>Chat ID（给机器人发消息后用 @userinfobot 查询）</label>
+    <input id="tgChatId" placeholder="123456789">
+    <button class="ghost" onclick="testTelegram()">测试推送</button>
+    <button class="ghost" onclick="saveSettings()">保存设置</button>
+    <div class="hint">任务完成 / 失败时推送到 Telegram。</div>
+  </div>
 </div>
 <h2 style="font-size:15px;color:#9db4d8;margin:22px 0 4px">任务</h2>
 <div id="tasks"><div class="hint">暂无任务</div></div>
@@ -1972,6 +2029,11 @@ document.getElementById('olDir').value=c.openlist.remote_dir||'/images';
 document.getElementById('olDelete').checked=c.openlist.delete_after_upload;
 document.getElementById('olEnabled').checked=c.openlist.enabled!==false;
 applyOlEnabled();
+const tg=c.telegram||{};
+document.getElementById('tgEnabled').checked=!!tg.enabled;
+document.getElementById('tgToken').value=tg.bot_token||'';
+document.getElementById('tgChatId').value=tg.chat_id||'';
+applyTgEnabled();
 allCats=c.categories;hiddenCount=(c.hidden_categories||[]).length;
 applyPrefs(c.ui_prefs||{});
 document.getElementById('configPathHint').textContent=
@@ -2041,7 +2103,10 @@ url:document.getElementById('olUrl').value,
 username:document.getElementById('olUser').value,
 password:document.getElementById('olPass').value,
 remote_dir:document.getElementById('olDir').value,
-delete_after_upload:document.getElementById('olDelete').checked}});
+delete_after_upload:document.getElementById('olDelete').checked},
+telegram:{enabled:document.getElementById('tgEnabled').checked,
+bot_token:document.getElementById('tgToken').value,
+chat_id:document.getElementById('tgChatId').value}});
 toast(r.ok?'设置已保存':'保存失败：'+(r.error||'未知错误'))}
 function applyOlEnabled(){const on=document.getElementById('olEnabled').checked;
 document.querySelectorAll('#olCard input,#olCard button').forEach(el=>{
@@ -2053,6 +2118,18 @@ const r=await api('/api/config',{openlist:
 {enabled:document.getElementById('olEnabled').checked}});
 toast(r.ok?(document.getElementById('olEnabled').checked?
 'OpenList 已启用':'OpenList 已关闭'):'保存失败')}
+function applyTgEnabled(){const on=document.getElementById('tgEnabled').checked;
+document.querySelectorAll('#tgCard input,#tgCard button').forEach(el=>{
+if(el.id!=='tgEnabled')el.disabled=!on});
+document.getElementById('tgCard').style.opacity=on?'':'0.55'}
+async function toggleTelegram(){applyTgEnabled();
+const r=await api('/api/config',{telegram:
+{enabled:document.getElementById('tgEnabled').checked}});
+toast(r.ok?(document.getElementById('tgEnabled').checked?
+'Telegram 推送已启用':'Telegram 推送已关闭'):'保存失败')}
+async function testTelegram(){await saveSettings();
+const r=await api('/api/telegram/test',{});
+toast(r.ok?'测试推送已发送':'推送失败：'+(r.error||''))}
 async function testOpenList(){await saveSettings();
 const r=await api('/api/openlist/test',{});
 toast(r.ok?'OpenList 连接成功':'连接失败：'+(r.error||''))}
