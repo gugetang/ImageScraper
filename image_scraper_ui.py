@@ -1578,7 +1578,7 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     <label>清晰度多选（不选=不限；图片按最高档归类，横竖图都算）</label><div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:6px"><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="1280x720"> HD 1280×720</label><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="1920x1080"> Full HD 1920×1080</label><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="2560x1440"> 2K 2560×1440</label><label class="check" style="margin:0"><input type="checkbox" class="resPick" value="3840x2160"> 4K 3840×2160</label></div>
     <label>方向多选（不选=不限）</label><div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:6px"><label class="check" style="margin:0"><input type="checkbox" class="orientPick" value="landscape"> 横屏</label><label class="check" style="margin:0"><input type="checkbox" class="orientPick" value="portrait"> 竖屏</label><label class="check" style="margin:0"><input type="checkbox" class="orientPick" value="square"> 方图</label></div>
     <label class="check"><input type="checkbox" id="crawlAll"> 网址整站爬取：递归所有同站页面，下载全部图片（忽略深度和数量上限，最多 2000 页）</label>
-    <label class="check"><input type="checkbox" id="upload"> 下载后自动上传到 OpenList</label>
+    <label class="check"><input type="checkbox" id="upload"> 下载后自动上传到 OpenList（记住选择，下次默认）</label>
     <button onclick="crawl()">开始爬取</button>
   </div>
   <div class="card"><h2>保存设置</h2>
@@ -1600,7 +1600,6 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
       <div><label>密码</label><input id="olPass" type="password"></div>
     </div>
     <label>云盘远程目录</label><input id="olDir" placeholder="/images">
-    <label class="check"><input type="checkbox" id="olAuto"> 爬取后默认自动上传</label>
     <label class="check"><input type="checkbox" id="olDelete"> 上传成功后删除本地文件</label>
     <button class="ghost" onclick="testOpenList()">测试连接</button>
     <button class="ghost" onclick="saveSettings()">保存设置</button>
@@ -1645,7 +1644,6 @@ document.getElementById('olUser').value=c.openlist.username||'';
 document.getElementById('olPass').value=c.openlist.password||'';
 document.getElementById('uiPassword').placeholder=c.ui_password?'已设置，留空不修改':'未设置，填了保存即生效';
 document.getElementById('olDir').value=c.openlist.remote_dir||'/images';
-document.getElementById('olAuto').checked=c.openlist.auto_upload;
 document.getElementById('olDelete').checked=c.openlist.delete_after_upload;
 document.getElementById('upload').checked=c.openlist.auto_upload;
 allCats=c.categories;hiddenCount=(c.hidden_categories||[]).length;
@@ -1702,7 +1700,7 @@ openlist:{url:document.getElementById('olUrl').value,
 username:document.getElementById('olUser').value,
 password:document.getElementById('olPass').value,
 remote_dir:document.getElementById('olDir').value,
-auto_upload:document.getElementById('olAuto').checked,
+auto_upload:document.getElementById('upload').checked,
 delete_after_upload:document.getElementById('olDelete').checked}});
 toast(r.ok?'设置已保存':'保存失败：'+(r.error||'未知错误'))}
 async function testOpenList(){await saveSettings();
