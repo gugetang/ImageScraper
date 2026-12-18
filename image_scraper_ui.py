@@ -1082,7 +1082,7 @@ def list_local_files(save_root):
 
 def _parse_interval(value):
     try:
-        return max(0.0, min(float(value or 0), 3600))
+        return max(0.0, min(float(value or 0), 7 * 86400))
     except (TypeError, ValueError):
         return 0.0
 
@@ -1712,8 +1712,12 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
           <option value="2">当前页面 + 子链接 2 层</option>
           <option value="3">当前页面 + 子链接 3 层</option>
           <option value="all">整站所有页面（全部图片）</option></select></div>
-      <div><label>采集间隔（秒，0=不限速）</label>
-        <input id="interval" type="number" value="0" min="0" step="any"></div>
+      <div><label>采集间隔（0=不限速）</label><div style="display:flex;gap:6px">
+        <input id="interval" type="number" value="0" min="0" step="any">
+        <select id="intervalUnit" style="width:76px;flex:0 0 auto">
+          <option value="1">秒</option><option value="3600">时</option>
+          <option value="86400">天</option>
+        </select></div></div>
     </div>
     <button onclick="crawl()">开始采集</button>
     <button class="ghost" id="pauseBtn" onclick="togglePauseLatest()">暂停采集</button>
@@ -1919,6 +1923,7 @@ const set=(id,v)=>{if(v!==undefined&&v!==null)document.getElementById(id).value=
 set('keyword',p.keyword);set('url',p.urls);set('count',p.count);
 set('sorting',p.sorting);set('depth',p.depth);
 set('minsize',p.minsize);set('interval',p.interval);set('minsizeUnit',p.minsize_unit);
+set('intervalUnit',p.interval_unit);
 set('maxsize',p.maxsize);set('maxsizeUnit',p.maxsize_unit);
 if(p.ext)document.querySelectorAll('.extPick')
 .forEach(x=>x.checked=String(p.ext).split(',').includes(x.value));
@@ -1941,6 +1946,7 @@ maxsize:document.getElementById('maxsize').value,
 maxsize_unit:document.getElementById('maxsizeUnit').value,
 ext:pickedRes('extPick').join(','),
 interval:document.getElementById('interval').value,
+interval_unit:document.getElementById('intervalUnit').value,
 resolutions:pickedRes('resPick'),
 crawl_all:document.getElementById('depth').value==='all',
 orientations:pickedRes('orientPick'),
@@ -1988,7 +1994,7 @@ resolutions:pickedRes('resPick'),
 ext:pickedRes('extPick').join(','),
 crawl_all:document.getElementById('depth').value==='all',
 orientations:pickedRes('orientPick'),
-interval:+document.getElementById('interval').value||0,
+interval:(+document.getElementById('interval').value||0)*+document.getElementById('intervalUnit').value,
 upload:document.getElementById('upload').checked}}}
 async function crawl(){
 const{keyword,urls,body}=crawlBody();
