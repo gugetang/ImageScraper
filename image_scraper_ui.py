@@ -1053,8 +1053,24 @@ def run_crawl_task(task, opts):
             tg_notify(f"❌ {site} 任务失败：{task.title}")
 
 
-def tg_notify(text):
-    """Telegram 推送（任务完成/失败时）。"""
+TG_KEYBOARD = {"inline_keyboard": [[
+    {"text": "▶️ 开始采集", "callback_data": "crawl"},
+    {"text": "⏸ 暂停采集", "callback_data": "pause"},
+    {"text": "▶ 继续采集", "callback_data": "resume"},
+    {"text": "📊 状态", "callback_data": "status"},
+]]}
+
+
+def _tg_api(token, method, payload, timeout=15):
+    req = Request(f"https://api.telegram.org/bot{token}/{method}",
+                  data=json.dumps(payload).encode(),
+                  headers={"Content-Type": "application/json"})
+    with urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode())
+
+
+def tg_notify(text, buttons=True):
+    """Telegram 推送（带控制按钮）。"""
     tg = CONFIG.get("telegram") or {}
     if not tg.get("enabled"):
         return False, "未启用"
@@ -1063,15 +1079,95 @@ def tg_notify(text):
     if not token or not chat_id:
         return False, "未填写 Bot Token 或 Chat ID"
     try:
-        data = json.dumps({"chat_id": chat_id, "text": text}).encode()
-        req = Request(
-            f"https://api.telegram.org/bot{token}/sendMessage",
-            data=data, headers={"Content-Type": "application/json"})
-        with urlopen(req, timeout=15) as resp:
-            ok = json.loads(resp.read().decode()).get("ok")
+        payload = {"chat_id": chat_id, "text": text}
+        if buttons:
+            payload["reply_markup"] = TG_KEYBOARD
+        ok = _tg_api(token, "sendMessage", payload).get("ok")
         return bool(ok), "" if ok else "Telegram 返回失败"
     except Exception as e:
         return False, str(e)
+
+
+def tg_handle(action):
+    """处理 TG 按钮/命令，返回回复文本。"""
+    site = CONFIG.get("site_name") or "Alicloud采集工具"
+    with TASKS_LOCK:
+        tasks = list(TASKS)
+    active = next((t for t in tasks if t.status == "running"), None)
+    if action == "crawl":
+        if active and not active.paused:
+            return f"⏳ 已有任务进行中：{active.title}"
+        body = CONFIG.get("last_crawl") or \
+            (CONFIG.get("schedule") or {}).get("body")
+        if not body:
+            return "⚠️ 还没有采集设置，先在网页点一次开始采集"
+        opts, title, error = build_crawl_opts(body)
+        if error:
+            return f"⚠️ {error}"
+        start_task(title, opts, body)
+        return f"▶️ 已开始采集：{title}"
+    if action == "pause":
+        if active and not active.paused:
+            active.pause()
+            return f"⏸ 已暂停：{active.title}"
+        return "没有进行中的任务"
+    if action == "resume":
+        if active and active.paused:
+            active.resume()
+            return f"▶ 已继续：{active.title}"
+        return "没有已暂停的任务"
+    if action == "status":
+        if not tasks:
+            return f"📊 {site}：暂无任务"
+        t = tasks[0]
+        state = {"running": "已暂停" if t.paused else "进行中",
+                 "done": "已完成", "failed": "失败"}.get(t.status, t.status)
+        return (f"📊 {site}\n{t.title}（{state}）\n"
+                f"进度 {t.done}/{t.total}，成功 {t.ok}，"
+                f"跳过 {t.skipped}，失败 {t.failed}，已上传 {t.uploaded}")
+    return "命令：/crawl 开始 /pause 暂停 /resume 继续 /status 状态"
+
+
+def tg_bot_loop():
+    """长轮询 TG 消息，处理按钮和命令（仅限配置的 Chat ID）。"""
+    offset = 0
+    while True:
+        tg = CONFIG.get("telegram") or {}
+        token = (tg.get("bot_token") or "").strip()
+        chat_id = str(tg.get("chat_id") or "").strip()
+        if not tg.get("enabled") or not token or not chat_id:
+            time.sleep(10)
+            continue
+        try:
+            resp = _tg_api(token, "getUpdates",
+                           {"offset": offset, "timeout": 25}, timeout=35)
+            for upd in resp.get("result") or []:
+                offset = upd["update_id"] + 1
+                action = None
+                cb = upd.get("callback_query")
+                if cb:
+                    if str((cb.get("message") or {}).get("chat", {})
+                           .get("id")) != chat_id:
+                        continue
+                    action = cb.get("data")
+                    try:
+                        _tg_api(token, "answerCallbackQuery",
+                                {"callback_query_id": cb["id"]})
+                    except Exception:
+                        pass
+                else:
+                    msg = upd.get("message") or {}
+                    if str((msg.get("chat") or {}).get("id")) != chat_id:
+                        continue
+                    text = (msg.get("text") or "").strip().lower()
+                    action = {"/crawl": "crawl", "/start": "status",
+                              "/pause": "pause", "/resume": "resume",
+                              "/status": "status"}.get(
+                                  text.split("@")[0])
+                if action:
+                    tg_notify(tg_handle(action))
+        except Exception:
+            time.sleep(10)
 
 
 PENDING_PATH = os.path.join(
@@ -1102,6 +1198,13 @@ def start_task(title, opts, body=None):
         del TASKS[20:]
     if body is not None:
         save_pending(body)
+        CONFIG["last_crawl"] = body
+        save_config(CONFIG)
+        site = CONFIG.get("site_name") or "Alicloud采集工具"
+        threading.Thread(
+            target=tg_notify,
+            args=(f"▶️ {site} 开始采集：{title}",),
+            daemon=True).start()
     threading.Thread(target=run_crawl_task, args=(task, opts),
                      daemon=True).start()
     return task
@@ -1392,8 +1495,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"error": "任务不存在或已结束"}, 400)
             if body.get("action") == "pause":
                 task.pause()
+                threading.Thread(target=tg_notify,
+                                 args=(f"⏸ 已暂停：{task.title}",),
+                                 daemon=True).start()
             elif body.get("action") == "resume":
                 task.resume()
+                threading.Thread(target=tg_notify,
+                                 args=(f"▶ 已继续：{task.title}",),
+                                 daemon=True).start()
             else:
                 return self.send_json({"error": "未知操作"}, 400)
             return self.send_json({"ok": True})
@@ -1682,6 +1791,7 @@ def main():
     os.makedirs(CONFIG["save_dir"], exist_ok=True)
     threading.Thread(target=scheduler_loop, daemon=True).start()
     threading.Thread(target=resume_pending, daemon=True).start()
+    threading.Thread(target=tg_bot_loop, daemon=True).start()
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     print(f"Alicloud采集工具已启动: http://{args.host}:{args.port}")
     print(f"保存目录: {CONFIG['save_dir']}")
