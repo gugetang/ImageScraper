@@ -1405,7 +1405,19 @@ UI_HTML = r"""<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
 background:#14161a;color:#e8eaed;margin:0;padding:20px}
 .wrap{max-width:1080px;margin:0 auto}h1{font-size:22px;margin:4px 0 16px}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
-@media(max-width:820px){.grid{grid-template-columns:1fr}}
+@media(max-width:820px){.grid{grid-template-columns:1fr}
+body{padding:12px}h1{font-size:19px;margin-bottom:12px}
+.card{padding:12px}.card h2{font-size:14px}
+.row{flex-wrap:wrap}.row>div{flex:1 1 42%;min-width:130px}
+input,select,textarea{font-size:16px;padding:10px}
+button{padding:12px 16px;font-size:15px}
+.chip{padding:8px 12px;font-size:13px}
+.gallery{gap:8px}
+.gallery figcaption{font-size:10px;padding:5px 6px}
+.task{padding:12px}.logs{font-size:11px;max-height:110px}
+.check{font-size:14px;padding:4px 0}}
+@media(max-width:480px){.row>div{flex:1 1 100%}
+.gallery{grid-template-columns:repeat(auto-fill,minmax(min(var(--thumb-w,150px),42vw),1fr))}}
 .card{background:#1e2126;border:1px solid #2c3038;border-radius:12px;padding:16px}
 .card h2{font-size:15px;margin:0 0 12px;color:#9db4d8}
 .chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
