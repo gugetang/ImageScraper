@@ -1732,7 +1732,8 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
         <option value="2">周三</option><option value="3">周四</option>
         <option value="4">周五</option><option value="5">周六</option>
         <option value="6">周日</option></select>
-      <input id="schedTime" type="time" value="08:00" style="width:auto;margin:0">
+      <select id="schedHour" style="width:auto;margin:0"><option value="00">00时</option><option value="01">01时</option><option value="02">02时</option><option value="03">03时</option><option value="04">04时</option><option value="05">05时</option><option value="06">06时</option><option value="07">07时</option><option value="08" selected>08时</option><option value="09">09时</option><option value="10">10时</option><option value="11">11时</option><option value="12">12时</option><option value="13">13时</option><option value="14">14时</option><option value="15">15时</option><option value="16">16时</option><option value="17">17时</option><option value="18">18时</option><option value="19">19时</option><option value="20">20时</option><option value="21">21时</option><option value="22">22时</option><option value="23">23时</option></select>
+      <select id="schedMinute" style="width:auto;margin:0"><option value="00">00分</option><option value="01">01分</option><option value="02">02分</option><option value="03">03分</option><option value="04">04分</option><option value="05">05分</option><option value="06">06分</option><option value="07">07分</option><option value="08">08分</option><option value="09">09分</option><option value="10">10分</option><option value="11">11分</option><option value="12">12分</option><option value="13">13分</option><option value="14">14分</option><option value="15">15分</option><option value="16">16分</option><option value="17">17分</option><option value="18">18分</option><option value="19">19分</option><option value="20">20分</option><option value="21">21分</option><option value="22">22分</option><option value="23">23分</option><option value="24">24分</option><option value="25">25分</option><option value="26">26分</option><option value="27">27分</option><option value="28">28分</option><option value="29">29分</option><option value="30">30分</option><option value="31">31分</option><option value="32">32分</option><option value="33">33分</option><option value="34">34分</option><option value="35">35分</option><option value="36">36分</option><option value="37">37分</option><option value="38">38分</option><option value="39">39分</option><option value="40">40分</option><option value="41">41分</option><option value="42">42分</option><option value="43">43分</option><option value="44">44分</option><option value="45">45分</option><option value="46">46分</option><option value="47">47分</option><option value="48">48分</option><option value="49">49分</option><option value="50">50分</option><option value="51">51分</option><option value="52">52分</option><option value="53">53分</option><option value="54">54分</option><option value="55">55分</option><option value="56">56分</option><option value="57">57分</option><option value="58">58分</option><option value="59">59分</option></select>
       <button class="ghost" style="margin:0;padding:8px 16px" onclick="saveSchedule()">保存定时</button>
       <span class="hint" id="schedHint" style="margin:0"></span>
     </div>
@@ -1833,7 +1834,9 @@ document.getElementById('siteName').value=c.site_name||'Alicloud采集工具';
 document.getElementById('uiUsername').value=c.ui_username||'admin';
 const sc=c.schedule||{};
 document.getElementById('schedFreq').value=sc.freq||'';
-document.getElementById('schedTime').value=sc.time||'08:00';
+const _t=(sc.time||'08:00').split(':');
+document.getElementById('schedHour').value=_t[0].padStart(2,'0');
+document.getElementById('schedMinute').value=(_t[1]||'00').padStart(2,'0');
 document.getElementById('schedWeekday').value=sc.weekday||0;
 document.getElementById('schedHint').textContent=sc.freq?
 '已开启：'+({hourly:'每小时',daily:'每天',weekly:'每周'}[sc.freq])+
@@ -2008,7 +2011,7 @@ const{keyword,urls,body}=crawlBody();
 if(freq&&!curCats.size&&!keyword&&!urls.length){
 toast('先选分类、填关键词或网址，再保存定时');return}
 const r=await api('/api/schedule',{freq:freq,
-time:document.getElementById('schedTime').value||'08:00',
+time:document.getElementById('schedHour').value+':'+document.getElementById('schedMinute').value,
 weekday:+document.getElementById('schedWeekday').value,crawl:body});
 toast(r.ok?(freq?'定时已保存，按当前采集设置执行':'定时已关闭')
 :'失败：'+(r.error||''));loadConfig()}
