@@ -1974,8 +1974,10 @@ document.querySelectorAll('.mselPanel.open')
 function mselLabel(id){const p=document.getElementById(id);
 const names=[...p.querySelectorAll('input:checked')]
 .map(x=>x.parentNode.textContent.trim());
-p.previousElementSibling.textContent=
-(names.length?names.join('、'):'不限')+' ▾'}
+const btn=p.previousElementSibling;
+btn.textContent=(names.length?
+names.map(n=>n.replace(/\s*\d+×\d+$/,'')).join('、'):'不限')+' ▾';
+btn.title=names.length?names.join('、'):'不限'}
 function mselLabels(){['extPanel','resPanel','orientPanel']
 .forEach(mselLabel)}
 function pickedRes(cls){return [...document.querySelectorAll('.'+cls+':checked')]
