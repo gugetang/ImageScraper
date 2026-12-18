@@ -36,7 +36,9 @@ from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
+# 配置文件路径可用环境变量指定（Docker 部署时放到数据卷里）
+CONFIG_PATH = os.environ.get("IMAGE_SCRAPER_CONFIG") or os.path.join(
+    BASE_DIR, "config.json")
 
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -78,7 +80,8 @@ CATEGORIES = [
 ]
 
 DEFAULT_CONFIG = {
-    "save_dir": os.path.join(BASE_DIR, "images"),
+    "save_dir": os.environ.get("IMAGE_SCRAPER_SAVE_DIR")
+    or os.path.join(BASE_DIR, "images"),
     "subdir_by_category": True,
     "ui_password": "",
     "openlist": {

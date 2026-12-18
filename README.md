@@ -1,28 +1,38 @@
 # 图片爬取工具
 
-两个版本，都是纯 Python 标准库，无需安装依赖（Python 3.8+）。
+分类爬取（美女 / 风景 / 动漫 / 动物 / 汽车 / 城市 / 太空 / 精选壁纸）、网址爬取，
+保存到本地指定目录，支持通过 OpenList 上传到云盘，带 Web UI 管理。
+纯 Python 标准库，无需安装任何依赖（Python 3.8+）。
 
-## Web UI 版（推荐）
+## 功能
+
+- **分类爬取**：选分类或自定义关键词，数据源 Wallhaven → Openverse → Wikimedia Commons 自动兜底
+- **网址爬取**：输入任意网页抓图片（懒加载 `data-src`、srcset 高清图、CSS 背景图），可跟随同域名链接爬多层
+- **本地保存**：保存目录在 UI 里设置，可按分类 / 网站分子目录，自动去重、并发下载、带 Referer 防盗链
+- **OpenList 上传**：填 OpenList 地址、账号、密码、云盘目录；可设爬取后自动上传，也可一键上传全部已下载图片；远程目录不存在会自动创建，子目录结构同步过去
+- **Web UI 管理**：任务进度和日志、已下载图片画廊、设置管理
+
+## 部署方式
+
+### 方式一：直接运行（本机 / 临时使用）
 
 ```bash
-python3 image_scraper_ui.py                 # 本机访问 http://127.0.0.1:8765
-python3 image_scraper_ui.py --host 0.0.0.0  # 服务器/局域网访问
+git clone https://github.com/gugetang/image-scraper.git
+cd image-scraper
+python3 image_scraper_ui.py                 # 打开 http://127.0.0.1:8765
+python3 image_scraper_ui.py --host 0.0.0.0  # 局域网其他设备也能访问
 ```
 
-功能：
-- **分类爬取**：美女 / 风景 / 动漫 / 动物 / 汽车 / 城市 / 太空 / 精选壁纸，也可自定义关键词。数据源 Wallhaven → Openverse → Wikimedia Commons 自动兜底。
-- **网址爬取**：输入任意网页，抓页面图片（懒加载、srcset、CSS 背景图），可跟随同域名链接爬多层。
-- **本地保存**：保存目录在 UI 里设置，可按分类/网站分子目录。
-- **OpenList 上传**：在 UI 里填 OpenList 地址、账号、密码、云盘目录；可设爬取后自动上传，也可一键上传全部已下载图片。远程目录不存在会自动创建，子目录结构会同步过去。
-- **管理界面**：任务进度和日志、已下载图片画廊。
+### 方式二：服务器常驻（systemd + 反向代理）
 
-配置保存在同目录 `config.json`（OpenList 密码明文，文件权限自动设为 600）。
-公网暴露时请在 UI 设置里填访问密码，或放在反向代理后面加认证。
+适合长期跑在 VPS 上，配合 1Panel / OpenResty / Nginx 反代一个域名。
 
-### 服务器常驻运行（systemd 示例）
+```bash
+# 1. 放到 /opt/image-scraper
+git clone https://github.com/gugetang/image-scraper.git /opt/image-scraper
 
-```ini
-# /etc/systemd/system/image-scraper.service
+# 2. 写 systemd 服务
+cat > /etc/systemd/system/image-scraper.service <<'EOF'
 [Unit]
 Description=Image Scraper UI
 After=network.target
@@ -34,12 +44,59 @@ Restart=on-failure
 
 [Install]
 WantedBy=multi-user.target
+EOF
+
+# 3. 启动并设开机自启
+systemctl daemon-reload
+systemctl enable --now image-scraper
+systemctl status image-scraper        # 看状态
+journalctl -u image-scraper -f        # 看日志
 ```
 
-然后用 1Panel/OpenResty 反代一个域名到 127.0.0.1:8765 即可。
+然后在 1Panel 里建一个网站，反向代理到 `http://127.0.0.1:8765`，绑定域名并开 HTTPS 即可。
+只监听 127.0.0.1 时外部无法直连，必须走反代，相对安全。
+
+更新代码：`cd /opt/image-scraper && git pull && systemctl restart image-scraper`
+
+### 方式三：Docker / Docker Compose
+
+仓库自带 `Dockerfile` 和 `docker-compose.yml`，配置和图片持久化在 `./data` 目录。
+
+```bash
+git clone https://github.com/gugetang/image-scraper.git
+cd image-scraper
+docker compose up -d --build     # 打开 http://服务器IP:8765
+docker compose logs -f           # 看日志
+docker compose down              # 停止（./data 里的数据保留）
+```
+
+不用 compose 也可以：
+
+```bash
+docker build -t image-scraper .
+docker run -d --name image-scraper --restart unless-stopped \
+  -p 8765:8765 -v ./data:/data image-scraper
+```
+
+在 1Panel 里部署：把仓库克隆到服务器后，在「容器 → 编排」里导入本仓库的
+`docker-compose.yml` 创建编排即可；再建网站反代到 `127.0.0.1:8765`。
+如果只想走反代、不暴露端口，把 compose 里的端口改成 `127.0.0.1:8765:8765`。
+
+## 配置说明
+
+- 配置保存在 `config.json`（默认在脚本同目录；Docker 部署在数据卷 `/data/config.json`），
+  在 Web UI 里改保存目录、OpenList、自动上传等，保存后自动写入。
+- OpenList 密码在 `config.json` 里明文存储，文件权限自动设为 600，注意别把这个文件传到公开仓库（`.gitignore` 已排除）。
+- 环境变量（可选）：
+  - `IMAGE_SCRAPER_CONFIG`：配置文件路径
+  - `IMAGE_SCRAPER_SAVE_DIR`：默认图片保存目录（UI 里改过之后以配置文件为准）
+- **安全**：公网暴露时请在 UI 设置里填访问密码，或只监听 127.0.0.1 走反向代理并加认证。
 
 ## 命令行版
 
+不需要 UI 时用命令行版抓单个网页：
+
 ```bash
-python3 image_scraper.py <网址> [-o 目录] [-d 深度] [--min-size KB] [--ext jpg,png] [--max N]
+python3 image_scraper.py <网址> [-o 目录] [-d 深度] [--min-size KB] [--ext jpg,png,webp] [--max N]
+# 示例：python3 image_scraper.py https://example.com/gallery -o ./imgs -d 2 --min-size 20
 ```

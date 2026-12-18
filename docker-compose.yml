@@ -1,0 +1,9 @@
+services:
+  image-scraper:
+    build: .
+    container_name: image-scraper
+    restart: unless-stopped
+    ports:
+      - "8765:8765"
+    volumes:
+      - ./data:/data
