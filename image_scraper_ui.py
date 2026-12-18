@@ -2445,8 +2445,8 @@ t.status==='paused'?
 return `<div class="task"><div style="display:flex;justify-content:space-between">
 <b>${esc(t.title)}</b>${badge}</div>${t.current&&(t.status==='running'||t.status==='paused')?`<div class="hint" style="color:#2ecc71">${esc(t.current)}</div>`:''}
 <div class="bar"><i style="width:${pct}%"></i></div>
-<div style="font-size:12px;color:#9aa3ad">下载图片 ${t.done}/${t.total} · 下载成功 ${t.ok} · 跳过 ${t.skipped} · 失败 ${t.failed}</div>
-<div style="font-size:12px;color:#9aa3ad">上传图片 ${t.upload_done||0}/${t.upload_total||0} · 上传成功 ${t.uploaded} · 跳过 ${t.upload_skipped||0} · 失败 ${t.upload_failed||0} · ${t.created_at}</div>
+<div style="font-size:12px;color:#9aa3ad">下载图片 ${t.done}/${t.total} · <span style="color:#2ecc71">下载成功 ${t.ok}</span> · <span style="color:#f1c40f">跳过 ${t.skipped}</span> · <span style="color:#e74c3c">失败 ${t.failed}</span></div>
+<div style="font-size:12px;color:#9aa3ad">上传图片 ${t.upload_done||0}/${t.upload_total||0} · <span style="color:#2ecc71">上传成功 ${t.uploaded}</span> · <span style="color:#f1c40f">跳过 ${t.upload_skipped||0}</span> · <span style="color:#e74c3c">失败 ${t.upload_failed||0}</span> · ${t.created_at}</div>
 <div class="logs">${esc(t.logs.join('\n'))}</div>${ctrl}</div>`}).join('')}
 async function togglePauseLatest(){
 const tasks=await api('/api/tasks');
