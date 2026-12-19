@@ -1080,3 +1080,84 @@ func collectKonachan(pageURL string, count int, log func(string), task *Task) []
 	}
 	return out
 }
+
+// 通用 API 自适应：探测常见 JSON 接口并分页
+func collectGenericAPI(pageURL string, count int, log func(string), task *Task) []imgItem {
+	u, err := url.Parse(pageURL)
+	if err != nil {
+		return nil
+	}
+	base := u.Scheme + "://" + u.Host
+	candidates := []string{"/post.json?limit=100&page=%d", "/api/posts?limit=100&page=%d", "/api/images?limit=100&page=%d", "/api/v1/posts?limit=100&page=%d"}
+	for _, cand := range candidates {
+		probe := base + fmt.Sprintf(cand, 1)
+		data, ctype, _, err := fetch(probe, pageURL, 15*time.Second)
+		if err != nil {
+			continue
+		}
+		var payload any
+		if json.Unmarshal(data, &payload) != nil {
+			continue
+		}
+		urls, _ := extractJSONImages(payload)
+		if len(urls) == 0 {
+			continue
+		}
+		_ = ctype
+		log(fmt.Sprintf("自适应 API 识别成功：%s", probe))
+		var out []imgItem
+		seen := map[string]bool{}
+		for page := 1; ; page++ {
+			if task != nil {
+				task.waitIfPaused()
+				if task.isCancelled() {
+					break
+				}
+			}
+			api := base + fmt.Sprintf(cand, page)
+			data, _, _, err := fetch(api, pageURL, 30*time.Second)
+			if err != nil {
+				wait := 5 * time.Second
+				if task != nil && task.Opts != nil && task.Opts.BanWait > 0 {
+					wait = time.Duration(task.Opts.BanWait) * time.Second
+				}
+				log(fmt.Sprintf("API 请求失败 (%v)，%d 秒后重试", err, int(wait.Seconds())))
+				time.Sleep(wait)
+				page--
+				continue
+			}
+			var payload any
+			if json.Unmarshal(data, &payload) != nil {
+				break
+			}
+			urls, tags := extractJSONImages(payload)
+			if len(urls) == 0 {
+				log("API 已采完")
+				break
+			}
+			sub, hasSub := "", false
+			if len(tags) > 0 {
+				sub, hasSub = u.Host+"/"+tags[0], true
+			}
+			newN := 0
+			for _, raw := range urls {
+				abs := resolveURL(api, raw)
+				if !seen[abs] {
+					seen[abs] = true
+					out = append(out, imgItem{URL: abs, Referer: pageURL, Sub: sub, HasSub: hasSub})
+					newN++
+					if count > 0 && len(out) >= count {
+						return out
+					}
+				}
+			}
+			log(fmt.Sprintf("API 第 %d 页，累计 %d 张", page, len(out)))
+			if newN == 0 {
+				break
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+		return out
+	}
+	return nil
+}

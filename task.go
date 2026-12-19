@@ -495,7 +495,10 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 			found = collectVeilAPI(pageURL, n, task.log, task)
 		} else if opts.CrawlAll {
 			task.log(fmt.Sprintf("整站采集 %s（递归所有同站页面，最多 2000 页）", pageURL))
-			found = collectFromURL(pageURL, 999, 2000, task.log, task)
+			found = collectGenericAPI(pageURL, opts.Count, task.log, task)
+			if len(found) == 0 {
+				found = collectFromURL(pageURL, 999, 2000, task.log, task)
+			}
 		} else {
 			task.log("采集 " + pageURL)
 			found = collectFromURL(pageURL, opts.Depth, 50, task.log, task)
