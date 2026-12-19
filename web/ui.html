@@ -454,7 +454,7 @@ function applyPrefs(p){
 if(Array.isArray(p.categories))curCats=new Set(p.categories);
 const set=(id,v)=>{if(v!==undefined&&v!==null)document.getElementById(id).value=v};
 set('keyword',p.keyword);set('url',p.urls);set('count',p.count);
-set('sorting',p.sorting);set('depth',p.depth);set('urlMode',p.url_mode);set('retryCount',p.retry_count);set('freq',p.freq);
+set('sorting',p.sorting);set('depth',p.depth);set('urlMode',p.url_mode);set('retryCount',p.retry_count);set('freq',p.freq);set('banWait',p.ban_wait);
 set('minsize',p.minsize);set('interval',p.interval);set('minsizeUnit',p.minsize_unit);
 set('intervalUnit',p.interval_unit);
 set('maxsize',p.maxsize);set('maxsizeUnit',p.maxsize_unit);
@@ -475,6 +475,7 @@ depth:document.getElementById('depth').value,
 url_mode:document.getElementById('urlMode').value,
 retry_count:document.getElementById('retryCount').value,
 freq:document.getElementById('freq').value,
+ban_wait:document.getElementById('banWait').value,
 minsize:document.getElementById('minsize').value,
 minsize_unit:document.getElementById('minsizeUnit').value,
 maxsize:document.getElementById('maxsize').value,
