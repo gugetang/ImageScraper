@@ -148,9 +148,9 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     </div>
     <div class="chips" id="cats"></div>
     <div class="row catRow">
-      <div><label>临时关键词</label>
+      <div><label>关键词</label>
         <input id="keyword" placeholder="如 sunset, girl, nature"></div>
-      <div><label>每个分类数量（0=不限制）</label><input id="count" type="number" value="24" min="0" placeholder="不限制"></div>
+      <div><label>每类数量</label><input id="count" type="number" value="24" min="0" placeholder="不限制"></div>
       <div><label>排序</label><select id="sorting">
         <option value="">默认</option><option value="relevance">相关</option>
         <option value="toplist">热门</option><option value="random">随机</option>
@@ -158,22 +158,22 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     </div>
     <div class="sec">图片设置</div>
     <div class="row">
-      <div><label>最小大小（0=不限制）</label><div style="display:flex;gap:6px">
+      <div><label>最小大小</label><div style="display:flex;gap:6px">
         <input id="minsize" type="number" value="0" min="0" step="any">
         <select id="minsizeUnit" style="width:76px;flex:0 0 auto">
           <option value="KB">KB</option><option value="MB">MB</option>
         </select></div></div>
-      <div><label>最大大小（0=不限制）</label><div style="display:flex;gap:6px">
+      <div><label>最大大小</label><div style="display:flex;gap:6px">
         <input id="maxsize" type="number" value="0" min="0" step="any">
         <select id="maxsizeUnit" style="width:76px;flex:0 0 auto">
           <option value="KB">KB</option><option value="MB" selected>MB</option>
         </select></div></div>
-      <div class="msel"><label>图片格式</label><button type="button" class="mselBtn" onclick="toggleMsel(event,'extPanel')">不限 ▾</button><div class="mselPanel" id="extPanel"><label class="check"><input type="checkbox" class="extPick" value="jpg" onchange="mselLabel('extPanel')"> JPG</label><label class="check"><input type="checkbox" class="extPick" value="png" onchange="mselLabel('extPanel')"> PNG</label><label class="check"><input type="checkbox" class="extPick" value="webp" onchange="mselLabel('extPanel')"> WebP</label><label class="check"><input type="checkbox" class="extPick" value="gif" onchange="mselLabel('extPanel')"> GIF</label><label class="check"><input type="checkbox" class="extPick" value="avif" onchange="mselLabel('extPanel')"> AVIF</label><label class="check"><input type="checkbox" class="extPick" value="bmp" onchange="mselLabel('extPanel')"> BMP</label><label class="check"><input type="checkbox" class="extPick" value="svg" onchange="mselLabel('extPanel')"> SVG</label><label class="check"><input type="checkbox" class="extPick" value="ico" onchange="mselLabel('extPanel')"> ICO</label><label class="check"><input type="checkbox" class="extPick" value="tiff" onchange="mselLabel('extPanel')"> TIFF</label></div></div>
+      <div class="msel"><label>格式</label><button type="button" class="mselBtn" onclick="toggleMsel(event,'extPanel')">不限 ▾</button><div class="mselPanel" id="extPanel"><label class="check"><input type="checkbox" class="extPick" value="jpg" onchange="mselLabel('extPanel')"> JPG</label><label class="check"><input type="checkbox" class="extPick" value="png" onchange="mselLabel('extPanel')"> PNG</label><label class="check"><input type="checkbox" class="extPick" value="webp" onchange="mselLabel('extPanel')"> WebP</label><label class="check"><input type="checkbox" class="extPick" value="gif" onchange="mselLabel('extPanel')"> GIF</label><label class="check"><input type="checkbox" class="extPick" value="avif" onchange="mselLabel('extPanel')"> AVIF</label><label class="check"><input type="checkbox" class="extPick" value="bmp" onchange="mselLabel('extPanel')"> BMP</label><label class="check"><input type="checkbox" class="extPick" value="svg" onchange="mselLabel('extPanel')"> SVG</label><label class="check"><input type="checkbox" class="extPick" value="ico" onchange="mselLabel('extPanel')"> ICO</label><label class="check"><input type="checkbox" class="extPick" value="tiff" onchange="mselLabel('extPanel')"> TIFF</label></div></div>
       <div class="msel"><label>画质</label><button type="button" class="mselBtn" onclick="toggleMsel(event,'resPanel')">不限 ▾</button><div class="mselPanel" id="resPanel"><label class="check"><input type="checkbox" class="resPick" value="1280x720" onchange="mselLabel('resPanel')"> HD 1280×720</label><label class="check"><input type="checkbox" class="resPick" value="1920x1080" onchange="mselLabel('resPanel')"> Full HD 1920×1080</label><label class="check"><input type="checkbox" class="resPick" value="2560x1440" onchange="mselLabel('resPanel')"> 2K 2560×1440</label><label class="check"><input type="checkbox" class="resPick" value="3840x2160" onchange="mselLabel('resPanel')"> 4K 3840×2160</label></div></div>
-      <div class="msel"><label>图片方向</label><button type="button" class="mselBtn" onclick="toggleMsel(event,'orientPanel')">不限 ▾</button><div class="mselPanel" id="orientPanel"><label class="check"><input type="checkbox" class="orientPick" value="landscape" onchange="mselLabel('orientPanel')"> 横屏</label><label class="check"><input type="checkbox" class="orientPick" value="portrait" onchange="mselLabel('orientPanel')"> 竖屏</label></div></div>
+      <div class="msel"><label>方向</label><button type="button" class="mselBtn" onclick="toggleMsel(event,'orientPanel')">不限 ▾</button><div class="mselPanel" id="orientPanel"><label class="check"><input type="checkbox" class="orientPick" value="landscape" onchange="mselLabel('orientPanel')"> 横屏</label><label class="check"><input type="checkbox" class="orientPick" value="portrait" onchange="mselLabel('orientPanel')"> 竖屏</label></div></div>
     </div>
     <div class="sec">采集管理</div>
-    <label>网址（每行一个）</label>
+    <label>网址</label>
     <textarea id="url" rows="2" placeholder="https://example.com/gallery"></textarea>
     <div id="urlStatus"></div>
     <div class="row">
@@ -185,14 +185,14 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
           <option value="2">当前页面 + 子链接 2 层</option>
           <option value="3">当前页面 + 子链接 3 层</option>
           <option value="all">整站所有页面（全部图片）</option></select></div>
-      <div><label>多网址方式</label>
+      <div><label>网址方式</label>
         <select id="urlMode">
           <option value="seq">轮流采集</option>
           <option value="par">同时采集</option></select></div>
-      <div><label>失败重试次数</label><input id="retryCount" type="number" value="10" min="0" max="50"></div>
-      <div><label>封禁等待（秒）</label><input id="banWait" type="number" value="30" min="1" max="3600"></div>
-      <div><label>采集频率（如 300s/100次）</label><input id="freq" placeholder="300s/100次，空=不限"></div>
-      <div><label>采集间隔（0=不限速）</label><div style="display:flex;gap:6px">
+      <div><label>重试次数</label><input id="retryCount" type="number" value="10" min="0" max="50"></div>
+      <div><label>封禁等待</label><input id="banWait" type="number" value="30" min="1" max="3600"></div>
+      <div><label>采集频率</label><input id="freq" placeholder="300s/100次，空=不限"></div>
+      <div><label>采集间隔</label><div style="display:flex;gap:6px">
         <input id="interval" type="number" value="0" min="0" step="any">
         <select id="intervalUnit" style="width:76px;flex:0 0 auto">
           <option value="1">秒</option><option value="3600">时</option>
@@ -234,12 +234,12 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     onclick="document.querySelector('.grid').classList.toggle('sysOpen')">
     <b>系统设置</b><span class="sysArrow">▾</span></div>
   <div class="card sysCard"><h2>保存设置</h2>
-    <label>本地保存目录</label><input id="saveDir">
+    <label>保存目录</label><input id="saveDir">
     <label class="check"><input type="checkbox" id="subdir"> 按分类 / 网站分子目录保存</label>
     <label class="check"><input type="checkbox" id="dedupe"> 去重：跳过已下载图片（重启服务也有效）</label>
-    <label>下载并发数（1-64，越大越快，也越容易被对方限流）</label>
+    <label>下载并发</label>
     <input id="concurrency" type="number" value="8" min="1" max="64">
-    <label>代理出口配置</label>
+    <label>代理配置</label>
     <div style="display:grid;grid-template-columns:1fr 2fr 1fr;gap:6px">
     <div><label>协议</label><select id="proxyProto"><option value="socks5">socks5</option><option value="http">http</option><option value="https">https</option></select></div>
     <div><label>IP</label><input id="proxyIP" placeholder="192.168.1.1"></div>
@@ -247,9 +247,9 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     <input type="hidden" id="proxy">
     <label>站点名称</label>
     <input id="siteName" placeholder="Alicloud采集工具">
-    <label>UI 登录用户名</label>
+    <label>登录账号</label>
     <input id="uiUsername" placeholder="admin">
-    <label>UI 登录密码（公网暴露时建议设置）</label>
+    <label>登录密码</label>
     <input id="uiPassword" type="password" placeholder="留空不修改">
     <button class="ghost" onclick="saveSettings()">保存设置</button>
     <button class="ghost" onclick="clearUiPassword()">清除 UI 密码</button>
@@ -258,12 +258,12 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
   <div class="card sysCard" id="olCard"><h2>OpenList 设置
     <label class="check" style="float:right;margin:0;font-weight:400">
     <input type="checkbox" id="olEnabled" checked onchange="toggleOpenList()"> 启用</label></h2>
-    <label>OpenList 地址</label><input id="olUrl" placeholder="https://oplist.example.com">
+    <label>云盘地址</label><input id="olUrl" placeholder="https://oplist.example.com">
     <div class="row">
       <div><label>账号</label><input id="olUser"></div>
       <div><label>密码</label><input id="olPass" type="password"></div>
     </div>
-    <label>云盘远程目录</label><input id="olDir" placeholder="/images">
+    <label>云盘目录</label><input id="olDir" placeholder="/images">
     <label class="check"><input type="checkbox" id="olDelete"> 上传成功后删除本地文件</label>
     <button class="ghost" onclick="testOpenList()">测试连接</button>
     <button class="ghost" onclick="saveSettings()">保存设置</button>
@@ -271,9 +271,9 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     <div class="sec">Telegram 设置
       <label class="check" style="float:right;margin:0;font-weight:400">
       <input type="checkbox" id="tgEnabled" onchange="toggleTelegram()"> 启用</label></div>
-    <label>Bot Token（@BotFather 创建）</label>
+    <label>Bot Token</label>
     <input id="tgToken" type="password" placeholder="123456:ABC-DEF...">
-    <label>Chat ID（给机器人发消息后用 @userinfobot 查询）</label>
+    <label>Chat ID</label>
     <input id="tgChatId" placeholder="123456789">
     <button class="ghost" id="tgTestBtn" onclick="testTelegram()">测试推送</button>
     <div class="hint">任务开始 / 暂停 / 完成 / 失败推送到 Telegram，可用按钮控制。</div>
@@ -303,7 +303,7 @@ z-index:50;align-items:center;justify-content:center;padding:20px">
 <div style="background:#1e2126;border:1px solid #2c313a;border-radius:12px;
 max-width:380px;width:100%;padding:22px">
 <h3 style="margin:0 0 12px;font-size:16px">添加分类</h3>
-<label>分类名称</label>
+<label>分类名</label>
 <input id="newCatName" placeholder="如：樱花" style="margin-bottom:18px">
 <div style="display:flex;gap:10px;justify-content:flex-end">
 <button class="ghost" style="margin:0" onclick="closeAddCat()">取消</button>
@@ -407,7 +407,7 @@ document.getElementById('newCatName').addEventListener('keydown',e=>{
 if(e.key==='Enter')addCategory()});
 async function addCategory(){
 const name=document.getElementById('newCatName').value.trim();
-if(!name){toast('请填分类名称');return}
+if(!name){toast('请填分类名');return}
 const r=await api('/api/categories',{action:'add',name:name,q:name});
 if(r.ok){toast('分类已添加');document.getElementById('newCatName').value='';
 closeAddCat();curCats.add(r.key);loadConfig()}
