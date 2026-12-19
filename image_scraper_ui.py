@@ -382,6 +382,31 @@ def resolution_ok(width, height, tiers):
     return tier is None or tier in tiers
 
 
+
+def _clean_tag(tag):
+    return re.sub(r'[\\/:*?"<>|\s]+', "_", str(tag).strip())[:60].strip("_")
+
+def extract_page_tags(html):
+    """抓页面标签：article:tag / keywords / rel=tag / class 含 tag 的链接文本。"""
+    tags = []
+    for m in re.finditer(
+            r'<meta[^>]+(?:property|name)=["\'](?:article:tag|keywords)["\']'
+            r'[^>]+content=["\']([^"\']+)["\']', html, re.I):
+        tags += [t.strip() for t in re.split(r"[,，]", m.group(1)) if t.strip()]
+    for m in re.finditer(
+            r'<a[^>]+(?:rel=["\'][^"\']*\btag\b[^"\']*["\']|'
+            r'class=["\'][^"\']*\btags?\b[^"\']*["\'])[^>]*>([^<]{1,60})</a>',
+            html, re.I):
+        t = re.sub(r"^#", "", m.group(1).strip())
+        if t:
+            tags.append(t)
+    out = []
+    for t in tags:
+        c = _clean_tag(t)
+        if c and c not in out:
+            out.append(c)
+    return out[:10]
+
 def collect_veil_api(page_url, count, log, task=None):
     """veil.ortlinde.com 随机套图 API：抽 count 套，返回 [(url, referer)]。"""
     base = "https://veil.ortlinde.com"
@@ -408,10 +433,14 @@ def collect_veil_api(page_url, count, log, task=None):
         images = payload.get("images") or []
         log(f"veil 套图 {i + 1}/{count}「{payload.get('title', gid)}」"
             f"{len(images)} 张")
+        tags = [_clean_tag(t) for t in (payload.get("tags") or []) if _clean_tag(t)]
+        sub = "veil.ortlinde.com/" + (tags[0] if tags else
+              _clean_tag(payload.get("category") or "未分类"))
+        log(f"veil 标签：{', '.join(tags) or '无'} → 目录 {sub}")
         for img in images:
             u = img.get("url") or ""
             if u:
-                out.append((urljoin(base, u), page_url))
+                out.append((urljoin(base, u), page_url, sub))
     return out
 
 
@@ -438,10 +467,15 @@ def collect_from_url(start_url, depth, log, max_pages=50, task=None):
                 image_urls.append((final_url, None))
             continue
         parser = ImageLinkParser()
+        html_text = decode_html(data, ctype)
         try:
-            parser.feed(decode_html(data, ctype))
+            parser.feed(html_text)
         except Exception:
             pass
+        page_tags = extract_page_tags(html_text)
+        page_sub = (start_host + "/" + page_tags[0]) if page_tags else None
+        if page_tags:
+            log(f"页面标签：{', '.join(page_tags)} → 目录 {page_sub}")
         found = 0
         for raw in parser.images:
             raw = raw.strip()
@@ -452,7 +486,7 @@ def collect_from_url(start_url, depth, log, max_pages=50, task=None):
                 continue
             if abs_url not in seen_images:
                 seen_images.add(abs_url)
-                image_urls.append((abs_url, final_url))
+                image_urls.append((abs_url, final_url, page_sub))
                 found += 1
         log(f"页面 {final_url} 找到 {found} 张新图片")
         if level < depth:
@@ -941,10 +975,12 @@ def run_crawl_task(task, opts):
             results = [crawl_one_url(i, u)
                        for i, u in enumerate(page_urls)]
         for host, found in results:
-            for u, ref in found:
+            for item in found:
+                u, ref = item[0], item[1]
+                sub = item[2] if len(item) > 2 and item[2] else host
                 if u not in seen_urls:
                     seen_urls.add(u)
-                    url_images.append((u, ref, host))
+                    url_images.append((u, ref, sub))
         if crawl_all or not opts.get("url_count"):
             images.extend(url_images)
             images = images[:20000]
