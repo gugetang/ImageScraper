@@ -580,7 +580,7 @@ function esc(s){return s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;
 
 let crawlLocked=null;
 function lockCrawlSettings(lock){
-  if(crawlLocked===lock)return;crawlLocked=lock;
+  crawlLocked=lock;
   const card=document.getElementById('crawlCard');if(!card)return;
   card.classList.toggle('locked',lock);
   card.querySelectorAll('input,select,textarea,button').forEach(el=>{
