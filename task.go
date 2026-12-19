@@ -33,15 +33,23 @@ func (c *openListClient) api(path string, payload any, method string, raw []byte
 		b, _ := json.Marshal(payload)
 		body = bytes.NewReader(b)
 	}
+	return c.apiStream(path, payload != nil, method, body, -1, headers, timeout)
+}
+
+// apiStream 流式请求体（上传大文件不整文件读内存），contentLength<0 表示未知
+func (c *openListClient) apiStream(path string, jsonBody bool, method string, body io.Reader, contentLength int64, headers map[string]string, timeout time.Duration) (map[string]any, int, error) {
 	req, err := http.NewRequest(method, c.base+path, body)
 	if err != nil {
 		return nil, 0, err
+	}
+	if contentLength >= 0 {
+		req.ContentLength = contentLength
 	}
 	req.Header.Set("User-Agent", userAgent)
 	if c.token != "" {
 		req.Header.Set("Authorization", c.token)
 	}
-	if payload != nil {
+	if jsonBody {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	for k, v := range headers {
@@ -52,7 +60,7 @@ func (c *openListClient) api(path string, payload any, method string, raw []byte
 		return nil, 0, err
 	}
 	defer resp.Body.Close()
-	data, _ := io.ReadAll(resp.Body)
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	out := map[string]any{}
 	if len(data) > 0 {
 		_ = json.Unmarshal(data, &out)
@@ -70,18 +78,32 @@ func (c *openListClient) login() error {
 	}
 	data, _ := res["data"].(map[string]any)
 	c.token, _ = data["token"].(string)
+	if c.token == "" {
+		return fmt.Errorf("登录失败: 响应未返回 token")
+	}
 	return nil
 }
 
-func (c *openListClient) ensureDir(remoteDir string) {
+// ensureDir 逐级建目录；已存在不算失败，其余错误返回给调用方记日志
+func (c *openListClient) ensureDir(remoteDir string) error {
 	cur := ""
 	for _, part := range strings.Split(remoteDir, "/") {
 		if part == "" {
 			continue
 		}
 		cur += "/" + part
-		_, _, _ = c.api("/api/fs/mkdir", map[string]any{"path": cur}, "POST", nil, nil, 60*time.Second)
+		res, _, err := c.api("/api/fs/mkdir", map[string]any{"path": cur}, "POST", nil, nil, 60*time.Second)
+		if err != nil {
+			return err
+		}
+		if code := num(res["code"]); code != 200 {
+			msg := fmt.Sprint(res["message"])
+			if !strings.Contains(strings.ToLower(msg), "exist") {
+				return fmt.Errorf("mkdir %s: %s", cur, msg)
+			}
+		}
 	}
+	return nil
 }
 
 func (c *openListClient) uploadFile(localPath, remoteDir string) (string, error) {
@@ -92,18 +114,24 @@ func (c *openListClient) uploadFile(localPath, remoteDir string) (string, error)
 	}
 	name := filepath.Base(localPath)
 	remotePath := strings.TrimSuffix(remoteDir, "/") + "/" + name
-	data, err := os.ReadFile(localPath)
+	info, err := os.Stat(localPath)
 	if err != nil {
 		return "", err
 	}
 	put := func() (map[string]any, int, error) {
-		return c.api("/api/fs/put", nil, "PUT", data, map[string]string{
+		f, err := os.Open(localPath)
+		if err != nil {
+			return nil, 0, err
+		}
+		defer f.Close()
+		return c.apiStream("/api/fs/put", false, "PUT", f, info.Size(), map[string]string{
 			"File-Path":    url.PathEscape(remotePath),
 			"Content-Type": "application/octet-stream",
 		}, 300*time.Second)
 	}
 	res, code, err := put()
-	if err == nil && code == 401 {
+	// token 过期：HTTP 401 或 JSON code=401 都重登重试一次
+	if err == nil && (code == 401 || num(res["code"]) == 401) {
 		c.token = ""
 		if err := c.login(); err != nil {
 			return "", err
@@ -322,6 +350,49 @@ type Task struct {
 	cancelCh  chan struct{}
 	addSource func(map[string]any)
 	adding    atomic.Bool
+
+	// opts 原子替换：继续任务改参数不与 worker 并发读写同一结构体
+	optsPtr atomic.Pointer[crawlOpts]
+	// addSource 在下载阶段才赋值；采集阶段的新增来源先排队，赋值后排空
+	addSourceMu    sync.Mutex
+	pendingSources []map[string]any
+}
+
+func (t *Task) getOpts() *crawlOpts {
+	if o := t.optsPtr.Load(); o != nil {
+		return o
+	}
+	return t.Opts
+}
+
+func (t *Task) setOpts(o *crawlOpts) {
+	t.optsPtr.Store(o)
+	t.mu.Lock()
+	t.Opts = o
+	t.mu.Unlock()
+}
+
+// queueAddSource 下载阶段已就绪则直接异步追加，否则排队等 addSource 赋值后执行
+func (t *Task) queueAddSource(body map[string]any) bool {
+	t.addSourceMu.Lock()
+	fn := t.addSource
+	if fn == nil {
+		t.pendingSources = append(t.pendingSources, body)
+		t.addSourceMu.Unlock()
+		return true
+	}
+	t.addSourceMu.Unlock()
+	t.adding.Store(true)
+	go func() {
+		defer t.adding.Store(false)
+		defer func() {
+			if r := recover(); r != nil {
+				t.log(fmt.Sprintf("追加采集出错: %v", r))
+			}
+		}()
+		fn(body)
+	}()
+	return false
 }
 
 type waitInfo struct {
@@ -424,8 +495,10 @@ func isBanErr(err error) bool {
 }
 
 func banWaitFor(t *Task) time.Duration {
-	if t != nil && t.Opts != nil && t.Opts.BanWait > 0 {
-		return time.Duration(t.Opts.BanWait * float64(time.Second))
+	if t != nil {
+		if o := t.getOpts(); o != nil && o.BanWait > 0 {
+			return time.Duration(o.BanWait * float64(time.Second))
+		}
 	}
 	return 30 * time.Second
 }
@@ -550,10 +623,11 @@ func (t *Task) toDict() map[string]any {
 // ---------------------------------------------------------------- 采集任务
 
 func runCrawlTask(task *Task, opts *crawlOpts) {
+	task.setOpts(opts)
 	task.setProxy(opts.Proxy)
 	defer func() {
 		saveTasks()
-		clearPending()
+		clearPendingFor(task.Title)
 		if opts.TestOnly {
 			tasksMu.Lock()
 			var kept []*Task
@@ -579,7 +653,10 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 	subdirByCat := cfg.SubdirByCategory
 	dedupe := cfg.Dedupe
 	concurrency := cfg.Concurrency
-	olCfg := cfg.OpenList
+	olCfg := make(map[string]any, len(cfg.OpenList))
+	for k, v := range cfg.OpenList {
+		olCfg[k] = v
+	}
 	cfgMu.RUnlock()
 	if opts.SaveDir != "" {
 		saveRoot = opts.SaveDir
@@ -772,15 +849,7 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 		task.log(fmt.Sprintf("去重索引已有 %d 张，已下载的会自动跳过", n))
 	}
 	seenHashes := map[string]bool{}
-	usedNames := map[string]bool{}
-	knownNames := map[string]bool{}
-	if dedupe && index != nil {
-		indexMu.Lock()
-		for _, info := range index.Hashes {
-			knownNames[filepath.Base(info.Rel)] = true
-		}
-		indexMu.Unlock()
-	}
+	usedNames := map[string]bool{} // key=目录+文件名，按目录隔离
 	var stateMu sync.Mutex
 	var throttleMu sync.Mutex
 	var throttleLast time.Time
@@ -805,6 +874,7 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 	}
 
 	downloadOne := func(item imgItem) string {
+		opts := task.getOpts()
 		sub, hasSub := opts.Subdir, opts.Subdir != ""
 		if item.HasSub {
 			sub, hasSub = item.Sub, true
@@ -856,14 +926,7 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 		if u, err := url.Parse(item.URL); err == nil {
 			urlName = filepath.Base(u.Path)
 		}
-		if dedupe && urlName != "" {
-			stateMu.Lock()
-			known := knownNames[urlName]
-			stateMu.Unlock()
-			if known {
-				return skip("跳过（已下载过）"+urlName, true)
-			}
-		}
+		// 不再按文件名单独去重（不同站 1.jpg 会互相误杀），只靠 URL+内容哈希
 		if len(opts.AllowedExts) > 0 && urlName != "" {
 			ext0 := strings.ToLower(filepath.Ext(urlName))
 			if imageExts[ext0] && !opts.AllowedExts[ext0] {
@@ -942,6 +1005,10 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 		if ctype != "" && !strings.HasPrefix(ctype, "image/") && !imageExts[ext] {
 			return skip("跳过（不是图片）"+item.URL, false)
 		}
+		if !isImageData(data) {
+			// HTML 错误页等伪装图片不落盘、不进索引
+			return skip("跳过（内容不是图片）"+item.URL, false)
+		}
 		if len(data) < opts.MinSizeKB*1024 {
 			return skip(fmt.Sprintf("跳过（太小 %dKB）%s", len(data)/1024, item.URL), false)
 		}
@@ -950,10 +1017,14 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 		}
 		if len(opts.Tiers) > 0 || len(opts.Orientations) > 0 {
 			w, h, known := imageDimensions(data)
-			if known && len(opts.Tiers) > 0 && !resolutionOK(w, h, true, opts.Tiers) {
+			if !known {
+				// 选了清晰度/方向档时未知尺寸（SVG/ICO/AVIF 等）不放行
+				return skip("跳过（尺寸未知，不满足选中档位）"+item.URL, false)
+			}
+			if len(opts.Tiers) > 0 && !resolutionOK(w, h, true, opts.Tiers) {
 				return skip(fmt.Sprintf("跳过（画质 %dx%d 不在选中档位）%s", w, h, item.URL), false)
 			}
-			if known && len(opts.Orientations) > 0 {
+			if len(opts.Orientations) > 0 {
 				orient, label := "square", "方图"
 				if w > h {
 					orient, label = "landscape", "横屏"
@@ -989,22 +1060,53 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 			}
 		}
 		seenHashes[digest] = true
-		if usedNames[name] {
-			if _, err := os.Stat(filepath.Join(itemDir, name)); err == nil {
-				// 同 Python：used 或已存在才改名（此处 used 已满足）
-			}
-			e := filepath.Ext(name)
-			name = strings.TrimSuffix(name, e) + "_" + digest[:8] + e
-		} else if _, err := os.Stat(filepath.Join(itemDir, name)); err == nil {
-			e := filepath.Ext(name)
-			name = strings.TrimSuffix(name, e) + "_" + digest[:8] + e
-		}
-		usedNames[name] = true
 		stateMu.Unlock()
-		path := filepath.Join(itemDir, name)
-		if err := os.WriteFile(path, data, 0o644); err != nil {
+		// O_EXCL 循环改名防覆盖：原名 -> name_<digest8> -> name_<digest8>-2 ...
+		path := ""
+		e := filepath.Ext(name)
+		rootName := strings.TrimSuffix(name, e)
+		for attempt := 0; attempt < 100; attempt++ {
+			candidate := name
+			if attempt == 1 {
+				candidate = rootName + "_" + digest[:8] + e
+			} else if attempt > 1 {
+				candidate = fmt.Sprintf("%s_%s-%d%s", rootName, digest[:8], attempt, e)
+			}
+			key := itemDir + "\x00" + candidate
+			stateMu.Lock()
+			used := usedNames[key]
+			if !used {
+				usedNames[key] = true
+			}
+			stateMu.Unlock()
+			if used {
+				continue
+			}
+			f, err := os.OpenFile(filepath.Join(itemDir, candidate), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+			if err != nil {
+				if os.IsExist(err) {
+					continue
+				}
+				bump(func() { task.failed++ })
+				return fmt.Sprintf("失败（写入）%s (%v)", candidate, err)
+			}
+			if _, err := f.Write(data); err != nil {
+				f.Close()
+				_ = os.Remove(filepath.Join(itemDir, candidate))
+				bump(func() { task.failed++ })
+				return fmt.Sprintf("失败（写入）%s (%v)", candidate, err)
+			}
+			if err := f.Close(); err != nil {
+				bump(func() { task.failed++ })
+				return fmt.Sprintf("失败（写入）%s (%v)", candidate, err)
+			}
+			name = candidate
+			path = filepath.Join(itemDir, candidate)
+			break
+		}
+		if path == "" {
 			bump(func() { task.failed++ })
-			return fmt.Sprintf("失败（写入）%s (%v)", name, err)
+			return fmt.Sprintf("失败（写入）%s (同名文件过多)", name)
 		}
 		bump(func() { task.ok++ })
 		rel, _ := filepath.Rel(saveRoot, path)
@@ -1014,7 +1116,6 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 		task.mu.Unlock()
 		stateMu.Lock()
 		savedFiles = append(savedFiles, path)
-		knownNames[name] = true
 		savedSinceFlush++
 		flush := dedupe && index != nil && savedSinceFlush >= 50
 		if flush {
@@ -1097,7 +1198,9 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 					remoteDir += "/" + filepath.ToSlash(relDir)
 				}
 				if !ensured[remoteDir] {
-					client.ensureDir(remoteDir)
+					if err := client.ensureDir(remoteDir); err != nil {
+						task.log(fmt.Sprintf("创建远程目录失败 %s (%v)，继续尝试上传", remoteDir, err))
+					}
 					ensured[remoteDir] = true
 				}
 				if err := retryUpload(client, path, remoteDir, opts.RetryCount, task.log, task); err != nil {
@@ -1184,7 +1287,7 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 	}
 	srcKeyword := opts.Keyword
 	var srcMu sync.Mutex
-	task.addSource = func(body map[string]any) {
+	addSourceFn := func(body map[string]any) {
 		queueMu.Lock()
 		if queueClosed {
 			queueMu.Unlock()
@@ -1300,6 +1403,15 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 		}
 		setCurrent("正在下载图片")
 	}
+	task.addSourceMu.Lock()
+	task.addSource = addSourceFn
+	pending := task.pendingSources
+	task.pendingSources = nil
+	task.addSourceMu.Unlock()
+	for _, b := range pending {
+		task.log("执行采集阶段排队的新增来源")
+		task.queueAddSource(b)
+	}
 
 	// 完成判定：remaining 归零且无追加发送者（clear 清计数不影响）
 	for {
@@ -1394,7 +1506,7 @@ func startTask(title string, opts *crawlOpts, body map[string]any, queue bool) *
 // startTaskMode restore=true 时不写 pending/LastCrawl、不发 TG（重启恢复用）
 func startTaskMode(title string, opts *crawlOpts, body map[string]any, queue, restore bool) *Task {
 	task := newTask(title)
-	task.Opts = opts
+	task.setOpts(opts)
 	task.Body = body
 	if body == nil {
 		task.Body = map[string]any{}
@@ -1408,7 +1520,7 @@ func startTaskMode(title string, opts *crawlOpts, body map[string]any, queue, re
 	tasksMu.Unlock()
 	saveTasks()
 	if body != nil && !restore {
-		savePending(body)
+		savePending(title, body)
 		cfgMu.Lock()
 		cfg.LastCrawl = body
 		cfgMu.Unlock()

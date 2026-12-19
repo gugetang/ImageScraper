@@ -2,15 +2,20 @@ package main
 
 import (
 	"bytes"
+	"crypto/hmac"
 	"crypto/md5"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
 	_ "embed"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"html"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -91,12 +96,13 @@ func buildCrawlOpts(body map[string]any) (*crawlOpts, string, string) {
 	if v, ok := cfg.OpenList["enabled"].(bool); ok {
 		olEnabled = v
 	}
+	olAutoUpload, _ := cfg.OpenList["auto_upload"].(bool)
 	cfgMu.RUnlock()
 	testOnly, _ := body["test_only"].(bool)
 	opts := &crawlOpts{
 		Count: parseLimit("count", 24), URLCount: parseLimit("url_count", 0),
 		MinSizeKB: parseLimit("min_size_kb", 0), MaxSizeKB: parseLimit("max_size_kb", 0),
-		Upload: olEnabled && !testOnly, TestOnly: testOnly,
+		Upload: olEnabled && olAutoUpload && !testOnly, TestOnly: testOnly,
 		Sorting: str(body["sorting"]), CrawlAll: boolOf(body["crawl_all"]),
 		URLParallel: boolOf(body["url_parallel"]),
 		Tiers:       map[int]bool{}, Orientations: map[string]bool{},
@@ -212,6 +218,8 @@ func buildCrawlOpts(body map[string]any) (*crawlOpts, string, string) {
 		}
 		if parsed, err := url.Parse(u); err != nil || parsed.Scheme == "" {
 			u = "https://" + u
+		} else if parsed.Scheme != "http" && parsed.Scheme != "https" {
+			return nil, "", "网址只支持 http/https：" + u
 		}
 		if !seen[u] {
 			seen[u] = true
@@ -285,10 +293,11 @@ func tgAPI(token, method string, payload map[string]any, timeout time.Duration) 
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := (&http.Client{Timeout: timeout}).Do(req)
 	if err != nil {
-		return nil, err
+		// 错误信息含 bot<token> 的完整 URL，必须脱敏后再上抛/回传前端
+		return nil, fmt.Errorf("%s", strings.ReplaceAll(err.Error(), token, "***"))
 	}
 	defer resp.Body.Close()
-	data, _ := io.ReadAll(resp.Body)
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	out := map[string]any{}
 	_ = json.Unmarshal(data, &out)
 	return out, nil
@@ -299,6 +308,44 @@ func tgConfig() (bool, string, string) {
 	defer cfgMu.RUnlock()
 	enabled, _ := cfg.Telegram["enabled"].(bool)
 	return enabled, strings.TrimSpace(str(cfg.Telegram["bot_token"])), strings.TrimSpace(str(cfg.Telegram["chat_id"]))
+}
+
+// tgAllowedUsers 可选发送者白名单 telegram.allowed_user_ids（逗号分隔字符串或数组）
+func tgAllowedUsers() map[string]bool {
+	cfgMu.RLock()
+	raw := cfg.Telegram["allowed_user_ids"]
+	cfgMu.RUnlock()
+	out := map[string]bool{}
+	switch v := raw.(type) {
+	case string:
+		for _, p := range strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ' ' || r == ';' }) {
+			if p = strings.TrimSpace(p); p != "" {
+				out[p] = true
+			}
+		}
+	case []any:
+		for _, e := range v {
+			out[strings.TrimSpace(fmt.Sprint(e))] = true
+		}
+	}
+	return out
+}
+
+var tgGroupWarnOnce sync.Once
+
+// tgSenderOK 配置了 allowed_user_ids 时只认白名单发送者（群聊防他人控制）；
+// 未配置保持仅 chat_id 校验，群聊场景日志提示一次。
+func tgSenderOK(fromID string, chatType string) bool {
+	allowed := tgAllowedUsers()
+	if len(allowed) == 0 {
+		if chatType == "group" || chatType == "supergroup" {
+			tgGroupWarnOnce.Do(func() {
+				log.Printf("警告：Telegram 在群聊中使用且未配置 allowed_user_ids，群内任何成员都可控制采集；建议在设置里填写允许的用户 ID")
+			})
+		}
+		return true
+	}
+	return allowed[fromID]
 }
 
 func tgNotify(text string, buttons bool) (bool, string) {
@@ -349,10 +396,16 @@ func tgHandle(action string) string {
 			}
 		}
 		cfgMu.RLock()
-		body := cfg.LastCrawl
-		if body == nil {
-			if b, ok := cfg.Schedule["body"].(map[string]any); ok {
-				body = b
+		var body map[string]any
+		if cfg.LastCrawl != nil {
+			body = make(map[string]any, len(cfg.LastCrawl))
+			for k, v := range cfg.LastCrawl {
+				body[k] = v
+			}
+		} else if b, ok := cfg.Schedule["body"].(map[string]any); ok {
+			body = make(map[string]any, len(b))
+			for k, v := range b {
+				body[k] = v
 			}
 		}
 		cfgMu.RUnlock()
@@ -411,8 +464,22 @@ func tgHandle(action string) string {
 	return "命令：/crawl 开始 /pause 暂停 /resume 继续 /status 状态"
 }
 
+func tgOffsetPath() string {
+	dir := filepath.Dir(configPath)
+	if dir == "" {
+		dir = "."
+	}
+	return filepath.Join(dir, "tg_offset.json")
+}
+
 func tgBotLoop() {
 	offset := 0
+	if data, err := os.ReadFile(tgOffsetPath()); err == nil {
+		var saved map[string]any
+		if json.Unmarshal(data, &saved) == nil {
+			offset = int(num(saved["offset"]))
+		}
+	}
 	for {
 		enabled, token, chatID := tgConfig()
 		if !enabled || token == "" || chatID == "" {
@@ -428,11 +495,18 @@ func tgBotLoop() {
 		for _, raw := range updates {
 			upd, _ := raw.(map[string]any)
 			offset = int(num(upd["update_id"])) + 1
+			if data, err := json.Marshal(map[string]any{"offset": offset}); err == nil {
+				_ = os.WriteFile(tgOffsetPath(), data, 0o600)
+			}
 			action := ""
 			if cb, ok := upd["callback_query"].(map[string]any); ok {
 				msg, _ := cb["message"].(map[string]any)
 				chat, _ := msg["chat"].(map[string]any)
 				if fmt.Sprint(int64(num(chat["id"]))) != chatID {
+					continue
+				}
+				from, _ := cb["from"].(map[string]any)
+				if !tgSenderOK(fmt.Sprint(int64(num(from["id"]))), str(chat["type"])) {
 					continue
 				}
 				action = str(cb["data"])
@@ -441,6 +515,10 @@ func tgBotLoop() {
 				msg, _ := upd["message"].(map[string]any)
 				chat, _ := msg["chat"].(map[string]any)
 				if fmt.Sprint(int64(num(chat["id"]))) != chatID {
+					continue
+				}
+				from, _ := msg["from"].(map[string]any)
+				if !tgSenderOK(fmt.Sprint(int64(num(from["id"]))), str(chat["type"])) {
 					continue
 				}
 				text := strings.ToLower(strings.TrimSpace(str(msg["text"])))
@@ -464,14 +542,28 @@ func pendingPath() string {
 	return filepath.Join(dir, "pending_task.json")
 }
 
-func savePending(body map[string]any) {
+// pending 带任务标题，删除/清空时只清对应任务的续采记录
+func savePending(title string, body map[string]any) {
 	_ = os.MkdirAll(filepath.Dir(pendingPath()), 0o755)
-	if data, err := json.Marshal(body); err == nil {
-		_ = os.WriteFile(pendingPath(), data, 0o644)
+	if data, err := json.Marshal(map[string]any{"title": title, "body": body}); err == nil {
+		_ = os.WriteFile(pendingPath(), data, 0o600)
+		_ = os.Chmod(pendingPath(), 0o600)
 	}
 }
 
 func clearPending() { _ = os.Remove(pendingPath()) }
+
+// clearPendingFor 只在 pending 属于该任务标题时才清除
+func clearPendingFor(title string) {
+	data, err := os.ReadFile(pendingPath())
+	if err != nil {
+		return
+	}
+	var saved map[string]any
+	if json.Unmarshal(data, &saved) == nil && str(saved["title"]) == title {
+		clearPending()
+	}
+}
 
 // 任务持久化：更新/重启后任务不消失
 func tasksPath() string {
@@ -645,9 +737,13 @@ func resumePending() {
 	if err != nil {
 		return
 	}
-	var body map[string]any
-	if json.Unmarshal(data, &body) != nil {
+	var saved map[string]any
+	if json.Unmarshal(data, &saved) != nil {
 		return
+	}
+	body, _ := saved["body"].(map[string]any)
+	if body == nil {
+		body = saved // 旧版 pending 直接是 body
 	}
 	opts, title, errStr := buildCrawlOpts(body)
 	if errStr == "" {
@@ -659,7 +755,10 @@ func schedulerLoop() {
 	for {
 		time.Sleep(10 * time.Second)
 		cfgMu.RLock()
-		sched := cfg.Schedule
+		sched := make(map[string]any, len(cfg.Schedule))
+		for k, v := range cfg.Schedule {
+			sched[k] = v
+		}
 		cfgMu.RUnlock()
 		freq := str(sched["freq"])
 		body, _ := sched["body"].(map[string]any)
@@ -699,6 +798,9 @@ func schedulerLoop() {
 			continue
 		}
 		cfgMu.Lock()
+		if cfg.Schedule == nil {
+			cfg.Schedule = map[string]any{}
+		}
 		cfg.Schedule["last_run"] = marker
 		cfgMu.Unlock()
 		saveConfig()
@@ -711,8 +813,156 @@ func schedulerLoop() {
 
 // ---------------------------------------------------------------- Web 服务
 
+// 会话：token -> 过期时间（7 天）；改密/改用户名/清密码吊销全部会话
 var sessionsMu sync.Mutex
-var sessions = map[string]bool{}
+var sessions = map[string]time.Time{}
+
+const sessionTTL = 7 * 24 * time.Hour
+
+func revokeAllSessions() {
+	sessionsMu.Lock()
+	sessions = map[string]time.Time{}
+	sessionsMu.Unlock()
+}
+
+// ---- UI 密码哈希：PBKDF2-HMAC-SHA256（纯标准库自写）
+// 存储格式 pbkdf2-sha256$迭代次数$salt(base64)$hash(base64)；旧明文兼容，登录成功自动升级
+const pbkdf2Iter = 120000
+
+func pbkdf2SHA256(password, salt []byte, iter, keyLen int) []byte {
+	hLen := sha256.Size
+	numBlocks := (keyLen + hLen - 1) / hLen
+	var dk []byte
+	for block := 1; block <= numBlocks; block++ {
+		mac := hmac.New(sha256.New, password)
+		mac.Write(salt)
+		mac.Write([]byte{byte(block >> 24), byte(block >> 16), byte(block >> 8), byte(block)})
+		u := mac.Sum(nil)
+		t := make([]byte, len(u))
+		copy(t, u)
+		for i := 1; i < iter; i++ {
+			mac = hmac.New(sha256.New, password)
+			mac.Write(u)
+			u = mac.Sum(nil)
+			for j := range t {
+				t[j] ^= u[j]
+			}
+		}
+		dk = append(dk, t...)
+	}
+	return dk[:keyLen]
+}
+
+func hashPassword(plain string) string {
+	salt := make([]byte, 16)
+	_, _ = rand.Read(salt)
+	dk := pbkdf2SHA256([]byte(plain), salt, pbkdf2Iter, 32)
+	return fmt.Sprintf("pbkdf2-sha256$%d$%s$%s", pbkdf2Iter,
+		base64.StdEncoding.EncodeToString(salt), base64.StdEncoding.EncodeToString(dk))
+}
+
+func isHashedPassword(stored string) bool {
+	return strings.HasPrefix(stored, "pbkdf2-sha256$")
+}
+
+// verifyPassword 返回是否匹配、是否需要升级为哈希（旧明文）
+func verifyPassword(stored, plain string) (bool, bool) {
+	if stored == "" {
+		return false, false
+	}
+	if !isHashedPassword(stored) {
+		return subtle.ConstantTimeCompare([]byte(stored), []byte(plain)) == 1, true
+	}
+	parts := strings.Split(stored, "$")
+	if len(parts) != 4 {
+		return false, false
+	}
+	iter, err := strconv.Atoi(parts[1])
+	if err != nil || iter <= 0 || iter > 2000000 {
+		return false, false
+	}
+	salt, err1 := base64.StdEncoding.DecodeString(parts[2])
+	want, err2 := base64.StdEncoding.DecodeString(parts[3])
+	if err1 != nil || err2 != nil || len(want) == 0 {
+		return false, false
+	}
+	got := pbkdf2SHA256([]byte(plain), salt, iter, len(want))
+	return subtle.ConstantTimeCompare(got, want) == 1, iter < pbkdf2Iter
+}
+
+// ---- 登录/注册限流：同 IP 连续失败 5 次锁定，锁定时长递增（5 分钟起，翻倍，上限 60 分钟）
+type loginAttempt struct {
+	fails       int
+	locks       int
+	lockedUntil time.Time
+}
+
+var loginMu sync.Mutex
+var loginAttempts = map[string]*loginAttempt{}
+
+// clientIP 反代场景取 X-Forwarded-For 最后一项（反代追加的真实 IP），无则 RemoteAddr
+func clientIP(r *http.Request) string {
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		parts := strings.Split(xff, ",")
+		if ip := strings.TrimSpace(parts[len(parts)-1]); ip != "" {
+			return ip
+		}
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+// loginLocked 返回剩余锁定秒数（0=未锁）
+func loginLocked(ip string) int {
+	loginMu.Lock()
+	defer loginMu.Unlock()
+	a := loginAttempts[ip]
+	if a == nil {
+		return 0
+	}
+	if remain := time.Until(a.lockedUntil); remain > 0 {
+		return int(remain.Seconds()) + 1
+	}
+	return 0
+}
+
+func loginFailed(ip string) {
+	loginMu.Lock()
+	defer loginMu.Unlock()
+	a := loginAttempts[ip]
+	if a == nil {
+		a = &loginAttempt{}
+		loginAttempts[ip] = a
+	}
+	a.fails++
+	if a.fails >= 5 {
+		a.locks++
+		lock := 5 * time.Minute << (a.locks - 1)
+		if lock > 60*time.Minute {
+			lock = 60 * time.Minute
+		}
+		a.lockedUntil = time.Now().Add(lock)
+		a.fails = 0
+		log.Printf("登录失败过多，IP %s 锁定 %v", ip, lock)
+	}
+	// 防 map 无限膨胀
+	if len(loginAttempts) > 10000 {
+		for k, v := range loginAttempts {
+			if time.Until(v.lockedUntil) <= 0 && v.fails == 0 {
+				delete(loginAttempts, k)
+			}
+		}
+	}
+}
+
+func loginSucceeded(ip string) {
+	loginMu.Lock()
+	delete(loginAttempts, ip)
+	loginMu.Unlock()
+}
 
 func sendJSON(w http.ResponseWriter, obj any, code int) {
 	data, _ := json.Marshal(obj)
@@ -721,31 +971,62 @@ func sendJSON(w http.ResponseWriter, obj any, code int) {
 	_, _ = w.Write(data)
 }
 
-func readJSON(r *http.Request) map[string]any {
-	data, _ := io.ReadAll(r.Body)
+// readJSON 请求体上限 1MB 且必须 application/json（防大 body 打内存 + CSRF 简单请求）
+func readJSON(w http.ResponseWriter, r *http.Request) (map[string]any, bool) {
 	out := map[string]any{}
-	if len(data) > 0 {
-		_ = json.Unmarshal(data, &out)
+	if r.ContentLength == 0 {
+		return out, true
 	}
-	return out
+	ct := strings.ToLower(r.Header.Get("Content-Type"))
+	if !strings.Contains(ct, "application/json") {
+		sendJSON(w, map[string]any{"error": "Content-Type 必须是 application/json"}, 415)
+		return nil, false
+	}
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	if err != nil {
+		sendJSON(w, map[string]any{"error": "请求体过大或读取失败"}, 413)
+		return nil, false
+	}
+	if len(data) > 0 && json.Unmarshal(data, &out) != nil {
+		sendJSON(w, map[string]any{"error": "JSON 解析失败"}, 400)
+		return nil, false
+	}
+	return out, true
 }
 
 var sessionRe = regexp.MustCompile(`session=([\w\-]+)`)
 
+func sessionToken(r *http.Request) string {
+	m := sessionRe.FindStringSubmatch(r.Header.Get("Cookie"))
+	if m == nil {
+		return ""
+	}
+	return m[1]
+}
+
+// authed 未注册（无 UI 密码）时一律不放行，只允许根页面与注册接口，防公网抢注
 func authed(r *http.Request) bool {
 	cfgMu.RLock()
 	pw := cfg.UIPassword
 	cfgMu.RUnlock()
 	if pw == "" {
-		return true
+		return false
 	}
-	m := sessionRe.FindStringSubmatch(r.Header.Get("Cookie"))
-	if m == nil {
+	token := sessionToken(r)
+	if token == "" {
 		return false
 	}
 	sessionsMu.Lock()
 	defer sessionsMu.Unlock()
-	return sessions[m[1]]
+	exp, ok := sessions[token]
+	if !ok {
+		return false
+	}
+	if time.Now().After(exp) {
+		delete(sessions, token)
+		return false
+	}
+	return true
 }
 
 func serveHTML(w http.ResponseWriter, page string) {
@@ -754,29 +1035,87 @@ func serveHTML(w http.ResponseWriter, page string) {
 	_, _ = io.WriteString(w, body)
 }
 
-func newSession(w http.ResponseWriter) {
+func isHTTPS(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	proto := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0])
+	return strings.EqualFold(proto, "https")
+}
+
+func newSession(w http.ResponseWriter, r *http.Request) {
 	buf := make([]byte, 24)
 	_, _ = rand.Read(buf)
 	token := hex.EncodeToString(buf)
 	sessionsMu.Lock()
-	sessions[token] = true
+	// 顺手清理过期会话
+	now := time.Now()
+	for k, exp := range sessions {
+		if now.After(exp) {
+			delete(sessions, k)
+		}
+	}
+	sessions[token] = now.Add(sessionTTL)
 	sessionsMu.Unlock()
-	w.Header().Set("Set-Cookie", "session="+token+"; Path=/; HttpOnly")
+	cookie := "session=" + token + "; Path=/; HttpOnly; SameSite=Lax; Max-Age=" + strconv.Itoa(int(sessionTTL.Seconds()))
+	if isHTTPS(r) {
+		cookie += "; Secure"
+	}
+	w.Header().Set("Set-Cookie", cookie)
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = io.WriteString(w, `{"ok":true}`)
 }
 
+// csrfOK 策略：带 Origin 或 Referer 时必须与 Host 同源；两者都无时放行
+// （非浏览器客户端/同源旧浏览器；现代浏览器跨站 POST 必带 Origin，
+// 且 Cookie SameSite=Lax + 强制 application/json 已挡住简单请求）
+func csrfOK(r *http.Request) bool {
+	for _, h := range []string{r.Header.Get("Origin"), r.Header.Get("Referer")} {
+		if h == "" {
+			continue
+		}
+		u, err := url.Parse(h)
+		if err != nil || u.Host == "" {
+			return false
+		}
+		return u.Host == r.Host
+	}
+	return true
+}
+
 func handle(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Referrer-Policy", "same-origin")
 	path := r.URL.Path
 	if r.Method == "GET" {
 		handleGET(w, r, path)
 		return
 	}
 	if r.Method == "POST" {
+		if !csrfOK(r) {
+			sendJSON(w, map[string]any{"error": "跨站请求被拒绝"}, 403)
+			return
+		}
 		handlePOST(w, r, path)
 		return
 	}
 	sendJSON(w, map[string]any{"error": "not found"}, 404)
+}
+
+// maskProxy 掩码代理凭据，只保留协议/主机/端口供 UI 回填
+func maskProxy(proxy string) string {
+	if proxy == "" {
+		return ""
+	}
+	u, err := url.Parse(proxy)
+	if err != nil || u.Host == "" {
+		return "********"
+	}
+	if u.User != nil {
+		return u.Scheme + "://***@" + u.Host
+	}
+	return u.String()
 }
 
 func handleGET(w http.ResponseWriter, r *http.Request, path string) {
@@ -799,22 +1138,42 @@ func handleGET(w http.ResponseWriter, r *http.Request, path string) {
 	}
 	switch {
 	case path == "/api/config":
+		// 白名单返回，不回传 last_crawl/schedule.body/Extra 等敏感或无关字段
 		cfgMu.RLock()
-		data, _ := json.Marshal(cfg)
+		ol := cfg.OpenList
+		tg := cfg.Telegram
+		sched := cfg.Schedule
+		out := map[string]any{
+			"save_dir": cfg.SaveDir, "subdir_by_category": cfg.SubdirByCategory,
+			"concurrency": cfg.Concurrency, "dedupe": cfg.Dedupe,
+			"custom_categories": cfg.CustomCategories,
+			"hidden_categories": cfg.HiddenCategories,
+			"ui_prefs":          cfg.UIPrefs,
+			"schedule": map[string]any{
+				"freq": str(sched["freq"]), "time": str(sched["time"]),
+				"weekday": int(num(sched["weekday"])),
+			},
+			"site_name": cfg.SiteName, "proxy": maskProxy(cfg.Proxy),
+			"ui_username": cfg.UIUsername,
+			"ui_password": map[bool]string{true: "********", false: ""}[cfg.UIPassword != ""],
+			"openlist": map[string]any{
+				"enabled": ol["enabled"], "url": str(ol["url"]),
+				"username":            str(ol["username"]),
+				"password":            map[bool]string{true: "********", false: ""}[str(ol["password"]) != ""],
+				"remote_dir":          str(ol["remote_dir"]),
+				"auto_upload":         ol["auto_upload"],
+				"delete_after_upload": ol["delete_after_upload"],
+			},
+			"telegram": map[string]any{
+				"enabled":          tg["enabled"],
+				"bot_token":        map[bool]string{true: "********", false: ""}[str(tg["bot_token"]) != ""],
+				"chat_id":          str(tg["chat_id"]),
+				"allowed_user_ids": str(tg["allowed_user_ids"]),
+			},
+			"config_path": configPath,
+		}
 		cfgMu.RUnlock()
-		out := map[string]any{}
-		_ = json.Unmarshal(data, &out)
-		if ol, ok := out["openlist"].(map[string]any); ok && str(ol["password"]) != "" {
-			ol["password"] = "********"
-		}
-		if str(out["ui_password"]) != "" {
-			out["ui_password"] = "********"
-		}
-		if tg, ok := out["telegram"].(map[string]any); ok && str(tg["bot_token"]) != "" {
-			tg["bot_token"] = "********"
-		}
 		out["categories"] = allCategories()
-		out["config_path"] = configPath
 		sendJSON(w, out, 200)
 	case path == "/api/tasks":
 		tasksMu.Lock()
@@ -850,7 +1209,7 @@ func handleGET(w http.ResponseWriter, r *http.Request, path string) {
 			seen := map[string]bool{}
 			for i := len(rels) - 1; i >= 0 && len(out) < 2000; i-- {
 				rel := rels[i]
-				if seen[rel] {
+				if seen[rel] || !imageExts[strings.ToLower(filepath.Ext(rel))] {
 					continue
 				}
 				seen[rel] = true
@@ -869,71 +1228,149 @@ func handleGET(w http.ResponseWriter, r *http.Request, path string) {
 		}
 		sendJSON(w, listLocalFiles(dir), 200)
 	case strings.HasPrefix(path, "/files/"):
-		rel, _ := url.PathUnescape(strings.TrimPrefix(path, "/files/"))
+		// r.URL.Path 已由 Go 解码一次，不再二次 PathUnescape
+		rel := strings.TrimPrefix(path, "/files/")
 		cfgMu.RLock()
-		root, _ := filepath.Abs(cfg.SaveDir)
+		root := cfg.SaveDir
 		cfgMu.RUnlock()
-		full, _ := filepath.Abs(filepath.Join(root, rel))
-		if !strings.HasPrefix(full, root+string(os.PathSeparator)) {
+		full, ok := safeImagePath(root, rel)
+		if !ok {
 			sendJSON(w, map[string]any{"error": "not found"}, 404)
 			return
 		}
-		data, err := os.ReadFile(full)
+		f, err := os.Open(full)
 		if err != nil {
 			sendJSON(w, map[string]any{"error": "not found"}, 404)
 			return
 		}
-		ctype := "application/octet-stream"
+		defer f.Close()
+		info, err := f.Stat()
+		if err != nil || info.IsDir() {
+			sendJSON(w, map[string]any{"error": "not found"}, 404)
+			return
+		}
 		ext := strings.ToLower(filepath.Ext(full))
+		ctype := "application/octet-stream"
 		for ct, e := range contentTypeExt {
 			if e == ext {
 				ctype = ct
 				break
 			}
 		}
+		// 爬取文件同源回放防 XSS：sandbox CSP + nosniff，SVG 强制下载
+		w.Header().Set("Content-Security-Policy", "sandbox")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Cache-Control", "private, max-age=3600")
+		if ext == ".svg" {
+			w.Header().Set("Content-Disposition", "attachment")
+			ctype = "application/octet-stream"
+		}
 		w.Header().Set("Content-Type", ctype)
-		w.Header().Set("Cache-Control", "max-age=3600")
-		_, _ = w.Write(data)
+		http.ServeContent(w, r, info.Name(), info.ModTime(), f)
 	default:
 		sendJSON(w, map[string]any{"error": "not found"}, 404)
 	}
 }
 
+// safeImagePath 校验 rel 是保存目录内的图片文件：
+// 禁点文件/点目录、只允许图片扩展名、EvalSymlinks 后仍在根目录内
+func safeImagePath(root, rel string) (string, bool) {
+	rel = filepath.Clean(filepath.FromSlash(rel))
+	if rel == "." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || rel == ".." || filepath.IsAbs(rel) {
+		return "", false
+	}
+	for _, part := range strings.Split(rel, string(os.PathSeparator)) {
+		if strings.HasPrefix(part, ".") {
+			return "", false
+		}
+	}
+	if !imageExts[strings.ToLower(filepath.Ext(rel))] {
+		return "", false
+	}
+	rootAbs, err := filepath.Abs(root)
+	if err != nil {
+		return "", false
+	}
+	if resolved, err := filepath.EvalSymlinks(rootAbs); err == nil {
+		rootAbs = resolved
+	}
+	full := filepath.Join(rootAbs, rel)
+	resolved, err := filepath.EvalSymlinks(full)
+	if err != nil {
+		return "", false
+	}
+	if resolved != rootAbs && !strings.HasPrefix(resolved, rootAbs+string(os.PathSeparator)) {
+		return "", false
+	}
+	info, err := os.Stat(resolved)
+	if err != nil || info.IsDir() {
+		return "", false
+	}
+	return resolved, true
+}
+
 func handlePOST(w http.ResponseWriter, r *http.Request, path string) {
 	if path == "/api/register" {
-		cfgMu.RLock()
-		pw := cfg.UIPassword
-		cfgMu.RUnlock()
-		if pw != "" {
-			sendJSON(w, map[string]any{"error": "已注册，请登录"}, 400)
+		ip := clientIP(r)
+		if remain := loginLocked(ip); remain > 0 {
+			sendJSON(w, map[string]any{"error": fmt.Sprintf("尝试过多，请 %d 秒后再试", remain)}, 429)
 			return
 		}
-		body := readJSON(r)
+		body, ok := readJSON(w, r)
+		if !ok {
+			return
+		}
 		username := strings.TrimSpace(str(body["username"]))
 		password := str(body["password"])
 		if username == "" || len(password) < 6 {
+			loginFailed(ip)
 			sendJSON(w, map[string]any{"error": "用户名必填，密码至少 6 位"}, 400)
 			return
 		}
 		cfgMu.Lock()
-		cfg.UIUsername, cfg.UIPassword = username, password
+		if cfg.UIPassword != "" { // 写锁内复查，防并发注册覆盖管理员
+			cfgMu.Unlock()
+			sendJSON(w, map[string]any{"error": "已注册，请登录"}, 400)
+			return
+		}
+		cfg.UIUsername, cfg.UIPassword = username, hashPassword(password)
 		cfgMu.Unlock()
 		saveConfig()
-		newSession(w)
+		loginSucceeded(ip)
+		newSession(w, r)
 		return
 	}
 	if path == "/api/login" {
-		body := readJSON(r)
+		ip := clientIP(r)
+		if remain := loginLocked(ip); remain > 0 {
+			sendJSON(w, map[string]any{"error": fmt.Sprintf("登录失败过多，请 %d 秒后再试", remain)}, 429)
+			return
+		}
+		body, ok := readJSON(w, r)
+		if !ok {
+			return
+		}
 		cfgMu.RLock()
 		user, pw := cfg.UIUsername, cfg.UIPassword
 		cfgMu.RUnlock()
 		if user == "" {
 			user = "admin"
 		}
-		if str(body["username"]) == user && str(body["password"]) == pw {
-			newSession(w)
+		matched, upgrade := verifyPassword(pw, str(body["password"]))
+		if pw != "" && str(body["username"]) == user && matched {
+			if upgrade { // 旧明文/低迭代哈希登录成功后自动升级
+				cfgMu.Lock()
+				if cfg.UIPassword == pw {
+					cfg.UIPassword = hashPassword(str(body["password"]))
+				}
+				cfgMu.Unlock()
+				saveConfig()
+			}
+			loginSucceeded(ip)
+			newSession(w, r)
 			return
 		}
+		loginFailed(ip)
 		sendJSON(w, map[string]any{"error": "用户名或密码错误"}, 401)
 		return
 	}
@@ -941,11 +1378,31 @@ func handlePOST(w http.ResponseWriter, r *http.Request, path string) {
 		sendJSON(w, map[string]any{"error": "unauthorized"}, 401)
 		return
 	}
-	body := readJSON(r)
+	if path == "/api/logout" {
+		if token := sessionToken(r); token != "" {
+			sessionsMu.Lock()
+			delete(sessions, token)
+			sessionsMu.Unlock()
+		}
+		cookie := "session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
+		if isHTTPS(r) {
+			cookie += "; Secure"
+		}
+		w.Header().Set("Set-Cookie", cookie)
+		sendJSON(w, map[string]any{"ok": true}, 200)
+		return
+	}
+	body, ok := readJSON(w, r)
+	if !ok {
+		return
+	}
 	switch path {
 	case "/api/config":
-		updateConfig(body)
-		sendJSON(w, map[string]any{"ok": true}, 200)
+		if errStr, relogin := updateConfig(body); errStr != "" {
+			sendJSON(w, map[string]any{"error": errStr}, 400)
+		} else {
+			sendJSON(w, map[string]any{"ok": true, "relogin": relogin}, 200)
+		}
 	case "/api/crawl":
 		opts, title, errStr := buildCrawlOpts(body)
 		if errStr != "" {
@@ -959,11 +1416,16 @@ func handlePOST(w http.ResponseWriter, r *http.Request, path string) {
 		sendJSON(w, map[string]any{"ok": true, "task_id": task.ID, "queued": queued}, 200)
 	case "/api/openlist/test":
 		cfgMu.RLock()
-		ol := cfg.OpenList
+		ol := make(map[string]any, len(cfg.OpenList))
+		for k, v := range cfg.OpenList {
+			ol[k] = v
+		}
 		cfgMu.RUnlock()
-		olURL := str(body["url"])
+		olURL := strings.TrimSpace(str(body["url"]))
+		storedURL := strings.TrimSpace(str(ol["url"]))
+		sameURL := olURL == "" || strings.EqualFold(strings.TrimSuffix(olURL, "/"), strings.TrimSuffix(storedURL, "/"))
 		if olURL == "" {
-			olURL = str(ol["url"])
+			olURL = storedURL
 		}
 		username := str(body["username"])
 		if username == "" {
@@ -971,6 +1433,11 @@ func handlePOST(w http.ResponseWriter, r *http.Request, path string) {
 		}
 		password := str(body["password"])
 		if password == "" || password == "********" {
+			if !sameURL {
+				// 防把已存密码发到任意地址：测试新地址必须显式填密码
+				sendJSON(w, map[string]any{"ok": false, "error": "测试新地址需填写密码（不会使用已保存密码）"}, 200)
+				return
+			}
 			password = str(ol["password"])
 		}
 		if olURL == "" || username == "" || password == "" {
@@ -1025,34 +1492,97 @@ func handlePOST(w http.ResponseWriter, r *http.Request, path string) {
 		sendJSON(w, map[string]any{"ok": true}, 200)
 	case "/api/clear-traces":
 		tasksMu.Lock()
-		var running []*Task
+		var running, removed []*Task
 		for _, t := range tasks {
 			t.mu.Lock()
-			if t.status == "running" {
-				running = append(running, t)
-			}
+			st := t.status
 			t.mu.Unlock()
+			if st == "running" {
+				running = append(running, t)
+			} else {
+				removed = append(removed, t)
+			}
 		}
-		cleared := len(tasks) - len(running)
 		tasks = running
 		tasksMu.Unlock()
+		for _, t := range removed {
+			t.mu.Lock()
+			st := t.status
+			t.mu.Unlock()
+			if st == "queued" {
+				t.cancel()
+			}
+			clearPendingFor(t.Title)
+		}
 		cfgMu.RLock()
 		dir := cfg.SaveDir
 		cfgMu.RUnlock()
 		resetHashIndex(dir)
-		sendJSON(w, map[string]any{"ok": true, "cleared_tasks": cleared}, 200)
+		saveTasks()
+		sendJSON(w, map[string]any{"ok": true, "cleared_tasks": len(removed)}, 200)
 	default:
 		sendJSON(w, map[string]any{"error": "not found"}, 404)
 	}
 }
 
-func updateConfig(body map[string]any) {
+// updateConfig 返回错误信息与是否需要重新登录（改密/改用户名/清密码吊销全部会话）
+func updateConfig(body map[string]any) (string, bool) {
+	// 先校验账号变更，避免校验失败时其他设置已部分生效
+	newPassword := str(body["ui_password"])
+	clearPassword := boolOf(body["ui_password_clear"])
+	newUsername := strings.TrimSpace(str(body["ui_username"]))
+	cfgMu.RLock()
+	curUser, curPassword := cfg.UIUsername, cfg.UIPassword
+	cfgMu.RUnlock()
+	usernameChanged := newUsername != "" && newUsername != curUser
+	if clearPassword {
+		if !boolOf(body["ui_password_clear_confirm"]) {
+			return "清除密码需要二次确认", false
+		}
+		if matched, _ := verifyPassword(curPassword, str(body["ui_password_current"])); !matched {
+			return "当前密码不正确", false
+		}
+	} else if newPassword != "" {
+		if len(newPassword) < 6 {
+			return "新密码至少 6 位", false
+		}
+		if matched, _ := verifyPassword(curPassword, str(body["ui_password_current"])); !matched {
+			return "当前密码不正确（改密需填当前密码）", false
+		}
+	} else if usernameChanged {
+		if matched, _ := verifyPassword(curPassword, str(body["ui_password_current"])); !matched {
+			return "当前密码不正确（改用户名需填当前密码）", false
+		}
+	}
+
 	cfgMu.Lock()
+	if cfg.OpenList == nil {
+		cfg.OpenList = map[string]any{}
+	}
+	if cfg.Telegram == nil {
+		cfg.Telegram = map[string]any{}
+	}
+	if cfg.Schedule == nil {
+		cfg.Schedule = map[string]any{}
+	}
+	if cfg.UIPrefs == nil {
+		cfg.UIPrefs = map[string]any{}
+	}
 	if v := str(body["save_dir"]); v != "" {
 		cfg.SaveDir = v
 	}
 	if v, ok := body["proxy"].(string); ok {
-		cfg.Proxy = v
+		// UI 回填的是掩码代理（无凭据）：协议/主机/端口未变时保留已存凭据
+		keep := false
+		if nu, err1 := url.Parse(v); err1 == nil && nu.User == nil {
+			if ou, err2 := url.Parse(cfg.Proxy); err2 == nil && ou.User != nil &&
+				nu.Scheme == ou.Scheme && nu.Host == ou.Host {
+				keep = true
+			}
+		}
+		if !keep {
+			cfg.Proxy = v
+		}
 	}
 	if v, ok := body["subdir_by_category"].(bool); ok {
 		cfg.SubdirByCategory = v
@@ -1079,13 +1609,13 @@ func updateConfig(body map[string]any) {
 		}
 		cfg.SiteName = v
 	}
-	if v := strings.TrimSpace(str(body["ui_username"])); v != "" {
-		cfg.UIUsername = v
+	if newUsername != "" {
+		cfg.UIUsername = newUsername
 	}
-	if boolOf(body["ui_password_clear"]) {
+	if clearPassword {
 		cfg.UIPassword = ""
-	} else if v := str(body["ui_password"]); v != "" {
-		cfg.UIPassword = v
+	} else if newPassword != "" {
+		cfg.UIPassword = hashPassword(newPassword)
 	}
 	if ol, ok := body["openlist"].(map[string]any); ok {
 		for _, k := range []string{"url", "username", "remote_dir"} {
@@ -1112,11 +1642,22 @@ func updateConfig(body map[string]any) {
 		if _, has := tg["chat_id"]; has {
 			cfg.Telegram["chat_id"] = strings.TrimSpace(fmt.Sprint(tg["chat_id"]))
 		}
+		if _, has := tg["allowed_user_ids"]; has {
+			cfg.Telegram["allowed_user_ids"] = strings.TrimSpace(fmt.Sprint(tg["allowed_user_ids"]))
+		}
 	}
 	dir := cfg.SaveDir
 	cfgMu.Unlock()
 	saveConfig()
 	_ = os.MkdirAll(dir, 0o755)
+	relogin := clearPassword || newPassword != "" || usernameChanged
+	if relogin {
+		revokeAllSessions()
+		if clearPassword {
+			log.Printf("UI 密码已清除，进入待注册锁定状态（除注册外接口不放行）")
+		}
+	}
+	return "", relogin
 }
 
 func handleCategories(w http.ResponseWriter, body map[string]any) {
@@ -1201,25 +1742,30 @@ func handleCategories(w http.ResponseWriter, body map[string]any) {
 
 func handleDelete(w http.ResponseWriter, body map[string]any) {
 	cfgMu.RLock()
-	root, _ := filepath.Abs(cfg.SaveDir)
+	root := cfg.SaveDir
 	cfgMu.RUnlock()
+	rootAbs, _ := filepath.Abs(root)
+	if resolved, err := filepath.EvalSymlinks(rootAbs); err == nil {
+		rootAbs = resolved
+	}
 	deleted := 0
 	deletedRels := map[string]bool{}
 	if files, ok := body["files"].([]any); ok {
 		for _, raw := range files {
-			full, _ := filepath.Abs(filepath.Join(root, str(raw)))
-			if !strings.HasPrefix(full, root+string(os.PathSeparator)) {
+			// 只删保存目录内的图片，禁点文件/符号链接逃逸/config.json
+			full, ok := safeImagePath(root, str(raw))
+			if !ok {
 				continue
 			}
 			if err := os.Remove(full); err == nil {
 				deleted++
-				rel, _ := filepath.Rel(root, full)
+				rel, _ := filepath.Rel(rootAbs, full)
 				deletedRels[filepath.ToSlash(rel)] = true
 			}
 		}
 	}
 	if len(deletedRels) > 0 {
-		index := getHashIndex(root, nil)
+		index := getHashIndex(rootAbs, nil)
 		indexMu.Lock()
 		dead := map[string]bool{}
 		for h, info := range index.Hashes {
@@ -1233,7 +1779,7 @@ func handleDelete(w http.ResponseWriter, body map[string]any) {
 				delete(index.URLs, u)
 			}
 		}
-		saveHashIndexLocked(root, index)
+		saveHashIndexLocked(rootAbs, index)
 		indexMu.Unlock()
 	}
 	sendJSON(w, map[string]any{"ok": true, "deleted": deleted}, 200)
@@ -1241,7 +1787,10 @@ func handleDelete(w http.ResponseWriter, body map[string]any) {
 
 func handleUpload(w http.ResponseWriter, body map[string]any) {
 	cfgMu.RLock()
-	ol := cfg.OpenList
+	ol := make(map[string]any, len(cfg.OpenList))
+	for k, v := range cfg.OpenList {
+		ol[k] = v
+	}
 	saveDir := cfg.SaveDir
 	cfgMu.RUnlock()
 	if v, ok := ol["enabled"].(bool); ok && !v {
@@ -1259,6 +1808,11 @@ func handleUpload(w http.ResponseWriter, body map[string]any) {
 		for _, f := range raw {
 			wanted[str(f)] = true
 		}
+	}
+	if len(wanted) == 0 && !boolOf(body["all"]) {
+		// 空 files 不再默认上传全部，必须显式 all:true
+		sendJSON(w, map[string]any{"error": "请勾选要上传的图片（上传全部需显式 all:true）"}, 400)
+		return
 	}
 	if len(wanted) > 0 {
 		var kept []map[string]any
@@ -1305,14 +1859,24 @@ func handleUpload(w http.ResponseWriter, body map[string]any) {
 		deleteAfter, _ := ol["delete_after_upload"].(bool)
 		for _, f := range files {
 			task.waitIfPaused()
+			if task.isCancelled() {
+				task.mu.Lock()
+				task.status = "cancelled"
+				task.mu.Unlock()
+				task.log("上传已取消")
+				saveTasks()
+				return
+			}
 			rel := str(f["rel"])
 			relDir := filepath.Dir(rel)
 			remoteDir := remoteBase
 			if relDir != "." {
 				remoteDir += "/" + filepath.ToSlash(relDir)
 			}
-			client.ensureDir(remoteDir)
-			if err := retryUpload(client, filepath.Join(saveDir, rel), remoteDir, retries, task.log, nil); err != nil {
+			if err := client.ensureDir(remoteDir); err != nil {
+				task.log(fmt.Sprintf("创建远程目录失败 %s (%v)，继续尝试上传", remoteDir, err))
+			}
+			if err := retryUpload(client, filepath.Join(saveDir, rel), remoteDir, retries, task.log, task); err != nil {
 				task.mu.Lock()
 				task.failed++
 				task.uploadFailed++
@@ -1337,10 +1901,15 @@ func handleUpload(w http.ResponseWriter, body map[string]any) {
 			task.mu.Unlock()
 		}
 		task.mu.Lock()
-		task.status = "done"
+		if task.cancelled {
+			task.status = "cancelled"
+		} else {
+			task.status = "done"
+		}
 		ok, failed := task.ok, task.failed
 		task.mu.Unlock()
 		task.log(fmt.Sprintf("上传完成：成功 %d，失败 %d", ok, failed))
+		saveTasks()
 	}()
 	sendJSON(w, map[string]any{"ok": true, "task_id": task.ID}, 200)
 }
@@ -1387,7 +1956,7 @@ func handleTaskControl(w http.ResponseWriter, body map[string]any) {
 		}
 		tasks = kept
 		tasksMu.Unlock()
-		clearPending()
+		clearPendingFor(task.Title)
 		saveTasks()
 		sendJSON(w, map[string]any{"ok": true}, 200)
 		return
@@ -1408,31 +1977,30 @@ func handleTaskControl(w http.ResponseWriter, body map[string]any) {
 		saveTasks()
 		go tgNotify("⏸ 已暂停："+task.Title, true)
 	case "resume":
-		if crawl, ok := body["crawl"].(map[string]any); ok && task.Opts != nil {
+		// 普通继续不带 crawl、不重复追加来源；仅编辑状态（editing:true）应用参数并追加新增来源
+		if crawl, ok := body["crawl"].(map[string]any); ok && boolOf(body["editing"]) {
 			if newOpts, _, errStr := buildCrawlOpts(crawl); errStr == "" {
-				task.Opts.Interval = newOpts.Interval
-				task.Opts.RetryCount = newOpts.RetryCount
-				task.Opts.BanWait = newOpts.BanWait
-				task.Opts.Proxy = newOpts.Proxy
-				task.setProxy(newOpts.Proxy)
-				task.Opts.Count, task.Opts.Depth, task.Opts.URLParallel, task.Opts.Sorting = newOpts.Count, newOpts.Depth, newOpts.URLParallel, newOpts.Sorting
+				if cur := task.getOpts(); cur != nil {
+					merged := *cur
+					merged.Interval = newOpts.Interval
+					merged.RetryCount = newOpts.RetryCount
+					merged.BanWait = newOpts.BanWait
+					merged.Proxy = newOpts.Proxy
+					merged.Count, merged.Depth = newOpts.Count, newOpts.Depth
+					merged.URLParallel, merged.Sorting = newOpts.URLParallel, newOpts.Sorting
+					merged.FreqWindow, merged.FreqLimit = newOpts.FreqWindow, newOpts.FreqLimit
+					merged.MinSizeKB, merged.MaxSizeKB = newOpts.MinSizeKB, newOpts.MaxSizeKB
+					merged.AllowedExts, merged.Tiers, merged.Orientations = newOpts.AllowedExts, newOpts.Tiers, newOpts.Orientations
+					task.setOpts(&merged)
+					task.setProxy(newOpts.Proxy)
+				}
+				task.mu.Lock()
 				task.Body = crawl
-				task.Opts.FreqWindow, task.Opts.FreqLimit = newOpts.FreqWindow, newOpts.FreqLimit
-				task.Opts.MinSizeKB, task.Opts.MaxSizeKB = newOpts.MinSizeKB, newOpts.MaxSizeKB
-				task.Opts.AllowedExts, task.Opts.Tiers, task.Opts.Orientations = newOpts.AllowedExts, newOpts.Tiers, newOpts.Orientations
+				task.mu.Unlock()
 				task.log("已应用暂停期间修改的参数")
-			}
-			if task.addSource != nil {
-				task.adding.Store(true)
-				go func() {
-					defer task.adding.Store(false)
-					defer func() {
-						if r := recover(); r != nil {
-							task.log(fmt.Sprintf("追加采集出错: %v", r))
-						}
-					}()
-					task.addSource(crawl)
-				}()
+				if task.queueAddSource(crawl) {
+					task.log("新增来源已排队，下载阶段追加采集")
+				}
 			}
 		}
 		task.resume()

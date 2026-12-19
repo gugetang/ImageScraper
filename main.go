@@ -3,6 +3,7 @@ package main
 
 import (
 	"compress/gzip"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -112,7 +114,7 @@ func loadDefaultsFull() *Config {
 		Schedule: map[string]any{"freq": "", "time": "08:00", "weekday": 0, "body": nil, "last_run": ""},
 		SiteName: "Alicloud采集工具", UIUsername: "admin",
 		OpenList: map[string]any{"enabled": true, "url": "", "username": "", "password": "", "remote_dir": "/images", "auto_upload": false, "delete_after_upload": false},
-		Telegram: map[string]any{"enabled": false, "bot_token": "", "chat_id": ""},
+		Telegram: map[string]any{"enabled": false, "bot_token": "", "chat_id": "", "allowed_user_ids": ""},
 		Extra:    map[string]json.RawMessage{},
 	}
 }
@@ -185,7 +187,7 @@ func loadConfig() *Config {
 func loadDefaultsOnly() *Config {
 	return &Config{
 		OpenList: map[string]any{"enabled": true, "url": "", "username": "", "password": "", "remote_dir": "/images", "auto_upload": false, "delete_after_upload": false},
-		Telegram: map[string]any{"enabled": false, "bot_token": "", "chat_id": ""},
+		Telegram: map[string]any{"enabled": false, "bot_token": "", "chat_id": "", "allowed_user_ids": ""},
 		Schedule: map[string]any{"freq": "", "time": "08:00", "weekday": 0, "body": nil, "last_run": ""},
 	}
 }
@@ -310,6 +312,119 @@ const (
 
 var errTooLarge = errors.New("响应超过大小上限")
 
+// ---- SSRF 防护：爬取目标只允许公网地址 ----
+// 直连时 Dial 层解析并校验全部 IP 后直连 IP（防 DNS rebinding TOCTOU）；
+// 走代理时 DNS 在代理端，只能校验字面 IP 与 localhost 类域名。
+var blockedCIDRs []*net.IPNet
+
+func init() {
+	for _, cidr := range []string{
+		"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8",
+		"169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24",
+		"192.88.99.0/24", "192.168.0.0/16", "198.18.0.0/15",
+		"198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4",
+		"::1/128", "64:ff9b::/96", "100::/64", "2001:db8::/32",
+		"fc00::/7", "fe80::/10", "ff00::/8",
+	} {
+		if _, n, err := net.ParseCIDR(cidr); err == nil {
+			blockedCIDRs = append(blockedCIDRs, n)
+		}
+	}
+}
+
+func isPublicIP(ip net.IP) bool {
+	if ip == nil || ip.IsUnspecified() || ip.IsLoopback() || ip.IsPrivate() ||
+		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() {
+		return false
+	}
+	for _, n := range blockedCIDRs {
+		if n.Contains(ip) {
+			return false
+		}
+	}
+	return true
+}
+
+func isLocalHostname(host string) bool {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	return host == "localhost" || strings.HasSuffix(host, ".localhost") ||
+		strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal")
+}
+
+// validateFetchURL scheme 只允许 http/https；字面 IP/localhost 必须公网；
+// 直连（无代理）时再做 DNS 解析校验（Dial 层还会复检，防 rebinding）
+func validateFetchURL(proxyStr, rawURL string) error {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return err
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return fmt.Errorf("只支持 http/https 地址：%s", rawURL)
+	}
+	host := u.Hostname()
+	if host == "" {
+		return fmt.Errorf("地址缺少主机：%s", rawURL)
+	}
+	if isLocalHostname(host) {
+		return fmt.Errorf("禁止访问内网地址：%s", host)
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if !isPublicIP(ip) {
+			return fmt.Errorf("禁止访问内网地址：%s", host)
+		}
+		return nil
+	}
+	if proxyStr == "" {
+		ips, err := net.DefaultResolver.LookupIP(context.Background(), "ip", host)
+		if err != nil {
+			return err
+		}
+		for _, ip := range ips {
+			if !isPublicIP(ip) {
+				return fmt.Errorf("禁止访问内网地址：%s 解析到 %s", host, ip)
+			}
+		}
+	}
+	return nil
+}
+
+// safeDialContext 直连拨号：解析后只连公网 IP
+func safeDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	if isLocalHostname(host) {
+		return nil, fmt.Errorf("禁止访问内网地址：%s", host)
+	}
+	dialer := &net.Dialer{Timeout: 15 * time.Second}
+	if ip := net.ParseIP(host); ip != nil {
+		if !isPublicIP(ip) {
+			return nil, fmt.Errorf("禁止访问内网地址：%s", host)
+		}
+		return dialer.DialContext(ctx, network, addr)
+	}
+	ips, err := net.DefaultResolver.LookupIP(ctx, "ip", host)
+	if err != nil {
+		return nil, err
+	}
+	var lastErr error
+	for _, ip := range ips {
+		if !isPublicIP(ip) {
+			continue
+		}
+		conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+	}
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return nil, fmt.Errorf("禁止访问内网地址：%s 无公网解析结果", host)
+}
+
 // Transport 按 proxy 缓存复用，避免每请求新建连接池
 var transportCacheMu sync.Mutex
 var transportCache = map[string]*http.Transport{}
@@ -323,6 +438,9 @@ func transportForProxy(proxyStr string) (*http.Transport, error) {
 	tr := &http.Transport{
 		MaxIdleConns: 128, MaxIdleConnsPerHost: 16,
 		IdleConnTimeout: 90 * time.Second,
+	}
+	if proxyStr == "" {
+		tr.DialContext = safeDialContext
 	}
 	if proxyStr != "" {
 		pu, err := url.Parse(proxyStr)
@@ -339,6 +457,9 @@ func transportForProxy(proxyStr string) (*http.Transport, error) {
 func fetch(proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
 	if maxBytes <= 0 {
 		maxBytes = pageMaxBytes
+	}
+	if err := validateFetchURL(proxyStr, rawURL); err != nil {
+		return nil, "", "", err
 	}
 	req, err := http.NewRequest("GET", rawURL, nil)
 	if err != nil {
@@ -362,7 +483,13 @@ func fetch(proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int
 	if err != nil {
 		return nil, "", "", err
 	}
-	client := &http.Client{Timeout: timeout, Transport: tr}
+	client := &http.Client{Timeout: timeout, Transport: tr,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return fmt.Errorf("重定向次数过多")
+			}
+			return validateFetchURL(proxyStr, req.URL.String())
+		}}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, "", "", err
@@ -580,10 +707,43 @@ func resolutionTier(w, h int) int {
 }
 
 func resolutionOK(w, h int, known bool, tiers map[int]bool) bool {
-	if len(tiers) == 0 || !known || w == 0 || h == 0 {
+	if len(tiers) == 0 {
 		return true
 	}
+	if !known || w == 0 || h == 0 {
+		return false // 选了档位时未知尺寸不放行
+	}
 	return tiers[resolutionTier(w, h)]
+}
+
+// isImageData 图片魔数校验，挡 HTML 错误页伪装 .jpg 落盘
+func isImageData(data []byte) bool {
+	if len(data) < 4 {
+		return false
+	}
+	switch {
+	case data[0] == 0xFF && data[1] == 0xD8: // JPEG
+		return true
+	case len(data) >= 8 && string(data[:8]) == "\x89PNG\r\n\x1a\n":
+		return true
+	case len(data) >= 6 && (string(data[:6]) == "GIF87a" || string(data[:6]) == "GIF89a"):
+		return true
+	case len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP":
+		return true
+	case string(data[:2]) == "BM": // BMP
+		return true
+	case len(data) >= 12 && string(data[4:8]) == "ftyp" &&
+		(strings.Contains(string(data[8:12]), "avif") || strings.Contains(string(data[8:12]), "avis")):
+		return true
+	case data[0] == 0 && data[1] == 0 && data[2] == 1 && data[3] == 0: // ICO
+		return true
+	case string(data[:4]) == "II*\x00" || string(data[:4]) == "MM\x00*": // TIFF
+		return true
+	}
+	// SVG 是文本：跳过 BOM/空白/XML 声明后找 <svg
+	head := strings.TrimSpace(strings.TrimPrefix(string(data[:min(len(data), 1024)]), "\ufeff"))
+	return strings.HasPrefix(head, "<svg") ||
+		(strings.HasPrefix(head, "<?xml") && strings.Contains(head, "<svg"))
 }
 
 var cleanTagRe = regexp.MustCompile(`[\\/:*?"<>|\s]+`)
@@ -992,11 +1152,16 @@ func commons(task *Task, preset *Category, keyword string, count, minSizeKB int,
 		if task != nil && task.isCancelled() {
 			return results, nil
 		}
+		// 选了清晰度档时用原图（1920 缩略图拿不到 2K/4K）；未选档用 1920 缩略图省流量
+		thumbWidth := "1920"
+		if len(tiers) > 0 {
+			thumbWidth = "3840"
+		}
 		params := url.Values{
 			"action": {"query"}, "format": {"json"}, "generator": {"search"},
 			"gsrsearch": {q + " filetype:bitmap"}, "gsrnamespace": {"6"},
 			"gsrlimit": {"50"}, "gsroffset": {strconv.Itoa(offset)},
-			"prop": {"imageinfo"}, "iiprop": {"url|size|mime"}, "iiurlwidth": {"1920"},
+			"prop": {"imageinfo"}, "iiprop": {"url|size|mime"}, "iiurlwidth": {thumbWidth},
 		}
 		data, _, _, err := fetch(taskProxy(task), "https://commons.wikimedia.org/w/api.php?"+params.Encode(), "", 15*time.Second, 0)
 		if err != nil {
@@ -1028,9 +1193,11 @@ func commons(task *Task, preset *Category, keyword string, count, minSizeKB int,
 			if !resolutionOK(int(num(ii["width"])), int(num(ii["height"])), ii["width"] != nil, tiers) {
 				continue
 			}
-			u, _ := ii["thumburl"].(string)
-			if u == "" {
-				u, _ = ii["url"].(string)
+			u, _ := ii["url"].(string) // 原图
+			if len(tiers) == 0 {
+				if thumb, _ := ii["thumburl"].(string); thumb != "" {
+					u = thumb
+				}
 			}
 			if u != "" {
 				results = append(results, imgItem{URL: u, Referer: "https://commons.wikimedia.org/"})
@@ -1193,6 +1360,14 @@ func extractJSONImages(v any) ([]string, []string) {
 
 // konachan API：post.json 分页，tags 作目录
 func collectKonachan(pageURL string, count int, log func(string), task *Task) []imgItem {
+	// 透传用户 URL 的 tags 参数（粘贴带 tags 的搜索链接只采该标签）
+	tagsParam := ""
+	if u, err := url.Parse(pageURL); err == nil {
+		tagsParam = u.Query().Get("tags")
+	}
+	if tagsParam != "" {
+		log("konachan 按标签采集：" + tagsParam)
+	}
 	var out []imgItem
 	seen := map[string]bool{}
 	failStreak := 0
@@ -1204,6 +1379,9 @@ func collectKonachan(pageURL string, count int, log func(string), task *Task) []
 			}
 		}
 		api := fmt.Sprintf("https://konachan.net/post.json?limit=100&page=%d", page)
+		if tagsParam != "" {
+			api += "&tags=" + url.QueryEscape(tagsParam)
+		}
 		data, _, _, err := fetch(taskProxy(task), api, "https://konachan.net/", 30*time.Second, 0)
 		if err != nil {
 			failStreak++
@@ -1271,9 +1449,34 @@ func collectGenericAPI(pageURL string, count int, log func(string), task *Task) 
 		return nil
 	}
 	base := u.Scheme + "://" + u.Host
+	userQuery := u.Query()
 	candidates := []string{"/post.json?limit=100&page=%d", "/api/posts?limit=100&page=%d", "/api/images?limit=100&page=%d", "/api/v1/posts?limit=100&page=%d"}
+	// 用户粘的本身就是 API 地址时优先试它（保留其路径）
+	if strings.Contains(u.Path, "/api/") || strings.HasSuffix(u.Path, ".json") {
+		candidates = append([]string{u.Path + "?limit=100&page=%d"}, candidates...)
+	}
+	// 透传用户 query（如 tags），候选自带 limit/page 优先
+	mergeQuery := func(api string) string {
+		if len(userQuery) == 0 {
+			return api
+		}
+		au, err := url.Parse(api)
+		if err != nil {
+			return api
+		}
+		q := au.Query()
+		for k, vs := range userQuery {
+			if q.Get(k) == "" {
+				for _, v := range vs {
+					q.Add(k, v)
+				}
+			}
+		}
+		au.RawQuery = q.Encode()
+		return au.String()
+	}
 	for _, cand := range candidates {
-		probe := base + fmt.Sprintf(cand, 1)
+		probe := mergeQuery(base + fmt.Sprintf(cand, 1))
 		data, ctype, _, err := fetch(taskProxy(task), probe, pageURL, 15*time.Second, 0)
 		if err != nil {
 			continue
@@ -1298,7 +1501,7 @@ func collectGenericAPI(pageURL string, count int, log func(string), task *Task) 
 					break
 				}
 			}
-			api := base + fmt.Sprintf(cand, page)
+			api := mergeQuery(base + fmt.Sprintf(cand, page))
 			data, _, _, err := fetch(taskProxy(task), api, pageURL, 30*time.Second, 0)
 			if err != nil {
 				failStreak++
