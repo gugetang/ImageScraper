@@ -403,7 +403,7 @@ d.onclick=()=>{if(crawlLocked)return;if(curCats.has(cat.key))curCats.delete(cat.
 else{curCats.add(cat.key);
 if(document.getElementById('depth').value==='all')
 document.getElementById('depth').value='0'}
-renderCats()};box.appendChild(d)});
+renderCats();savePrefs()};box.appendChild(d)});
 const add=document.createElement('div');add.className='chip';
 add.style.borderStyle='dashed';add.textContent='+ 添加分类';
 add.onclick=()=>{document.getElementById('addCatModal').style.display='flex';
@@ -436,11 +436,11 @@ document.getElementById('schedFreq').value==='weekly'?'':'none'}
 function selectAllCats(all){curCats=all?new Set(allCats.map(c=>c.key)):new Set();
 if(all&&document.getElementById('depth').value==='all')
 document.getElementById('depth').value='0';
-renderCats()}
+renderCats();savePrefs()}
 document.addEventListener('change',e=>{
 if(e.target.id==='schedFreq')applySchedFreq();
 if(e.target.id==='depth'&&e.target.value==='all'){
-curCats.clear();renderCats()}});
+curCats.clear();renderCats();savePrefs()}});
 function closeAddCat(){
 document.getElementById('addCatModal').style.display='none'}
 document.getElementById('addCatModal').addEventListener('click',e=>{
@@ -544,8 +544,6 @@ count:document.getElementById('count').value,
 sorting:document.getElementById('sorting').value,
 depth:document.getElementById('depth').value,
 url_mode:document.getElementById('urlMode').value,
-retry_count:document.getElementById('retryCount').value,
-freq:document.getElementById('freq').value,
 ban_wait:document.getElementById('banWait').value,
 minsize:document.getElementById('minsize').value,
 minsize_unit:document.getElementById('minsizeUnit').value,
@@ -637,7 +635,7 @@ if(!curCats.size&&!keyword&&!urls.length){
 toast('请选择分类、填关键词或填网址');return}
 const r=await api('/api/crawl',body);
 toast(r.ok?'已添加任务，立即执行':'失败：'+(r.error||''));
-if(r.ok)clearDefaultForm();loadTasks()}
+if(r.ok)savePrefs();loadTasks()}
 async function saveSchedule(){
 const freq=document.getElementById('schedEnabled').checked?
 document.getElementById('schedFreq').value:'';
@@ -772,7 +770,7 @@ set('retryCount',b.retry_count===undefined?10:b.retry_count);
 set('freq',b.freq||'');set('banWait',b.ban_wait||30);
 set('minsize',b.min_size_kb?Math.round(b.min_size_kb/1024*100)/100:0);set('minsizeUnit','MB');
 set('maxsize',b.max_size_kb?Math.round(b.max_size_kb/1024*100)/100:0);set('maxsizeUnit','MB');
-set('interval',b.interval||0);set('intervalUnit','1');
+const _iv=b.interval||0;if(_iv>=60&&_iv%60===0){set('interval',_iv/60);set('intervalUnit','60')}else{set('interval',_iv);set('intervalUnit','1')}
 document.querySelectorAll('.extPick').forEach(x=>x.checked=String(b.ext||'').split(',').includes(x.value));
 document.querySelectorAll('.resPick').forEach(x=>x.checked=(b.resolutions||[]).includes(x.value));
 document.querySelectorAll('.orientPick').forEach(x=>x.checked=(b.orientations||[]).includes(x.value));
