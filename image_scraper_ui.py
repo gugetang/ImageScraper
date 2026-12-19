@@ -2492,7 +2492,7 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     <div style="display:flex;gap:8px;flex-wrap:nowrap;overflow-x:auto">
     <button id="startBtn" style="white-space:nowrap" onclick="crawl()">测试采集</button>
     <button class="ghost" id="queueBtn" style="white-space:nowrap" onclick="queueCrawl()">添加任务</button>
-    <button id="saveEditBtn" style="display:none;white-space:nowrap" onclick="saveEdit()">保存编辑并继续</button>
+    <button class="ghost" id="modifyBtn" style="display:none;white-space:nowrap" onclick="modifySelected()">修改任务</button>
     <button class="ghost" id="pauseBtn" style="white-space:nowrap" onclick="togglePauseLatest()">暂停采集</button>
     <button class="ghost" id="clearBtn" style="display:none;white-space:nowrap" onclick="clearSelected()">清空任务</button>
     <button class="ghost" id="deleteBtn" style="display:none;white-space:nowrap;color:#e74c3c" onclick="deleteSelected()">删除任务</button>
@@ -2852,7 +2852,7 @@ function lockCrawlSettings(lock){
   const card=document.getElementById('crawlCard');if(!card)return;
   card.classList.toggle('locked',lock);
   card.querySelectorAll('input,select,textarea,button').forEach(el=>{
-    if(el.id==='pauseBtn'||el.id==='queueBtn'||el.id==='saveEditBtn'||el.id.startsWith('sched'))return;
+    if(el.id==='pauseBtn'||el.id==='queueBtn'||el.id==='modifyBtn'||el.id.startsWith('sched'))return;
     el.disabled=lock;});
   if(lock)document.querySelectorAll('.mselPanel.open').forEach(p=>p.classList.remove('open'));
 }
@@ -2866,14 +2866,12 @@ function renderUrlStatus(act){
     return `<div class="${cls}">${tag} ${esc(u.url)}</div>`}).join('');
 }
 let lastTasks=[];let editingTaskId=null;let selectedTaskId=null;
-async function selectTask(id){selectedTaskId=id;
-if(id===null){editingTaskId=null;
-document.getElementById('saveEditBtn').style.display='none';loadTasks();return}
-const t=lastTasks.find(x=>x.id===id);
-if(t&&(t.status==='running'||t.status==='paused')){await editTask(id,false)}
-else if(t){fillFormFromBody(t.body||{});editingTaskId=null;
-document.getElementById('saveEditBtn').style.display='none'}
+async function selectTask(id){selectedTaskId=id;editingTaskId=null;
+if(id!==null){const t=lastTasks.find(x=>x.id===id);
+if(t)fillFormFromBody(t.body||{})}
 loadTasks()}
+async function modifySelected(){if(!selectedTaskId)return;
+await editTask(selectedTaskId,false)}
 async function cancelSelected(){if(!selectedTaskId)return;taskControl(selectedTaskId,'cancel')}
 async function clearSelected(){if(!selectedTaskId)return;
 const r=await api('/api/task-control',{id:selectedTaskId,action:'clear'});
@@ -2888,7 +2886,7 @@ async function loadTasks(){const tasks=await api('/api/tasks');lastTasks=tasks;
 const box=document.getElementById('tasks');
 const listBox=document.getElementById('taskList');
 const act=tasks.find(x=>x.status==='running'||x.status==='paused');
-lockCrawlSettings(!!act&&act.status==='running'&&!editingTaskId);
+lockCrawlSettings(!!selectedTaskId&&!editingTaskId);
 renderUrlStatus(act);
 const sel=tasks.find(t=>t.id===selectedTaskId);
 document.getElementById('pauseBtn').textContent=
@@ -2900,6 +2898,8 @@ const test=tasks.find(t=>t.body&&t.body.test_only&&
 document.getElementById('startBtn').textContent=
 test?(test.status==='paused'?'继续测试':'暂停测试'):'测试采集';
 document.getElementById('queueBtn').style.display=selectedTaskId?'none':'';
+document.getElementById('modifyBtn').style.display=
+selectedTaskId&&!editingTaskId?'':'none';
 document.getElementById('clearBtn').style.display=selectedTaskId?'':'none';
 document.getElementById('deleteBtn').style.display=selectedTaskId?'':'none';
 const dotOf=t=>t.status==='running'?'#2ecc71':t.status==='paused'?'#f1c40f':
@@ -2946,22 +2946,21 @@ const t=lastTasks.find(x=>x.id===id);if(!t)return;
 if(t.status==='running')await api('/api/task-control',{id,action:'pause'});
 editingTaskId=id;selectedTaskId=id;
 fillFormFromBody(t.body||{});
-document.getElementById('saveEditBtn').style.display='';
 lockCrawlSettings(false);
 if(scroll)window.scrollTo({top:0,behavior:'smooth'});
-toast('任务已暂停，编辑后点「保存编辑并继续」');loadTasks()}
+toast('任务已暂停，修改后点「继续任务」');loadTasks()}
 async function saveEdit(){
 if(!editingTaskId)return;
 const{body}=crawlBody();
 const r=await api('/api/task-control',{id:editingTaskId,action:'resume',crawl:body});
 toast(r.ok?'已保存，继续采集':'失败：'+(r.error||''));
-editingTaskId=null;
-document.getElementById('saveEditBtn').style.display='none';
-loadTasks()}
+editingTaskId=null;loadTasks()}
 async function togglePauseLatest(){
 const tasks=await api('/api/tasks');
-const t=tasks.find(x=>x.status==='running'||x.status==='paused');
+const t=tasks.find(x=>x.id===selectedTaskId)||
+tasks.find(x=>x.status==='running'||x.status==='paused');
 if(!t){toast('没有正在采集的任务');return}
+if(t.status==='paused'&&editingTaskId===t.id){await saveEdit();return}
 taskControl(t.id,t.status==='paused'?'resume':'pause')}
 async function taskControl(id,action){
 const payload={id,action};if(action==='resume')payload.crawl=crawlBody().body;
