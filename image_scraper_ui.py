@@ -966,6 +966,8 @@ def run_crawl_task(task, opts):
         state_lock = threading.Lock()
         throttle_lock = threading.Lock()
         throttle_last = [0.0]
+        freq_lock = threading.Lock()
+        freq_times = []
         saved_files = []
         upload_queue = queue.Queue()
 
@@ -1005,6 +1007,19 @@ def run_crawl_task(task, opts):
                         task.skipped += 1
                         task.done += 1
                     return f"跳过（格式不符）{url_name}"
+            freq = opts.get("freq")
+            if freq:
+                window, limit = freq
+                while True:
+                    with freq_lock:
+                        now = time.time()
+                        while freq_times and freq_times[0] <= now - window:
+                            freq_times.pop(0)
+                        if len(freq_times) < limit:
+                            freq_times.append(now)
+                            break
+                        wait = freq_times[0] + window - now
+                    time.sleep(min(wait, 5))
             retries = opts.get("retry_count", 0)
             for attempt in range(retries + 1):
                 try:
@@ -1501,6 +1516,20 @@ def _parse_interval(value):
         return 0.0
 
 
+def _parse_freq(value):
+    """解析采集频率，如 300s/100次、60/10、300s/100 -> (窗口秒, 次数)。"""
+    if not value:
+        return None
+    m = re.match(r"^\s*(\d+(?:\.\d+)?)\s*s?\s*/\s*(\d+)\s*(?:次)?\s*$",
+                 str(value))
+    if not m:
+        return None
+    window, count = float(m.group(1)), int(m.group(2))
+    if window <= 0 or count <= 0:
+        return None
+    return (window, count)
+
+
 def build_crawl_opts(body):
     """把采集请求参数整理成任务 opts，返回 (opts, title, error)。"""
     def parse_limit(key, default):
@@ -1522,6 +1551,7 @@ def build_crawl_opts(body):
         "crawl_all": bool(body.get("crawl_all")),
         "url_parallel": bool(body.get("url_parallel")),
         "retry_count": max(0, min(int(body.get("retry_count") or 0), 50)),
+        "freq": _parse_freq(body.get("freq")),
         "interval": _parse_interval(body.get("interval")),
         "orientations": {o for o in (body.get("orientations") or [])
                          if o in ("landscape", "portrait", "square")},
@@ -1758,7 +1788,7 @@ class Handler(BaseHTTPRequestHandler):
                 if body.get("crawl") and getattr(task, "opts", None):
                     new_opts, _t, err = build_crawl_opts(body["crawl"])
                     if not err:
-                        for k in ("interval", "retry_count", "min_size_kb",
+                        for k in ("interval", "retry_count", "freq", "min_size_kb",
                                   "max_size_kb", "allowed_exts", "tiers",
                                   "orientations"):
                             task.opts[k] = new_opts.get(k)
@@ -2311,6 +2341,7 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
           <option value="seq">轮流采集</option>
           <option value="par">同时采集</option></select></div>
       <div><label>失败重试次数</label><input id="retryCount" type="number" value="10" min="0" max="50"></div>
+      <div><label>采集频率（如 300s/100次）</label><input id="freq" placeholder="300s/100次，空=不限"></div>
       <div><label>采集间隔（0=不限速）</label><div style="display:flex;gap:6px">
         <input id="interval" type="number" value="0" min="0" step="any">
         <select id="intervalUnit" style="width:76px;flex:0 0 auto">
@@ -2567,7 +2598,7 @@ function applyPrefs(p){
 if(Array.isArray(p.categories))curCats=new Set(p.categories);
 const set=(id,v)=>{if(v!==undefined&&v!==null)document.getElementById(id).value=v};
 set('keyword',p.keyword);set('url',p.urls);set('count',p.count);
-set('sorting',p.sorting);set('depth',p.depth);set('urlMode',p.url_mode);set('retryCount',p.retry_count);
+set('sorting',p.sorting);set('depth',p.depth);set('urlMode',p.url_mode);set('retryCount',p.retry_count);set('freq',p.freq);
 set('minsize',p.minsize);set('interval',p.interval);set('minsizeUnit',p.minsize_unit);
 set('intervalUnit',p.interval_unit);
 set('maxsize',p.maxsize);set('maxsizeUnit',p.maxsize_unit);
@@ -2587,6 +2618,7 @@ sorting:document.getElementById('sorting').value,
 depth:document.getElementById('depth').value,
 url_mode:document.getElementById('urlMode').value,
 retry_count:document.getElementById('retryCount').value,
+freq:document.getElementById('freq').value,
 minsize:document.getElementById('minsize').value,
 minsize_unit:document.getElementById('minsizeUnit').value,
 maxsize:document.getElementById('maxsize').value,
@@ -2598,6 +2630,7 @@ resolutions:pickedRes('resPick'),
 crawl_all:document.getElementById('depth').value==='all',
 url_parallel:document.getElementById('urlMode').value==='par',
 retry_count:+document.getElementById('retryCount').value||0,
+freq:document.getElementById('freq').value.trim(),
 orientations:pickedRes('orientPick'),
 }}
 let prefsTimer=null;
