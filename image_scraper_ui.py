@@ -989,6 +989,11 @@ def run_crawl_task(task, opts):
                 item_dir = save_root
             os.makedirs(item_dir, exist_ok=True)
             task.wait_if_paused()
+            if opts.get("test_only"):
+                with state_lock:
+                    task.done += 1
+                    task.ok += 1
+                return "测试采集"
             if task.cancelled:
                 with state_lock:
                     task.done += 1
@@ -1584,7 +1589,9 @@ def build_crawl_opts(body):
         "depth": max(0, min(int(body.get("depth") or 0), 3)),
         "min_size_kb": max(0, int(body.get("min_size_kb") or 0)),
         "max_size_kb": max(0, int(body.get("max_size_kb") or 0)),
-        "upload": bool(CONFIG["openlist"].get("enabled", True)),
+        "upload": bool(CONFIG["openlist"].get("enabled", True))
+        and not body.get("test_only"),
+        "test_only": bool(body.get("test_only")),
         "sorting": body.get("sorting") or "",
         "crawl_all": bool(body.get("crawl_all")),
         "url_parallel": bool(body.get("url_parallel")),
@@ -1817,6 +1824,14 @@ class Handler(BaseHTTPRequestHandler):
                              if t.id == body.get("id")), None)
             if not task:
                 return self.send_json({"error": "任务不存在"}, 400)
+            if body.get("action") == "clear":
+                task.logs = []
+                for f in ("done", "ok", "skipped", "failed", "uploaded",
+                          "deduped", "deleted", "retrying", "upload_done",
+                          "upload_failed", "upload_skipped"):
+                    setattr(task, f, 0)
+                task.log("已清空任务记录")
+                return self.send_json({"ok": True})
             if body.get("action") == "delete":
                 if task.status in ("running", "queued"):
                     task.cancel()
@@ -2342,6 +2357,14 @@ header{display:flex;align-items:center;justify-content:space-between}
 .taskTab.on{background:#1e2126;color:#e8eaed;border:1px solid #2c3038;border-bottom:0}
 body.light .taskTab{background:#e8edf2;color:#66707c}
 body.light .taskTab.on{background:#fff;color:#1c2128;border-color:#dde2e8}
+
+.taskListBox{background:#1e2126;border:1px solid #2c3038;border-radius:12px;overflow:hidden}
+body.light .taskListBox{background:#fff;border-color:#dde2e8}
+.taskItem{display:flex;align-items:center;gap:10px;padding:11px 14px;border-bottom:1px solid #2c3038;cursor:pointer;font-size:14px}
+body.light .taskItem{border-color:#eef1f4}
+.taskItem:last-child{border-bottom:0}
+.taskItem.on{background:#26324a}
+body.light .taskItem.on{background:#eaf1fe}
 #toast{position:fixed;bottom:64px;left:50%;transform:translateX(-50%);background:#2c3038;
 color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
 </style></head><body><div class="wrap">
@@ -2425,15 +2448,16 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
       <span class="hint" id="schedHint" style="margin:0"></span>
     </div>
     <div style="display:flex;gap:8px;flex-wrap:nowrap;overflow-x:auto">
-    <button style="white-space:nowrap" onclick="crawl()">开始采集</button>
+    <button id="startBtn" style="white-space:nowrap" onclick="crawl()">开始采集</button>
     <button class="ghost" id="queueBtn" style="white-space:nowrap" onclick="queueCrawl()">添加任务</button>
     <button id="saveEditBtn" style="display:none;white-space:nowrap" onclick="saveEdit()">保存编辑并继续</button>
     <button class="ghost" id="pauseBtn" style="white-space:nowrap" onclick="togglePauseLatest()">暂停采集</button>
-    <button class="ghost" style="white-space:nowrap;color:#e74c3c" onclick="cancelSelected()">取消任务</button>
-    <button class="ghost" style="white-space:nowrap;color:#e74c3c" onclick="deleteSelected()">删除任务</button>
-    <button class="ghost" style="white-space:nowrap" onclick="clearTraces()">清空痕迹</button>
+    <button class="ghost" id="clearBtn" style="display:none;white-space:nowrap" onclick="clearSelected()">清空任务</button>
+    <button class="ghost" id="deleteBtn" style="display:none;white-space:nowrap;color:#e74c3c" onclick="deleteSelected()">删除任务</button>
     </div>
     <div class="sec">任务列表</div>
+    <div id="taskList"></div>
+    <div class="sec">采集状态</div>
     <div id="tasks"><div class="hint">暂无任务</div></div>
   </div>
   <div class="card sysBar" style="grid-column:1/-1"
@@ -2747,17 +2771,26 @@ retry_count:+document.getElementById('retryCount').value||0,
 freq:document.getElementById('freq').value.trim(),
 }}}
 async function crawl(){
-const{keyword,urls,body}=crawlBody();
+const test=lastTasks.find(t=>t.body&&t.body.test_only&&
+(t.status==='running'||t.status==='paused'));
+if(test){taskControl(test.id,test.status==='paused'?'resume':'pause');return}
+const{keyword,urls,body}=crawlBody();body.test_only=true;
 if(!curCats.size&&!keyword&&!urls.length){
 toast('请选择分类、填关键词或填网址');return}
 const r=await api('/api/crawl',body);
-toast(r.ok?'任务已开始':'失败：'+(r.error||''));loadTasks()}
+toast(r.ok?'测试采集开始（不下载不上传）':'失败：'+(r.error||''));loadTasks()}
+function clearDefaultForm(){
+curCats=new Set();renderCats();
+['keyword','url','count','freq'].forEach(i=>document.getElementById(i).value='');
+document.querySelectorAll('.extPick,.resPick,.orientPick')
+.forEach(x=>x.checked=false);mselLabels();savePrefs()}
 async function queueCrawl(){
 const{keyword,urls,body}=crawlBody();
 if(!curCats.size&&!keyword&&!urls.length){
 toast('请选择分类、填关键词或填网址');return}
 const r=await api('/api/crawl',body);
-toast(r.ok?'已添加任务，立即执行':'失败：'+(r.error||''));loadTasks()}
+toast(r.ok?'已添加任务，立即执行':'失败：'+(r.error||''));
+if(r.ok)clearDefaultForm();loadTasks()}
 async function saveSchedule(){
 const freq=document.getElementById('schedEnabled').checked?
 document.getElementById('schedFreq').value:'';
@@ -2792,13 +2825,17 @@ function renderUrlStatus(act){
 }
 let lastTasks=[];let editingTaskId=null;let selectedTaskId=null;
 async function selectTask(id){selectedTaskId=id;
+if(id===null){editingTaskId=null;
+document.getElementById('saveEditBtn').style.display='none';loadTasks();return}
 const t=lastTasks.find(x=>x.id===id);
 if(t&&(t.status==='running'||t.status==='paused')){await editTask(id,false)}
 else if(t){fillFormFromBody(t.body||{});editingTaskId=null;
 document.getElementById('saveEditBtn').style.display='none'}
 loadTasks()}
-async function cancelSelected(){if(!selectedTaskId){toast('没有选中任务');return}
-taskControl(selectedTaskId,'cancel')}
+async function cancelSelected(){if(!selectedTaskId)return;taskControl(selectedTaskId,'cancel')}
+async function clearSelected(){if(!selectedTaskId)return;
+const r=await api('/api/task-control',{id:selectedTaskId,action:'clear'});
+toast(r.ok?'已清空任务':'失败：'+(r.error||''));loadTasks()}
 async function deleteSelected(){if(!selectedTaskId){toast('没有选中任务');return}
 deleteTask(selectedTaskId)}
 async function deleteTask(id){
@@ -2807,32 +2844,44 @@ toast(r.ok?'任务已删除':'失败：'+(r.error||''));
 if(selectedTaskId===id)selectedTaskId=null;loadTasks()}
 async function loadTasks(){const tasks=await api('/api/tasks');lastTasks=tasks;
 const box=document.getElementById('tasks');
-if(!tasks.length){lockCrawlSettings(false);renderUrlStatus(null);box.innerHTML='<div class="hint">暂无任务</div>';return}
+const listBox=document.getElementById('taskList');
 const act=tasks.find(x=>x.status==='running'||x.status==='paused');
 lockCrawlSettings(!!act&&act.status==='running'&&!editingTaskId);
 renderUrlStatus(act);
-document.getElementById('pauseBtn').textContent=act&&act.status==='paused'?'继续采集':'暂停采集';
-if(!tasks.find(t=>t.id===selectedTaskId))selectedTaskId=tasks[0].id;
-const tabs=tasks.map(t=>{
-const dot=t.status==='running'?'#2ecc71':t.status==='paused'?'#f1c40f':
+const sel=tasks.find(t=>t.id===selectedTaskId);
+document.getElementById('pauseBtn').textContent=
+sel&&sel.status==='paused'?'继续任务':'暂停任务';
+document.getElementById('pauseBtn').style.display=selectedTaskId?'':'none';
+document.getElementById('startBtn').style.display=selectedTaskId?'none':'';
+const test=tasks.find(t=>t.body&&t.body.test_only&&
+(t.status==='running'||t.status==='paused'));
+document.getElementById('startBtn').textContent=
+test?(test.status==='paused'?'继续采集':'暂停采集'):'开始采集';
+document.getElementById('queueBtn').style.display=selectedTaskId?'none':'';
+document.getElementById('clearBtn').style.display=selectedTaskId?'':'none';
+document.getElementById('deleteBtn').style.display=selectedTaskId?'':'none';
+const dotOf=t=>t.status==='running'?'#2ecc71':t.status==='paused'?'#f1c40f':
 t.status==='done'?'#4f8cff':t.status==='cancelled'?'#8a919c':'#e74c3c';
-return `<button class="taskTab${t.id===selectedTaskId?' on':''}" onclick="selectTask(${t.id})"><span style="color:${dot}">●</span> ${esc(t.title)}</button>`}).join('');
-const t=tasks.find(x=>x.id===selectedTaskId);
-const pct=t.total?Math.round(t.done/t.total*100):0;
-const badge=t.status==='running'?'<span class="badge run">进行中</span>':
+const badgeOf=t=>t.status==='running'?'<span class="badge run">进行中</span>':
 t.status==='paused'?'<span class="badge">已暂停</span>':
-t.status==='queued'?'<span class="badge">排队中</span>':
 t.status==='cancelled'?'<span class="badge">已取消</span>':
 t.status==='done'?'<span class="badge done">完成</span>':'<span class="badge fail">失败</span>';
-const ctrl='';
+listBox.innerHTML='<div class="taskListBox">'
++`<div class="taskItem${selectedTaskId===null?' on':''}" onclick="selectTask(null)"><span style="color:#4f8cff">●</span><span style="flex:1">默认任务</span></div>`
++tasks.map(t=>`<div class="taskItem${t.id===selectedTaskId?' on':''}" onclick="selectTask(${t.id})"><span style="color:${dotOf(t)}">●</span><span style="flex:1">${esc(t.title)}</span>${badgeOf(t)}</div>`).join('')
++'</div>';
+if(!tasks.length){box.innerHTML='<div class="hint">暂无任务</div>';return}
+const t=sel||tasks[0];
+const tabs=tasks.map(x=>`<button class="taskTab${x.id===t.id?' on':''}" onclick="selectTask(${x.id})"><span style="color:${dotOf(x)}">●</span> ${esc(x.title)}</button>`).join('');
+const pct=t.total?Math.round(t.done/t.total*100):0;
 box.innerHTML=`<div class="taskTabs">${tabs}</div><div class="task" style="margin-top:0;border-radius:0 12px 12px 12px">
-<div style="display:flex;justify-content:space-between"><b>${esc(t.title)}</b>${badge}</div>
+<div style="display:flex;justify-content:space-between"><b>${esc(t.title)}</b>${badgeOf(t)}</div>
 ${t.current&&(t.status==='running'||t.status==='paused')?`<div class="hint" style="color:#2ecc71">${esc(t.current)}</div>`:''}
 <div class="bar"><i style="width:${pct}%"></i></div>
 <div style="font-size:12px;color:#9aa3ad">采集 ${t.total} · <span style="color:#f1c40f">去重 ${t.deduped||0}</span> · 跳过 ${t.skipped}</div>
 <div style="font-size:12px;color:#9aa3ad">下载 ${t.done}/${t.total} · <span style="color:#2ecc71">成功 ${t.ok}</span> · <span style="color:#e74c3c">失败 ${t.failed}</span> · 重试 ${t.retrying||0}</div>
 <div style="font-size:12px;color:#9aa3ad">上传 ${t.upload_done||0}/${t.upload_total||0} · <span style="color:#2ecc71">成功 ${t.uploaded}</span> · <span style="color:#f1c40f">跳过 ${t.upload_skipped||0}</span> · <span style="color:#e74c3c">失败 ${t.upload_failed||0}</span> · 本地删除 ${t.deleted||0} · ${t.created_at}</div>
-<div class="logs">${esc(t.logs.join('\n'))}</div>${ctrl}</div>`}
+<div class="logs">${esc(t.logs.join('\n'))}</div></div>`}
 
 function fillFormFromBody(b){
 curCats=new Set(b.categories||[]);renderCats();
