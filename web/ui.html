@@ -688,11 +688,17 @@ function applyTagSelection(body,urls){
 if(urlTagState&&!urlTagState.stale&&sameUrlList(typedUrls(),urlTagState.source)){
 const sel=urlTagState.items.filter(i=>i.on);
 if(sel.length){
-body.urls=[...new Set(sel.map(i=>i.url))];
-body.selected_tags=sel.map(i=>i.name);
+// urls 与 selected_tags 必须一一对应：按网址去重时标签同步去重（保留首次选中）
+const seen=new Set(),pairs=[];
+sel.forEach(i=>{if(!seen.has(i.url)){seen.add(i.url);pairs.push(i)}});
+body.urls=pairs.map(i=>i.url);
+body.selected_tags=pairs.map(i=>i.name);
 }else{
 body.urls=urlTagState.source.slice();
-body.selected_tags=['当前页面'];
+// 一个都不选=只采当前页面：每个网址都要有对应的「当前页面」，不能只给一个
+body.selected_tags=urlTagState.source.map(u=>{
+let host='';try{host=new URL(u).host}catch(e){}
+return (urlTagState.source.length>1&&host?host+' · ':'')+'当前页面'});
 }
 return body.urls}
 return urls}

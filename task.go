@@ -772,6 +772,28 @@ func (t *Task) toDict() map[string]any {
 
 // ---------------------------------------------------------------- 采集任务
 
+// forcedURLSub 取选中一级标签的强制子目录；无 selected_tags 时返回 nil（旧行为）
+func forcedURLSub(opts *crawlOpts, pageURL string) *string {
+	if opts == nil {
+		return nil
+	}
+	if sub, ok := opts.URLTagSubs[pageURL]; ok {
+		return &sub
+	}
+	return nil
+}
+
+// applyForcedURLSub 特殊采集通道（konachan/veil/通用 API）同样归入选中标签文件夹
+func applyForcedURLSub(found []imgItem, forcedSub *string) []imgItem {
+	if forcedSub == nil {
+		return found
+	}
+	for i := range found {
+		found[i].Sub, found[i].HasSub = *forcedSub, true
+	}
+	return found
+}
+
 func runCrawlTask(task *Task, opts *crawlOpts) {
 	task.setOpts(opts)
 	task.setProxy(opts.Proxy)
@@ -911,6 +933,7 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 		if u, err := url.Parse(pageURL); err == nil {
 			host = u.Host
 		}
+		forcedSub := forcedURLSub(opts, pageURL)
 		var found []imgItem
 		if strings.Contains(host, "konachan.net") {
 			task.log("konachan API 采集（post.json 分页）")
@@ -927,12 +950,13 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 			task.log(fmt.Sprintf("整站采集 %s（递归所有同站页面，最多 2000 页）", pageURL))
 			found = collectGenericAPI(pageURL, opts.Count, task.log, task)
 			if len(found) == 0 {
-				found = collectFromURL(pageURL, 999, 2000, task.log, task)
+				found = collectFromURL(pageURL, 999, 2000, task.log, task, forcedSub)
 			}
 		} else {
 			task.log("采集 " + pageURL)
-			found = collectFromURL(pageURL, opts.Depth, 50, task.log, task)
+			found = collectFromURL(pageURL, opts.Depth, 50, task.log, task, forcedSub)
 		}
+		found = applyForcedURLSub(found, forcedSub)
 		task.mu.Lock()
 		if idx < len(task.urls) {
 			task.urls[idx]["state"] = "done"
@@ -1615,6 +1639,7 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 			if u, err := url.Parse(pageURL); err == nil {
 				host = u.Host
 			}
+			forcedSub := forcedURLSub(newOpts, pageURL)
 			var found []imgItem
 			if strings.Contains(host, "konachan.net") {
 				found = collectKonachan(pageURL, newOpts.Count, task.log, task)
@@ -1626,8 +1651,9 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 				if newOpts.CrawlAll {
 					depth, maxPages = 999, 2000
 				}
-				found = collectFromURL(pageURL, depth, maxPages, task.log, task)
+				found = collectFromURL(pageURL, depth, maxPages, task.log, task, forcedSub)
 			}
+			found = applyForcedURLSub(found, forcedSub)
 			task.mu.Lock()
 			if len(task.urls) > 0 {
 				task.urls[len(task.urls)-1]["state"] = "done"

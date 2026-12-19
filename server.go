@@ -44,6 +44,7 @@ type crawlOpts struct {
 	Upload, TestOnly, CrawlAll, URLParallel                  bool
 	Sorting, Keyword, Subdir, SaveDir                        string
 	Categories, URLs                                         []string
+	URLTagSubs                                               map[string]string // 选中一级标签: 网址 -> 强制保存子目录(host/标签名, 当前页面为 host)
 	Tiers                                                    map[int]bool
 	AllowedExts                                              map[string]bool
 	Orientations                                             map[string]bool
@@ -83,6 +84,30 @@ func parseFreq(v any) (float64, int) {
 		count = 10000
 	}
 	return window, count
+}
+
+// selectedTagSub 选中一级标签对应的保存子目录：标签页及其子页面统一归 host/标签名；
+// 「当前页面」/空名只归 host，不再建子文件夹。多网址时前端名字带 "host · " 前缀，先剥掉。
+func selectedTagSub(pageURL, name string) string {
+	host := ""
+	if u, err := url.Parse(pageURL); err == nil {
+		host = u.Host
+	}
+	name = strings.TrimSpace(name)
+	if host != "" {
+		name = strings.TrimPrefix(name, host+" · ")
+	}
+	if name == "" || name == "当前页面" {
+		return host
+	}
+	cleaned := cleanTag(name)
+	if cleaned == "" || cleaned == "当前页面" {
+		return host
+	}
+	if host == "" {
+		return cleaned
+	}
+	return host + "/" + cleaned
 }
 
 func buildCrawlOpts(body map[string]any) (*crawlOpts, string, string) {
@@ -234,8 +259,25 @@ func buildCrawlOpts(body map[string]any) (*crawlOpts, string, string) {
 	if len(rawLines) == 0 {
 		rawLines = strings.Split(str(body["url"]), "\n")
 	}
+	// selected_tags 与 urls 一一对应（前端选中清单）；有此字段才强制标签文件夹，
+	// 无此字段的普通网址采集保持页面自身标签命名。
+	var selectedTags []string
+	hasSelectedTags := false
+	switch raw := body["selected_tags"].(type) {
+	case []any:
+		hasSelectedTags = true
+		for _, v := range raw {
+			selectedTags = append(selectedTags, str(v))
+		}
+	case []string:
+		hasSelectedTags = true
+		selectedTags = append(selectedTags, raw...)
+	}
+	if hasSelectedTags {
+		opts.URLTagSubs = map[string]string{}
+	}
 	seen := map[string]bool{}
-	for _, line := range rawLines {
+	for i, line := range rawLines {
 		u := strings.TrimSpace(line)
 		if u == "" {
 			continue
@@ -248,6 +290,10 @@ func buildCrawlOpts(body map[string]any) (*crawlOpts, string, string) {
 		if !seen[u] {
 			seen[u] = true
 			opts.URLs = append(opts.URLs, u)
+			// 重复网址只保留首次出现的标签，与 urls 去重保持对齐；超过 50 个截断的不建映射
+			if hasSelectedTags && i < len(selectedTags) && len(opts.URLs) <= 50 {
+				opts.URLTagSubs[u] = selectedTagSub(u, selectedTags[i])
+			}
 		}
 	}
 	if len(opts.URLs) > 50 {
@@ -2095,6 +2141,7 @@ func handleTaskControl(w http.ResponseWriter, body map[string]any) {
 					merged.FreqWindow, merged.FreqLimit = newOpts.FreqWindow, newOpts.FreqLimit
 					merged.MinSizeKB, merged.MaxSizeKB = newOpts.MinSizeKB, newOpts.MaxSizeKB
 					merged.AllowedExts, merged.Tiers, merged.Orientations = newOpts.AllowedExts, newOpts.Tiers, newOpts.Orientations
+					merged.URLTagSubs = newOpts.URLTagSubs
 					task.setOpts(&merged)
 					task.setProxy(newOpts.Proxy)
 				}

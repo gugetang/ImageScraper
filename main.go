@@ -960,7 +960,15 @@ func resolveURL(base, ref string) string {
 	return b.ResolveReference(r).String()
 }
 
-func collectFromURL(startURL string, depth, maxPages int, log func(string), task *Task) []imgItem {
+// collectFromURL forcedSub 非 nil 时为选中一级标签的强制子目录（host/标签名，
+// 当前页面为 host）：该页及 depth 内所有子页面图片统一归入，不被页面自身标签覆盖。
+// forcedSub 为 nil 时保持旧行为（每页用自身第一个标签命名）。
+func collectFromURL(startURL string, depth, maxPages int, log func(string), task *Task, forcedSub *string) []imgItem {
+	return collectFromURLFetch(startURL, depth, maxPages, log, task, forcedSub, taskFetch)
+}
+
+func collectFromURLFetch(startURL string, depth, maxPages int, log func(string), task *Task, forcedSub *string,
+	fetchFn func(task *Task, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error)) []imgItem {
 	startHost := ""
 	if u, err := url.Parse(startURL); err == nil {
 		startHost = u.Host
@@ -997,7 +1005,7 @@ func collectFromURL(startURL string, depth, maxPages int, log func(string), task
 			continue
 		}
 		seenPages[p.url] = true
-		data, ctype, finalURL, err := taskFetch(task, p.url, "", 20*time.Second, 0)
+		data, ctype, finalURL, err := fetchFn(task, p.url, "", 20*time.Second, 0)
 		if err != nil {
 			log(fmt.Sprintf("页面打开失败 %s (%v)", p.url, err))
 			continue
@@ -1008,7 +1016,10 @@ func collectFromURL(startURL string, depth, maxPages int, log func(string), task
 			if json.Unmarshal(data, &payload) == nil {
 				urls, tags := extractJSONImages(payload)
 				sub, hasSub := "", false
-				if len(tags) > 0 {
+				if forcedSub != nil {
+					sub, hasSub = *forcedSub, true
+					log(fmt.Sprintf("JSON API 自动识别：归入选中标签目录 %s", sub))
+				} else if len(tags) > 0 {
 					sub, hasSub = startHost+"/"+tags[0], true
 					log(fmt.Sprintf("JSON API 自动识别：标签 %s → 目录 %s", strings.Join(tags, ", "), sub))
 				}
@@ -1028,17 +1039,25 @@ func collectFromURL(startURL string, depth, maxPages int, log func(string), task
 		if ctype != "" && !strings.Contains(ctype, "html") {
 			if strings.HasPrefix(ctype, "image/") && !seenImages[finalURL] {
 				seenImages[finalURL] = true
-				out = append(out, imgItem{URL: finalURL})
+				it := imgItem{URL: finalURL}
+				if forcedSub != nil {
+					it.Sub, it.HasSub = *forcedSub, true
+				}
+				out = append(out, it)
 			}
 			continue
 		}
 		htmlText := decodeHTML(data, ctype)
 		imgs, links := parsePageImages(htmlText)
-		pageTags := extractPageTags(htmlText)
 		pageSub, hasSub := "", false
-		if len(pageTags) > 0 {
-			pageSub, hasSub = startHost+"/"+pageTags[0], true
-			log(fmt.Sprintf("页面标签：%s → 目录 %s", strings.Join(pageTags, ", "), pageSub))
+		if forcedSub != nil {
+			pageSub, hasSub = *forcedSub, true
+		} else {
+			pageTags := extractPageTags(htmlText)
+			if len(pageTags) > 0 {
+				pageSub, hasSub = startHost+"/"+pageTags[0], true
+				log(fmt.Sprintf("页面标签：%s → 目录 %s", strings.Join(pageTags, ", "), pageSub))
+			}
 		}
 		found := 0
 		for _, raw := range imgs {
