@@ -2789,7 +2789,12 @@ function renderUrlStatus(act){
     return `<div class="${cls}">${tag} ${esc(u.url)}</div>`}).join('');
 }
 let lastTasks=[];let editingTaskId=null;let selectedTaskId=null;
-function selectTask(id){selectedTaskId=id;loadTasks()}
+async function selectTask(id){selectedTaskId=id;
+const t=lastTasks.find(x=>x.id===id);
+if(t&&(t.status==='running'||t.status==='paused')){await editTask(id,false)}
+else if(t){fillFormFromBody(t.body||{});editingTaskId=null;
+document.getElementById('saveEditBtn').style.display='none'}
+loadTasks()}
 async function deleteTask(id){
 const r=await api('/api/task-control',{id,action:'delete'});
 toast(r.ok?'任务已删除':'失败：'+(r.error||''));
@@ -2830,11 +2835,7 @@ ${t.current&&(t.status==='running'||t.status==='paused')?`<div class="hint" styl
 <div style="font-size:12px;color:#9aa3ad">上传 ${t.upload_done||0}/${t.upload_total||0} · <span style="color:#2ecc71">成功 ${t.uploaded}</span> · <span style="color:#f1c40f">跳过 ${t.upload_skipped||0}</span> · <span style="color:#e74c3c">失败 ${t.upload_failed||0}</span> · 本地删除 ${t.deleted||0} · ${t.created_at}</div>
 <div class="logs">${esc(t.logs.join('\n'))}</div>${ctrl}</div>`}
 
-async function editTask(id){
-const t=lastTasks.find(x=>x.id===id);if(!t)return;
-if(t.status==='running')await api('/api/task-control',{id,action:'pause'});
-editingTaskId=id;
-const b=t.body||{};
+function fillFormFromBody(b){
 curCats=new Set(b.categories||[]);renderCats();
 const set=(i,v)=>{if(v!==undefined&&v!==null)document.getElementById(i).value=v};
 set('keyword',b.keyword||'');set('url',(b.urls||[]).join('\n'));
@@ -2849,10 +2850,15 @@ set('interval',b.interval||0);set('intervalUnit','1');
 document.querySelectorAll('.extPick').forEach(x=>x.checked=String(b.ext||'').split(',').includes(x.value));
 document.querySelectorAll('.resPick').forEach(x=>x.checked=(b.resolutions||[]).includes(x.value));
 document.querySelectorAll('.orientPick').forEach(x=>x.checked=(b.orientations||[]).includes(x.value));
-mselLabels();
+mselLabels()}
+async function editTask(id,scroll=true){
+const t=lastTasks.find(x=>x.id===id);if(!t)return;
+if(t.status==='running')await api('/api/task-control',{id,action:'pause'});
+editingTaskId=id;selectedTaskId=id;
+fillFormFromBody(t.body||{});
 document.getElementById('saveEditBtn').style.display='';
 lockCrawlSettings(false);
-window.scrollTo({top:0,behavior:'smooth'});
+if(scroll)window.scrollTo({top:0,behavior:'smooth'});
 toast('任务已暂停，编辑后点「保存编辑并继续」');loadTasks()}
 async function saveEdit(){
 if(!editingTaskId)return;
