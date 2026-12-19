@@ -368,6 +368,17 @@ func (t *Task) toDict() map[string]any {
 func runCrawlTask(task *Task, opts *crawlOpts) {
 	defer func() {
 		clearPending()
+		if opts.TestOnly {
+			tasksMu.Lock()
+			var kept []*Task
+			for _, x := range tasks {
+				if x != task {
+					kept = append(kept, x)
+				}
+			}
+			tasks = kept
+			tasksMu.Unlock()
+		}
 		task.mu.Lock()
 		status, ok, skipped, failed, uploaded := task.status, task.ok, task.skipped, task.failed, task.uploaded
 		task.mu.Unlock()

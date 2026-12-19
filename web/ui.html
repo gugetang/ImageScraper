@@ -214,7 +214,7 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
       <span class="hint" id="schedHint" style="margin:0"></span>
     </div>
     <div style="display:flex;gap:8px;flex-wrap:nowrap;overflow-x:auto">
-    <button id="startBtn" style="white-space:nowrap" onclick="crawl()">测试采集</button>
+    <button id="startBtn" style="white-space:nowrap" onclick="crawl()">采集测试</button>
     <button class="ghost" id="queueBtn" style="white-space:nowrap" onclick="queueCrawl()">添加任务</button>
     <button class="ghost" id="modifyBtn" style="display:none;white-space:nowrap" onclick="modifySelected()">修改任务</button>
     <button class="ghost" id="pauseBtn" style="white-space:nowrap" onclick="togglePauseLatest()">暂停采集</button>
@@ -539,12 +539,12 @@ freq:document.getElementById('freq').value.trim(),
 async function crawl(){
 const test=lastTasks.find(t=>t.body&&t.body.test_only&&
 (t.status==='running'||t.status==='paused'));
-if(test){taskControl(test.id,test.status==='paused'?'resume':'pause');return}
+if(test){await api('/api/task-control',{id:test.id,action:'delete'});toast('已停止采集，测试数据已删除');loadTasks();return}
 const{keyword,urls,body}=crawlBody();body.test_only=true;
 if(!curCats.size&&!keyword&&!urls.length){
 toast('请选择分类、填关键词或填网址');return}
 const r=await api('/api/crawl',body);
-toast(r.ok?'测试采集开始（不下载不上传）':'失败：'+(r.error||''));loadTasks()}
+toast(r.ok?'采集测试开始（不下载不上传）':'失败：'+(r.error||''));loadTasks()}
 function clearDefaultForm(){
 curCats=new Set();renderCats();
 ['keyword','url','count','freq'].forEach(i=>document.getElementById(i).value='');
@@ -606,7 +606,8 @@ async function deleteTask(id){
 const r=await api('/api/task-control',{id,action:'delete'});
 toast(r.ok?'任务已删除':'失败：'+(r.error||''));
 if(selectedTaskId===id)selectedTaskId=null;loadTasks()}
-async function loadTasks(){const tasks=await api('/api/tasks');lastTasks=tasks;
+async function loadTasks(){const all=await api('/api/tasks');lastTasks=all;
+const tasks=all.filter(t=>!(t.body&&t.body.test_only));
 const box=document.getElementById('tasks');
 const listBox=document.getElementById('taskList');
 const act=tasks.find(x=>x.status==='running'||x.status==='paused');
@@ -620,7 +621,7 @@ document.getElementById('startBtn').style.display=selectedTaskId?'none':'';
 const test=tasks.find(t=>t.body&&t.body.test_only&&
 (t.status==='running'||t.status==='paused'));
 document.getElementById('startBtn').textContent=
-test?(test.status==='paused'?'继续测试':'暂停测试'):'测试采集';
+test?'停止采集':'采集测试';
 document.getElementById('queueBtn').style.display=selectedTaskId?'none':'';
 document.getElementById('modifyBtn').style.display=
 selectedTaskId&&!editingTaskId?'':'none';
@@ -636,8 +637,9 @@ listBox.innerHTML='<div class="taskListBox">'
 +`<div class="taskItem${selectedTaskId===null?' on':''}" onclick="selectTask(null)"><span style="color:#4f8cff">●</span><span style="flex:1">默认任务</span></div>`
 +tasks.map(t=>`<div class="taskItem${t.id===selectedTaskId?' on':''}" onclick="selectTask(${t.id})"><span style="color:${dotOf(t)}">●</span><span style="flex:1">${esc(t.title)}</span>${badgeOf(t)}</div>`).join('')
 +'</div>';
-if(!tasks.length){box.innerHTML='<div class="hint">暂无任务</div>';return}
-const t=sel||tasks[0];
+if(!tasks.length&&!testTask){box.innerHTML='<div class="hint">暂无任务</div>';return}
+const testTask=all.find(t=>t.body&&t.body.test_only);
+const t=sel||(!selectedTaskId&&testTask?testTask:tasks[0]);
 const tabs=tasks.map(x=>`<button class="taskTab${x.id===t.id?' on':''}" onclick="selectTask(${x.id})"><span style="color:${dotOf(x)}">●</span> ${esc(x.title)}</button>`).join('');
 const pct=t.total?Math.round(t.done/t.total*100):0;
 box.innerHTML=`<div class="taskTabs">${tabs}</div><div class="task" style="margin-top:0;border-radius:0 12px 12px 12px">
