@@ -753,13 +753,24 @@ function lockCrawlSettings(lock){
   if(lock)document.querySelectorAll('.mselPanel.open').forEach(p=>p.classList.remove('open'));
 }
 
+let urlStatusExpanded=false;
 function renderUrlStatus(act){
   const box=document.getElementById('urlStatus');if(!box)return;
   if(!act||!act.urls||!act.urls.length){box.innerHTML='';return}
-  box.innerHTML=act.urls.map(u=>{
+  const dec=u=>{try{return decodeURI(u)}catch(e){return u}};
+  const line=u=>{
     const cls=u.state==='active'?'uActive':u.state==='done'?'uDone':'uPending';
     const tag=u.state==='active'?'● 正在采集中':u.state==='done'?'✓ 已采集':'○ 待采集';
-    return `<div class="${cls}">${tag} ${esc(u.url)}</div>`}).join('');
+    return `<div class="${cls}" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${tag} ${esc(dec(u.url))}</div>`};
+  const done=act.urls.filter(u=>u.state==='done').length;
+  const active=act.urls.find(u=>u.state==='active');
+  if(act.urls.length<=8||urlStatusExpanded){
+    box.innerHTML=act.urls.map(line).join('')+
+    (act.urls.length>8?`<div><a href="#" onclick="urlStatusExpanded=false;return false">收起网址清单</a></div>`:'');
+  }else{
+    box.innerHTML=(active?line(active):'')+
+    `<div class="uPending">网址进度 ${done}/${act.urls.length} 已采集 · <a href="#" onclick="urlStatusExpanded=true;loadTasks();return false">展开全部 ${act.urls.length} 个网址</a></div>`;
+  }
 }
 let lastTasks=[];let editingTaskId=null;let selectedTaskId=null;
 async function selectTask(id){selectedTaskId=id;editingTaskId=null;
