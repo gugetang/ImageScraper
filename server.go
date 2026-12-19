@@ -240,7 +240,17 @@ func buildCrawlOpts(body map[string]any) (*crawlOpts, string, string) {
 		parts = append(parts, name)
 	}
 	if len(opts.URLs) > 0 {
-		parts = append(parts, fmt.Sprintf("%d个网址", len(opts.URLs)))
+		var hosts []string
+		for _, u := range opts.URLs {
+			if p, err := url.Parse(u); err == nil && p.Host != "" {
+				hosts = append(hosts, p.Host)
+			}
+		}
+		if len(hosts) > 0 {
+			parts = append(parts, strings.Join(hosts, " + "))
+		} else {
+			parts = append(parts, fmt.Sprintf("%d个网址", len(opts.URLs)))
+		}
 	}
 	return opts, "采集 · " + strings.Join(parts, " + "), ""
 }
