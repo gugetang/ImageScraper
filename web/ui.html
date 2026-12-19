@@ -42,20 +42,25 @@ font-size:13px;background:#14161a}
 #urlTags.stale{opacity:.55}
 .tagBar{display:flex;gap:6px;align-items:center;flex-wrap:nowrap}
 .tagBar .tagHint{font-size:12px;color:#9aa3ad;flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#tagAllBtn{margin:0;padding:6px 14px;font-size:13px;font-weight:700;background:#2ecc71;color:#fff;border-radius:8px;min-height:34px;white-space:nowrap}
-#tagNoneBtn,#tagToggleBtn{margin:0;padding:6px 10px;min-height:34px;font-size:13px;white-space:nowrap}
-.tagChips{display:none;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:5px;margin-top:8px;max-height:40vh;overflow-y:auto;-webkit-overflow-scrolling:touch}
-#urlTags.expanded .tagChips{display:grid}
+#tagAllBtn,#tagModalAllBtn{margin:0;padding:6px 14px;font-size:13px;font-weight:700;background:#2ecc71;color:#fff;border-radius:8px;min-height:34px;white-space:nowrap}
+#tagNoneBtn,#tagModalNoneBtn{margin:0;padding:6px 10px;min-height:34px;font-size:13px;white-space:nowrap}
+.tagChips{display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:5px;margin-top:8px}
 .tagChips .chip{padding:4px 8px;font-size:12px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tagChips .chip small{opacity:.75;font-size:10px}
-.tagTools{display:none;gap:6px;align-items:center;margin-top:8px}
-#urlTags.expanded .tagTools{display:flex}
-.tagTools input{flex:1 1 auto;min-width:0;padding:7px 10px;font-size:13px}
-.tagTools .tagPageHint{font-size:12px;color:#9aa3ad;white-space:nowrap}
-#tagMoreBtn{margin:0;padding:6px 10px;min-height:34px;font-size:13px;white-space:nowrap}
+#tagExpandBtn{margin:8px 0 0;width:100%;padding:8px;min-height:38px;font-size:13px}
 .tagErr{font-size:12px;color:#e74c3c;margin-top:6px;word-break:break-all}
 body.light #urlTags{border-color:#c9d2dc}
 body.light .tagBar .tagHint{color:#66707c}
+#tagModal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:60;align-items:center;justify-content:center;padding:14px}
+#tagModal .tagModalBox{background:#1e2126;border:1px solid #2c313a;border-radius:12px;max-width:720px;width:100%;max-height:88vh;display:flex;flex-direction:column;padding:16px}
+body.light #tagModal .tagModalBox{background:#fff;border-color:#d5dce4}
+#tagModal .tagModalHead{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+#tagModal .tagModalHead h3{margin:0;font-size:16px;flex:1 1 auto;min-width:0}
+#tagModal .tagModalTools{display:flex;gap:6px;align-items:center;margin-top:10px}
+#tagModal .tagModalTools input{flex:1 1 auto;min-width:0;padding:7px 10px;font-size:13px}
+#tagModalChips{overflow-y:auto;-webkit-overflow-scrolling:touch;margin-top:4px;padding-right:2px}
+#tagModal .tagModalFoot{display:flex;justify-content:flex-end;margin-top:12px}
+#tagModal .tagModalFoot button{margin:0;padding:8px 20px;min-height:38px}
 #crawlCard.locked input:disabled,#crawlCard.locked select:disabled,#crawlCard.locked textarea:disabled,#crawlCard.locked button:disabled{opacity:.45;cursor:not-allowed}
 label{display:block;font-size:12px;color:#9aa3ad;margin:8px 0 3px}
 input,select,textarea{width:100%;padding:9px;border:1px solid #3a3f47;border-radius:8px;
@@ -209,14 +214,9 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
         <span class="tagHint" id="tagHint"></span>
         <button type="button" id="tagAllBtn" onclick="selectAllUrlTags(true)">✓ 全选</button>
         <button type="button" class="ghost" id="tagNoneBtn" onclick="selectAllUrlTags(false)">全不选</button>
-        <button type="button" class="ghost" id="tagToggleBtn" onclick="toggleUrlTagsExpanded()">展开标签</button>
       </div>
-      <div class="tagTools">
-        <input id="tagSearch" placeholder="搜索标签…" oninput="onTagSearch(this.value)">
-        <span class="tagPageHint" id="tagPageHint"></span>
-        <button type="button" class="ghost" id="tagMoreBtn" onclick="showMoreUrlTags()">加载更多</button>
-      </div>
-      <div class="tagChips" id="tagChips" onscroll="onTagChipsScroll(this)"></div>
+      <div class="tagChips" id="tagChips"></div>
+      <button type="button" class="ghost" id="tagExpandBtn" style="display:none" onclick="openTagModal()">展开全部</button>
       <div id="tagErrors"></div>
     </div>
     <div class="row">
@@ -371,6 +371,20 @@ max-width:380px;width:100%;padding:22px">
 <button class="ghost" style="margin:0" onclick="closeModal()">取消</button>
 <button style="margin:0;background:#ff7b72" onclick="confirmClearTraces()">确认清空</button>
 </div></div></div>
+<div id="tagModal">
+<div class="tagModalBox">
+<div class="tagModalHead">
+<h3>全部一级标签</h3>
+<span class="tagHint" id="tagModalHint" style="font-size:12px;color:#9aa3ad"></span>
+<button type="button" id="tagModalAllBtn" onclick="selectAllUrlTags(true)">✓ 全选</button>
+<button type="button" class="ghost" id="tagModalNoneBtn" onclick="selectAllUrlTags(false)">全不选</button>
+</div>
+<div class="tagModalTools">
+<input id="tagSearch" placeholder="搜索标签…" oninput="onTagSearch(this.value)">
+</div>
+<div class="tagChips" id="tagModalChips"></div>
+<div class="tagModalFoot"><button type="button" onclick="closeTagModal()">关闭</button></div>
+</div></div>
 <script>
 let curCats=new Set(['scenery']);let allCats=[];let editCats=false;let hiddenCount=0;
 function toast(m){const t=document.getElementById('toast');t.textContent=m;
@@ -654,12 +668,22 @@ proxy:document.getElementById('proxyOn').checked?'__config__':'',
 
 // ---- 网址一级标签选择：采集测试只抓当前页列标签，勾选后添加任务只采选中 ----
 let urlTagState=null; // {source:[网址],items:[{name,url,isPage,imgCount,linkCount,on}],errors:[],stale:bool}
-let urlTagsExpanded=false; // 标签区默认折叠为一行摘要, 展开后限高滚动不撑长整页
-let urlTagQuery='',urlTagShow=120; // 搜索过滤 + 分页显示(滚动到底自动加载更多), 全选不受筛选/分页影响
-function toggleUrlTagsExpanded(){urlTagsExpanded=!urlTagsExpanded;renderUrlTags()}
-function onTagSearch(v){urlTagQuery=v.trim().toLowerCase();urlTagShow=120;renderUrlTags()}
-function showMoreUrlTags(){urlTagShow+=120;renderUrlTags()}
-function onTagChipsScroll(el){if(el.scrollTop+el.clientHeight>=el.scrollHeight-40)showMoreUrlTags()}
+const TAG_INLINE=24; // 内联固定显示24个, 超过弹窗展开全部
+let urlTagQuery='',tagModalOpen=false; // 弹窗内搜索过滤, 全选不受筛选影响
+function onTagSearch(v){urlTagQuery=v.trim().toLowerCase();renderUrlTags()}
+function openTagModal(){if(!urlTagState)return;tagModalOpen=true;
+document.getElementById('tagModal').style.display='flex';
+document.body.style.overflow='hidden';renderUrlTags();
+const q=document.getElementById('tagSearch');if(q)q.focus()}
+function closeTagModal(){tagModalOpen=false;
+document.getElementById('tagModal').style.display='none';
+document.body.style.overflow='';renderUrlTags()}
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&tagModalOpen)closeTagModal()});
+document.addEventListener('click',e=>{if(e.target.id==='tagModal')closeTagModal()});
+function tagChipHTML(it,i){return '<span class="chip'+(it.on?' on':'')+'" onclick="toggleUrlTag('+i+')" title="'+esc(it.url)+'">'
++(it.on?'✓ ':'')+esc(it.name)
++(it.isPage?' <small>'+it.imgCount+'张图</small>':(it.linkCount>1?' <small>×'+it.linkCount+'</small>':''))
++'</span>'}
 function typedUrls(){return document.getElementById('url').value.split('\n').map(x=>x.trim()).filter(Boolean)}
 function sameUrlList(a,b){return a.length===b.length&&a.every((v,i)=>v===b[i])}
 async function probeUrlTags(urls){
@@ -681,33 +705,31 @@ isPage:false,imgCount:0,linkCount:t.count||1,on:false}));
 if(res.truncated)errors.push(res.url+'：一级标签共 '+(res.tag_total||0)+' 个，超过 1000 只显示前 1000 个');
 });
 if(r.truncated_urls)errors.push('网址超过 10 个，只测试了前 10 个');
-urlTagState={source:urls.slice(),items:items,errors:errors,stale:false,tagTotal:r.results.reduce((a,x)=>a+(x.tag_total||0),0)};urlTagsExpanded=false;urlTagQuery='';urlTagShow=120;document.getElementById('tagSearch').value='';
+urlTagState={source:urls.slice(),items:items,errors:errors,stale:false,tagTotal:r.results.reduce((a,x)=>a+(x.tag_total||0),0)};urlTagQuery='';document.getElementById('tagSearch').value='';if(tagModalOpen)closeTagModal();
 renderUrlTags();
 const tagN=urlTagState.tagTotal||items.filter(i=>!i.isPage).length;
 toast(errors.length&&!items.length?'标签抓取失败，看下方提示':
 '测试完成：发现一级标签 '+tagN+' 个，勾选后点「添加任务」')}
 function renderUrlTags(){
 const box=document.getElementById('urlTags');if(!box)return;
-if(!urlTagState){box.style.display='none';return}
+if(!urlTagState){box.style.display='none';if(tagModalOpen)closeTagModal();return}
 box.style.display='';box.classList.toggle('stale',!!urlTagState.stale);
-box.classList.toggle('expanded',urlTagsExpanded);
 const sel=urlTagState.items.filter(i=>i.on).length;
 document.getElementById('tagHint').textContent=urlTagState.stale
 ?'网址已改，标签已失效，请重新点「采集测试」'
 :'一级标签 已选 '+sel+' / '+urlTagState.items.length+(urlTagState.tagTotal&&urlTagState.tagTotal>urlTagState.items.length?'（共'+urlTagState.tagTotal+'个）':'')+'（最多采1100个网址）';
 document.getElementById('tagHint').title='当前页面默认选，标签勾选后才采集；一个都不选=只采当前页面';
-document.getElementById('tagToggleBtn').textContent=urlTagsExpanded?'收起':'展开标签';
+document.getElementById('tagChips').innerHTML=urlTagState.items.slice(0,TAG_INLINE)
+.map((it,i)=>tagChipHTML(it,i)).join('')||'<span class="hint">没有标签</span>';
+const expandBtn=document.getElementById('tagExpandBtn');
+expandBtn.style.display=urlTagState.items.length>TAG_INLINE?'':'none';
+expandBtn.textContent='展开全部（共 '+urlTagState.items.length+' 个）';
+if(tagModalOpen){
+document.getElementById('tagModalHint').textContent='已选 '+sel+' / '+urlTagState.items.length;
 const filtered=urlTagState.items.map((it,i)=>({it,i})).filter(x=>!urlTagQuery||
 x.it.name.toLowerCase().includes(urlTagQuery)||x.it.url.toLowerCase().includes(urlTagQuery));
-const shown=filtered.slice(0,urlTagShow);
-document.getElementById('tagPageHint').textContent='显示 '+shown.length+'/'+filtered.length;
-document.getElementById('tagMoreBtn').style.display=filtered.length>shown.length?'':'none';
-document.getElementById('tagMoreBtn').textContent='加载更多（剩'+(filtered.length-shown.length)+'）';
-document.getElementById('tagChips').innerHTML=shown.map(({it,i})=>
-'<span class="chip'+(it.on?' on':'')+'" onclick="toggleUrlTag('+i+')" title="'+esc(it.url)+'">'
-+(it.on?'✓ ':'')+esc(it.name)
-+(it.isPage?' <small>'+it.imgCount+'张图</small>':(it.linkCount>1?' <small>×'+it.linkCount+'</small>':''))
-+'</span>').join('')||'<span class="hint">没有匹配的标签</span>';
+document.getElementById('tagModalChips').innerHTML=filtered.map(({it,i})=>tagChipHTML(it,i)).join('')
+||'<span class="hint">没有匹配的标签</span>'}
 document.getElementById('tagErrors').innerHTML=urlTagState.errors.map(e=>
 '<div class="tagErr">'+esc(e)+'</div>').join('')}
 function toggleUrlTag(i){if(!urlTagState||urlTagState.stale||crawlLocked)return;
@@ -915,7 +937,7 @@ mselLabels();
 if(Array.isArray(b.selected_tags)&&b.selected_tags.length){
 urlTagState={source:(b.urls||[]).slice(),stale:true,errors:[],
 items:b.selected_tags.map((n,i)=>({name:n,url:(b.urls||[])[i]||'',isPage:n==='当前页面'||/当前页面$/.test(n),imgCount:0,linkCount:1,on:true}))};
-urlTagsExpanded=false;urlTagQuery='';urlTagShow=120;document.getElementById('tagSearch').value='';renderUrlTags();
+urlTagQuery='';document.getElementById('tagSearch').value='';if(tagModalOpen)closeTagModal();renderUrlTags();
 document.getElementById('tagHint').textContent='该任务已选标签（网址框为实际采集清单）；改网址后重新点「采集测试」可重选';
 }else{urlTagState=null;renderUrlTags()}}
 async function editTask(id,scroll=true){
