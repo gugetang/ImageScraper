@@ -136,7 +136,9 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
 </style></head><body><div class="wrap">
 <header><h1>__SITE_NAME__</h1><button class="ghost" id="themeBtn" onclick="toggleTheme()">亮色</button></header>
 <div class="grid">
-  <div class="card" id="crawlCard" style="grid-column:1/-1">
+  <div style="grid-column:1/-1">
+    <div id="taskList"></div>
+    <div class="card" id="crawlCard" style="margin-top:0;border-radius:0 12px 12px 12px">
     <div class="sec">分类管理</div>
     <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap">
       <button class="ghost" style="margin:0;padding:6px 14px" onclick="selectAllCats(true)">全选</button>
@@ -221,8 +223,7 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     <button class="ghost" id="clearBtn" style="display:none;white-space:nowrap" onclick="clearSelected()">清空任务</button>
     <button class="ghost" id="deleteBtn" style="display:none;white-space:nowrap;color:#e74c3c" onclick="deleteSelectedTask()">删除任务</button>
     </div>
-    <div class="sec">任务列表</div>
-    <div id="taskList"></div>
+    </div>
   </div>
   <div class="card" style="grid-column:1/-1"><h2>采集状态</h2>
     <div id="tasks"><div class="hint">暂无任务</div></div>
@@ -634,9 +635,9 @@ const badgeOf=t=>t.status==='running'?'<span class="badge run">进行中</span>'
 t.status==='paused'?'<span class="badge">已暂停</span>':
 t.status==='cancelled'?'<span class="badge">已取消</span>':
 t.status==='done'?'<span class="badge done">完成</span>':'<span class="badge fail">失败</span>';
-listBox.innerHTML='<div class="taskListBox">'
-+`<div class="taskItem${selectedTaskId===null?' on':''}" onclick="selectTask(null)"><span style="color:#4f8cff">●</span><span style="flex:1">默认任务</span></div>`
-+tasks.map(t=>`<div class="taskItem${t.id===selectedTaskId?' on':''}" onclick="selectTask(${t.id})"><span style="color:${dotOf(t)}">●</span><span style="flex:1">${esc(t.title)}</span>${badgeOf(t)}</div>`).join('')
+listBox.innerHTML='<div class="taskTabs">'
++`<button class="taskTab${selectedTaskId===null?' on':''}" onclick="selectTask(null)"><span style="color:#4f8cff">●</span> 默认任务</button>`
++tasks.map(t=>`<button class="taskTab${t.id===selectedTaskId?' on':''}" onclick="selectTask(${t.id})"><span style="color:${dotOf(t)}">●</span> ${esc(t.title)}</button>`).join('')
 +'</div>';
 const testTask=all.find(t=>t.body&&t.body.test_only);
 if(!tasks.length&&!testTask){box.innerHTML='<div class="hint">暂无任务</div>';return}
