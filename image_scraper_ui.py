@@ -2235,10 +2235,30 @@ footer{position:fixed;left:0;right:0;bottom:0;z-index:40;
 background:#14161a;border-top:1px solid #2c3038;text-align:center;
 color:#7d8590;font-size:12px;padding:10px 12px;line-height:1.6}
 body{padding-top:76px;padding-bottom:64px}
+
+body.light{background:#f4f6f8;color:#1c2128}
+body.light header,body.light footer{background:#fff;border-color:#dde2e8}
+body.light .card,body.light .task{background:#fff;border-color:#dde2e8}
+body.light .card h2,body.light .sec,body.light .sysBar b{color:#2f5fb3}
+body.light .sec{border-color:#e3e8ee}
+body.light input,body.light select,body.light textarea,body.light .chip,
+body.light .mselBtn{background:#fff;border-color:#c9d2dc;color:#1c2128}
+body.light .chip.on{background:#4f8cff;border-color:#4f8cff;color:#fff}
+body.light label,body.light .hint,body.light .gallery figcaption{color:#66707c}
+body.light .check{color:#333a44}
+body.light button.ghost{background:#e8edf2;color:#1c2128}
+body.light .mselPanel{background:#fff;border-color:#c9d2dc;box-shadow:0 8px 24px rgba(0,0,0,.15)}
+body.light .bar{background:#e3e8ee}
+body.light .logs{background:#f4f6f8;color:#444c56}
+body.light .gallery figure{background:#fff;border-color:#dde2e8}
+body.light .gallery img{background:#eef1f4}
+body.light #toast{background:#1c2128}
+header{display:flex;align-items:center;justify-content:space-between}
+#themeBtn{margin:0;padding:7px 14px}
 #toast{position:fixed;bottom:64px;left:50%;transform:translateX(-50%);background:#2c3038;
 color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
 </style></head><body><div class="wrap">
-<header><h1>__SITE_NAME__</h1></header>
+<header><h1>__SITE_NAME__</h1><button class="ghost" id="themeBtn" onclick="toggleTheme()">亮色</button></header>
 <div class="grid">
   <div class="card" id="crawlCard" style="grid-column:1/-1">
     <div class="sec">分类管理</div>
@@ -2743,6 +2763,13 @@ try{localStorage.setItem('thumbSize',v)}catch(e){}}
 (function(){let v='m';try{v=localStorage.getItem('thumbSize')||'m'}catch(e){}
 document.getElementById('thumbSize').value=v;applyThumbSize(v)})();
 document.getElementById('year').textContent=new Date().getFullYear();
+
+function applyTheme(t){document.body.classList.toggle('light',t==='light');
+document.getElementById('themeBtn').textContent=t==='light'?'暗色':'亮色';
+try{localStorage.setItem('theme',t)}catch(e){}}
+function toggleTheme(){applyTheme(document.body.classList.contains('light')?'dark':'light')}
+(function(){let t='dark';try{t=localStorage.getItem('theme')||'dark'}catch(e){}
+applyTheme(t)})();
 loadConfig();loadTasks();loadFiles();
 setInterval(()=>{loadTasks()},1000);
 setInterval(()=>{loadFiles()},15000);
