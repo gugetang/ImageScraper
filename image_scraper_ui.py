@@ -961,9 +961,9 @@ def run_crawl_task(task, opts):
                     task.done += 1
                 task.deduped += 1
                 return f"跳过（已下载过）{url_name}"
-            if allowed and url_name:
+            if opts.get("allowed_exts") and url_name:
                 ext0 = os.path.splitext(url_name.lower())[1]
-                if ext0 in IMAGE_EXTS and ext0 not in allowed:
+                if ext0 in IMAGE_EXTS and ext0 not in opts["allowed_exts"]:
                     with state_lock:
                         task.skipped += 1
                         task.done += 1
@@ -988,17 +988,18 @@ def run_crawl_task(task, opts):
                     task.skipped += 1
                     task.done += 1
                 return f"跳过（不是图片）{url}"
-            if len(data) < min_bytes:
+            if len(data) < opts.get("min_size_kb", 0) * 1024:
                 with state_lock:
                     task.skipped += 1
                     task.done += 1
                 return f"跳过（太小 {len(data)//1024}KB）{url}"
-            if max_bytes and len(data) > max_bytes:
+            if opts.get("max_size_kb", 0) and len(data) > opts["max_size_kb"] * 1024:
                 with state_lock:
                     task.skipped += 1
                     task.done += 1
                 return f"跳过（太大 {len(data)//1024}KB）{url}"
             orientations = opts.get("orientations") or set()
+            tiers = opts.get("tiers") or set()
             if tiers or orientations:
                 dims = image_dimensions(data)
                 if dims and tiers and not resolution_ok(
@@ -1020,7 +1021,7 @@ def run_crawl_task(task, opts):
                         return f"跳过（方向 {label} {w}x{h} 不在选中）{url}"
             digest = hashlib.md5(data).hexdigest()
             name = safe_filename(url, ctype)
-            if allowed and os.path.splitext(name)[1] not in allowed:
+            if opts.get("allowed_exts") and os.path.splitext(name)[1] not in opts["allowed_exts"]:
                 with state_lock:
                     task.skipped += 1
                     task.done += 1
@@ -1310,6 +1311,7 @@ def clear_pending():
 
 def start_task(title, opts, body=None):
     task = Task(title)
+    task.opts = opts
     with TASKS_LOCK:
         TASKS.insert(0, task)
         del TASKS[20:]
@@ -1618,6 +1620,14 @@ class Handler(BaseHTTPRequestHandler):
                                  args=(f"⏸ 已暂停：{task.title}",),
                                  daemon=True).start()
             elif body.get("action") == "resume":
+                if body.get("crawl") and getattr(task, "opts", None):
+                    new_opts, _t, err = build_crawl_opts(body["crawl"])
+                    if not err:
+                        for k in ("interval", "retry_count", "min_size_kb",
+                                  "max_size_kb", "allowed_exts", "tiers",
+                                  "orientations"):
+                            task.opts[k] = new_opts.get(k)
+                        task.log("已应用暂停期间修改的参数")
                 task.resume()
                 threading.Thread(target=tg_notify,
                                  args=(f"▶ 已继续：{task.title}",),
@@ -2514,7 +2524,7 @@ async function loadTasks(){const tasks=await api('/api/tasks');
 const box=document.getElementById('tasks');
 if(!tasks.length){lockCrawlSettings(false);renderUrlStatus(null);box.innerHTML='<div class="hint">暂无任务</div>';return}
 const act=tasks.find(x=>x.status==='running'||x.status==='paused');
-lockCrawlSettings(!!act);
+lockCrawlSettings(!!act&&act.status==='running');
 renderUrlStatus(act);
 document.getElementById('pauseBtn').textContent=act&&act.status==='paused'?'继续采集':'暂停采集';
 box.innerHTML=tasks.map(t=>{const pct=t.total?Math.round(t.done/t.total*100):0;
@@ -2538,7 +2548,8 @@ const t=tasks.find(x=>x.status==='running'||x.status==='paused');
 if(!t){toast('没有正在采集的任务');return}
 taskControl(t.id,t.status==='paused'?'resume':'pause')}
 async function taskControl(id,action){
-const r=await api('/api/task-control',{id,action});
+const payload={id,action};if(action==='resume')payload.crawl=crawlBody().body;
+const r=await api('/api/task-control',payload);
 toast(r.ok?(action==='pause'?'已暂停':'已继续'):'失败：'+(r.error||''));
 loadTasks()}
 function clearTraces(){
