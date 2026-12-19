@@ -4,6 +4,7 @@ package main
 // 未选中的标签不进任务 urls，采集时不访问。
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	htmlpkg "html"
@@ -24,8 +25,9 @@ type urlTag struct {
 }
 
 const (
-	urlTagsMaxURLs = 10   // 一次测试最多网址数
-	urlTagsMaxTags = 1000 // 每页最多返回一级标签数(超过返回总数+截断标记, 不静默丢失信息)
+	urlTagsMaxURLs = maxTaskURLs // 与任务网址上限一致(1100), 超过才截断并提示
+	urlTagsMaxTags = 1000        // 每页最多返回一级标签数(超过返回总数+截断标记, 不静默丢失信息)
+	urlTagsWorkers = 8           // 提取标签并发工人数(实际抓取再受全局信号量限制)
 )
 
 var (
@@ -219,7 +221,13 @@ func probeURLTags(proxyStr, rawURL string) map[string]any {
 		out["error"] = "网址只支持 http/https"
 		return out
 	}
+	release, semErr := globalFetchSem.acquire(context.Background())
+	if semErr != nil {
+		out["error"] = semErr.Error()
+		return out
+	}
 	data, ctype, finalURL, err := fetch(proxyStr, u, "", 20*time.Second, 0)
+	release()
 	if finalURL == "" {
 		finalURL = u
 	}
@@ -267,6 +275,9 @@ func probeURLTags(proxyStr, rawURL string) map[string]any {
 	return out
 }
 
+// probeURLTagsFn 可替换的抓取入口（测试注入，避免真实网络）
+var probeURLTagsFn = probeURLTags
+
 // handleURLTags POST /api/url-tags {urls:[...], proxy:"__config__"|""}
 // 鉴权/CSRF/JSON 校验由 handle/handlePOST 统一处理（与其它 api 一致）。
 func handleURLTags(w http.ResponseWriter, body map[string]any) {
@@ -305,26 +316,37 @@ func handleURLTags(w http.ResponseWriter, body map[string]any) {
 		cfgMu.RUnlock()
 	}
 	results := make([]map[string]any, len(urls))
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, 5)
-	for i, u := range urls {
-		wg.Add(1)
-		go func(i int, u string) {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			defer func() {
-				if rec := recover(); rec != nil {
-					results[i] = map[string]any{
-						"url": u, "final_url": "", "image_count": 0,
-						"tags": []urlTag{}, "truncated": false,
-						"error": fmt.Sprintf("抓取异常: %v", rec),
-					}
-				}
-			}()
-			results[i] = probeURLTags(proxyStr, u)
-		}(i, u)
+	workers := urlTagsWorkers
+	if len(urls) < workers {
+		workers = len(urls)
 	}
+	jobs := make(chan int)
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				u := urls[i]
+				func() {
+					defer func() {
+						if rec := recover(); rec != nil {
+							results[i] = map[string]any{
+								"url": u, "final_url": "", "image_count": 0,
+								"tags": []urlTag{}, "truncated": false,
+								"error": fmt.Sprintf("抓取异常: %v", rec),
+							}
+						}
+					}()
+					results[i] = probeURLTagsFn(proxyStr, u) // 单个超时/失败只记该条 error
+				}()
+			}
+		}()
+	}
+	for i := range urls {
+		jobs <- i
+	}
+	close(jobs)
 	wg.Wait()
 	sendJSON(w, map[string]any{
 		"ok": true, "results": results, "truncated_urls": truncatedURLs,

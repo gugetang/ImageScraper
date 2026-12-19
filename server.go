@@ -710,7 +710,7 @@ func saveTasks() {
 			"title": truncateTitle(t.Title), "body": t.Body, "status": status, "paused": t.paused,
 			"total": t.total, "done": t.done, "ok": t.ok, "skipped": t.skipped,
 			"failed": t.failed, "uploaded": t.uploaded, "files": append([]string{}, t.files...),
-			"created_at": t.CreatedAt, "collect_found": t.collectFound,
+			"created_at": t.CreatedAt, "collect_found": t.collectFound, "collecting": t.collecting,
 			"upload_total": t.uploadTotal, "upload_done": t.uploadDone,
 			"upload_failed": t.uploadFailed, "upload_skipped": t.uploadSkipped,
 			"deduped": t.deduped, "deleted": t.deleted,
@@ -1577,6 +1577,9 @@ func handlePOST(w http.ResponseWriter, r *http.Request, path string) {
 		if errStr != "" {
 			sendJSON(w, map[string]any{"error": errStr}, 400)
 			return
+		}
+		if !opts.TestOnly {
+			clearTestTasks() // 添加真实任务后清空采集测试数据（默认表单参数保留在前端）
 		}
 		task := startTask(title, opts, body) // 立即并行执行, 旧 queue 入参忽略
 		sendJSON(w, map[string]any{"ok": true, "task_id": task.ID, "queued": false}, 200)

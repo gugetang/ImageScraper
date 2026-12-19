@@ -735,7 +735,7 @@ isPage:true,imgCount:res.image_count||0,linkCount:1,on:true});
 isPage:false,imgCount:0,linkCount:t.count||1,on:false}));
 if(res.truncated)errors.push(res.url+'：一级标签共 '+(res.tag_total||0)+' 个，超过 1000 只显示前 1000 个');
 });
-if(r.truncated_urls)errors.push('网址超过 10 个，只测试了前 10 个');
+if(r.truncated_urls)errors.push('网址超过 1100 个，只提取了前 1100 个');
 urlTagState={source:urls.slice(),items:items,errors:errors,stale:false,tagTotal:r.results.reduce((a,x)=>a+(x.tag_total||0),0)};urlTagQuery='';document.getElementById('tagSearch').value='';if(tagModalOpen)closeTagModal();
 tagMode='url';renderUrlTags();
 const tagN=urlTagState.tagTotal||items.filter(i=>!i.isPage).length;
@@ -815,8 +815,13 @@ const finalUrls=applyTagSelection(body,urls);
 if(!curCats.size&&!keyword&&!finalUrls.length){
 toast('请选择默认标签、填关键词或填网址');return}
 const r=await api('/api/crawl',body);
-toast(r.ok?'已添加任务，立即执行':'失败：'+(r.error||''));
-if(r.ok)savePrefs();loadTasks()}
+if(r.ok){
+// 添加成功：后端已清测试任务；前端清提取结果回默认标签态，表单参数原样保留并存 prefs
+urlTagState=null;tagMode='default';urlTagQuery='';
+document.getElementById('tagSearch').value='';if(tagModalOpen)closeTagModal();
+renderCats();renderUrlTags();savePrefs()}
+toast(r.ok?'已添加任务，立即执行（测试数据已清空）':'失败：'+(r.error||''));
+loadTasks()}
 async function saveSchedule(){
 const freq=document.getElementById('schedEnabled').checked?
 document.getElementById('schedFreq').value:'';
@@ -924,12 +929,13 @@ const tabs=`<button class="taskTab${!selectedTaskId?' on':''}" onclick="selectTa
 const pct=t.total?Math.round(t.done/t.total*100):0;
 const finished=['done','failed','cancelled'].includes(t.status);
 const cFound=t.collect_found||t.total||0,cTarget=t.collect_target||0;
-const cPct=cTarget?Math.min(100,Math.round(cFound/cTarget*100)):0;
+const collectDone=t.total>0&&t.phase&&t.phase!=='collecting';
+const cPct=collectDone?100:(cTarget?Math.min(100,Math.round(cFound/cTarget*100)):0);
 const uPct=t.upload_total?Math.round((t.upload_done||0)/t.upload_total*100):0;
 const collectBar=finished&&!cFound&&!t.total
 ?'<div class="progRow">采集进度：已完成</div>'
-:`<div class="progRow">采集进度：已发现 ${cFound} 张${cTarget?' / 目标约 '+cTarget+' 张（'+cPct+'%）':(finished?'':'（采集中…）')}
-<div class="bar collect${!cTarget&&!finished?' indet':''}"><i style="width:${cTarget?cPct:(finished?100:40)}%"></i></div></div>`;
+:`<div class="progRow">采集进度：已发现 ${cFound} 张${collectDone?'（采集完成）':(cTarget?' / 目标约 '+cTarget+' 张（'+cPct+'%）':(finished?'':'（边采边下…）'))}
+<div class="bar collect${!cTarget&&!collectDone&&!finished?' indet':''}"><i style="width:${collectDone?100:(cTarget?cPct:(finished?100:40))}%"></i></div></div>`;
 const downloadBar=finished&&!t.total
 ?'<div class="progRow">下载进度：已完成</div>'
 :`<div class="progRow">下载进度：${t.done}/${t.total}（${pct}%）· <span style="color:#2ecc71">成功 ${t.ok}</span> · <span style="color:#e74c3c">失败 ${t.failed}</span> · 重试中 ${t.retrying||0}

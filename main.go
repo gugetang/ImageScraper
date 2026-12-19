@@ -533,6 +533,9 @@ func fetchCtx(ctx context.Context, proxyStr, rawURL, referer string, timeout tim
 // taskFetch 任务内抓取：带任务 context，取消立即中断。
 // 采集页面与图片下载共用全局信号量（系统设置 concurrency），
 // 多任务并行时总抓取并发不超上限；重试等待不占额度（每次请求单独取）。
+// taskFetchFn 可替换的任务抓取入口（测试注入假页面/图片，验证边采边下）
+var taskFetchFn = taskFetch
+
 func taskFetch(task *Task, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
 	if task == nil {
 		return fetch("", rawURL, referer, timeout, maxBytes)
@@ -835,7 +838,21 @@ type imgItem struct {
 	HasSub            bool
 }
 
-func collectVeilAPI(pageURL string, count int, log func(string), task *Task) []imgItem {
+// foundFunc 采集途中每页/每批发现新图片时的实时进度回调，
+// 返回全局去重后的新增数；nil 时按本批张数计（日志口径一致）。
+type foundFunc func(items []imgItem) int
+
+func notifyFound(onFound foundFunc, items []imgItem) int {
+	if len(items) == 0 {
+		return 0
+	}
+	if onFound == nil {
+		return len(items)
+	}
+	return onFound(items)
+}
+
+func collectVeilAPI(pageURL string, count int, log func(string), task *Task, onFound foundFunc) []imgItem {
 	base := "https://veil.ortlinde.com"
 	api := base + "/v1/gallery/random"
 	if strings.Contains(pageURL, "/v1/gallery/random") {
@@ -859,7 +876,7 @@ func collectVeilAPI(pageURL string, count int, log func(string), task *Task) []i
 		if task != nil {
 			task.waitIfPaused()
 		}
-		data, _, _, err := taskFetch(task, api, "https://veil.ortlinde.com/", 30*time.Second, 0)
+		data, _, _, err := taskFetchFn(task, api, "https://veil.ortlinde.com/", 30*time.Second, 0)
 		if err != nil {
 			failStreak++
 			if failStreak >= 10 {
@@ -919,11 +936,6 @@ func collectVeilAPI(pageURL string, count int, log func(string), task *Task) []i
 		if title == nil {
 			title = payload["id"]
 		}
-		if count > 0 {
-			log(fmt.Sprintf("veil 套图 %d/%d「%v」%d 张", success, count, title, len(images)))
-		} else {
-			log(fmt.Sprintf("veil 套图 第 %d 套（不限制）「%v」%d 张", len(seen), title, len(images)))
-		}
 		var tags []string
 		if raw, ok := payload["tags"].([]any); ok {
 			for _, t := range raw {
@@ -947,12 +959,20 @@ func collectVeilAPI(pageURL string, count int, log func(string), task *Task) []i
 			tagStr = "无"
 		}
 		log(fmt.Sprintf("veil 标签：%s → 目录 %s", tagStr, sub))
+		var setItems []imgItem
 		for _, im := range images {
 			m, _ := im.(map[string]any)
 			u, _ := m["url"].(string)
 			if u != "" {
-				out = append(out, imgItem{URL: resolveURL(base, u), Referer: pageURL, Sub: sub, HasSub: true})
+				setItems = append(setItems, imgItem{URL: resolveURL(base, u), Referer: pageURL, Sub: sub, HasSub: true})
 			}
+		}
+		newN := notifyFound(onFound, setItems) // 每套实时计入采集进度
+		out = append(out, setItems...)
+		if count > 0 {
+			log(fmt.Sprintf("veil 套图 %d/%d「%v」%d 张（新图 %d）", success, count, title, len(images), newN))
+		} else {
+			log(fmt.Sprintf("veil 套图 第 %d 套（不限制）「%v」%d 张（新图 %d）", len(seen), title, len(images), newN))
 		}
 	}
 	return out
@@ -970,12 +990,18 @@ func resolveURL(base, ref string) string {
 // collectFromURL forcedSub 非 nil 时为选中一级标签的强制子目录（host/标签名，
 // 当前页面为 host）：该页及 depth 内所有子页面图片统一归入，不被页面自身标签覆盖。
 // forcedSub 为 nil 时保持旧行为（每页用自身第一个标签命名）。
-func collectFromURL(startURL string, depth, maxPages int, log func(string), task *Task, forcedSub *string) []imgItem {
-	return collectFromURLFetch(startURL, depth, maxPages, log, task, forcedSub, taskFetch)
+func collectFromURL(startURL string, depth, maxPages int, log func(string), task *Task, forcedSub *string, onFound foundFunc) []imgItem {
+	return collectFromURLFetchFound(startURL, depth, maxPages, log, task, forcedSub, taskFetchFn, onFound)
 }
 
 func collectFromURLFetch(startURL string, depth, maxPages int, log func(string), task *Task, forcedSub *string,
 	fetchFn func(task *Task, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error)) []imgItem {
+	return collectFromURLFetchFound(startURL, depth, maxPages, log, task, forcedSub, fetchFn, nil)
+}
+
+func collectFromURLFetchFound(startURL string, depth, maxPages int, log func(string), task *Task, forcedSub *string,
+	fetchFn func(task *Task, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error),
+	onFound foundFunc) []imgItem {
 	startHost := ""
 	if u, err := url.Parse(startURL); err == nil {
 		startHost = u.Host
@@ -1030,16 +1056,17 @@ func collectFromURLFetch(startURL string, depth, maxPages int, log func(string),
 					sub, hasSub = startHost+"/"+tags[0], true
 					log(fmt.Sprintf("JSON API 自动识别：标签 %s → 目录 %s", strings.Join(tags, ", "), sub))
 				}
-				found := 0
+				var pageItems []imgItem
 				for _, raw := range urls {
 					abs := resolveURL(finalURL, raw)
 					if !seenImages[abs] {
 						seenImages[abs] = true
-						out = append(out, imgItem{URL: abs, Referer: finalURL, Sub: sub, HasSub: hasSub})
-						found++
+						pageItems = append(pageItems, imgItem{URL: abs, Referer: finalURL, Sub: sub, HasSub: hasSub})
 					}
 				}
-				log(fmt.Sprintf("JSON API 自动识别 %s 找到 %d 张图片", finalURL, found))
+				found := notifyFound(onFound, pageItems) // 逐页实时计入采集进度
+				out = append(out, pageItems...)
+				log(fmt.Sprintf("JSON API 自动识别 %s 找到 %d 张新图片", finalURL, found))
 				continue
 			}
 		}
@@ -1049,6 +1076,9 @@ func collectFromURLFetch(startURL string, depth, maxPages int, log func(string),
 				it := imgItem{URL: finalURL}
 				if forcedSub != nil {
 					it.Sub, it.HasSub = *forcedSub, true
+				}
+				if notifyFound(onFound, []imgItem{it}) > 0 {
+					log(fmt.Sprintf("页面 %s 找到 1 张新图片", finalURL))
 				}
 				out = append(out, it)
 			}
@@ -1066,7 +1096,7 @@ func collectFromURLFetch(startURL string, depth, maxPages int, log func(string),
 				log(fmt.Sprintf("页面标签：%s → 目录 %s", strings.Join(pageTags, ", "), pageSub))
 			}
 		}
-		found := 0
+		var pageItems []imgItem
 		for _, raw := range imgs {
 			raw = strings.TrimSpace(raw)
 			if raw == "" || strings.HasPrefix(raw, "data:") || strings.HasPrefix(raw, "blob:") {
@@ -1078,10 +1108,11 @@ func collectFromURLFetch(startURL string, depth, maxPages int, log func(string),
 			}
 			if !seenImages[abs] {
 				seenImages[abs] = true
-				out = append(out, imgItem{URL: abs, Referer: finalURL, Sub: pageSub, HasSub: hasSub})
-				found++
+				pageItems = append(pageItems, imgItem{URL: abs, Referer: finalURL, Sub: pageSub, HasSub: hasSub})
 			}
 		}
+		found := notifyFound(onFound, pageItems) // 逐页实时计入采集进度，日志与进度同口径
+		out = append(out, pageItems...)
 		log(fmt.Sprintf("页面 %s 找到 %d 张新图片", finalURL, found))
 		if p.level < depth {
 			for _, href := range links {
@@ -1121,7 +1152,7 @@ func num(v any) float64 {
 	return 0
 }
 
-func wallhaven(task *Task, preset *Category, keyword, sorting string, count, minSizeKB int, log func(string), tiers map[int]bool) ([]imgItem, error) {
+func wallhaven(task *Task, preset *Category, keyword, sorting string, count, minSizeKB int, log func(string), tiers map[int]bool, onFound foundFunc) ([]imgItem, error) {
 	q, cats := keyword, "111"
 	if preset != nil {
 		if q == "" {
@@ -1145,18 +1176,19 @@ func wallhaven(task *Task, preset *Category, keyword, sorting string, count, min
 			return results, nil
 		}
 		params := url.Values{"q": {q}, "categories": {cats}, "purity": {"100"}, "sorting": {sorting}, "page": {strconv.Itoa(page)}}
-		data, _, _, err := taskFetch(task, "https://wallhaven.cc/api/v1/search?"+params.Encode(), "", 15*time.Second, 0)
+		data, _, _, err := taskFetchFn(task, "https://wallhaven.cc/api/v1/search?"+params.Encode(), "", 15*time.Second, 0)
 		if err != nil {
-			return nil, err
+			return results, err // 已实时计数的部分结果保留，不丢弃
 		}
 		var payload map[string]any
 		if err := json.Unmarshal(data, &payload); err != nil {
-			return nil, err
+			return results, err
 		}
 		items, _ := payload["data"].([]any)
 		if len(items) == 0 {
 			break
 		}
+		pageStart := len(results)
 		for _, raw := range items {
 			it, _ := raw.(map[string]any)
 			if minSizeKB > 0 && num(it["file_size"]) < float64(minSizeKB*1024) {
@@ -1172,8 +1204,9 @@ func wallhaven(task *Task, preset *Category, keyword, sorting string, count, min
 				break
 			}
 		}
+		newN := notifyFound(onFound, results[pageStart:])
 		meta, _ := payload["meta"].(map[string]any)
-		log(fmt.Sprintf("Wallhaven 第 %d 页，共 %v 张，已选 %d/%d", page, meta["total"], len(results), count))
+		log(fmt.Sprintf("Wallhaven 第 %d 页，共 %v 张，已选 %d/%d（本页新图 %d）", page, meta["total"], len(results), count, newN))
 		if lp := int(num(meta["last_page"])); lp > 0 && page >= lp {
 			break
 		}
@@ -1181,7 +1214,7 @@ func wallhaven(task *Task, preset *Category, keyword, sorting string, count, min
 	return results, nil
 }
 
-func openverse(task *Task, preset *Category, keyword string, count, minSizeKB int, log func(string), tiers map[int]bool) ([]imgItem, error) {
+func openverse(task *Task, preset *Category, keyword string, count, minSizeKB int, log func(string), tiers map[int]bool, onFound foundFunc) ([]imgItem, error) {
 	q := keyword
 	if q == "" && preset != nil {
 		q = preset.Query
@@ -1196,18 +1229,19 @@ func openverse(task *Task, preset *Category, keyword string, count, minSizeKB in
 			return results, nil
 		}
 		params := url.Values{"q": {q}, "page_size": {"50"}, "page": {strconv.Itoa(page)}, "license_type": {"all"}, "filter_dead": {"false"}}
-		data, _, _, err := taskFetch(task, "https://api.openverse.org/v1/images/?"+params.Encode(), "", 15*time.Second, 0)
+		data, _, _, err := taskFetchFn(task, "https://api.openverse.org/v1/images/?"+params.Encode(), "", 15*time.Second, 0)
 		if err != nil {
-			return nil, err
+			return results, err
 		}
 		var payload map[string]any
 		if err := json.Unmarshal(data, &payload); err != nil {
-			return nil, err
+			return results, err
 		}
 		items, _ := payload["results"].([]any)
 		if len(items) == 0 {
 			break
 		}
+		pageStart := len(results)
 		for _, raw := range items {
 			it, _ := raw.(map[string]any)
 			u, _ := it["url"].(string)
@@ -1225,7 +1259,8 @@ func openverse(task *Task, preset *Category, keyword string, count, minSizeKB in
 				break
 			}
 		}
-		log(fmt.Sprintf("Openverse 第 %d 页，已选 %d/%d", page, len(results), count))
+		newN := notifyFound(onFound, results[pageStart:])
+		log(fmt.Sprintf("Openverse 第 %d 页，已选 %d/%d（本页新图 %d）", page, len(results), count, newN))
 		if pc := int(num(payload["page_count"])); pc > 0 && page >= pc {
 			break
 		}
@@ -1233,7 +1268,7 @@ func openverse(task *Task, preset *Category, keyword string, count, minSizeKB in
 	return results, nil
 }
 
-func commons(task *Task, preset *Category, keyword string, count, minSizeKB int, log func(string), tiers map[int]bool) ([]imgItem, error) {
+func commons(task *Task, preset *Category, keyword string, count, minSizeKB int, log func(string), tiers map[int]bool, onFound foundFunc) ([]imgItem, error) {
 	q := keyword
 	if q == "" && preset != nil {
 		q = preset.Query
@@ -1258,19 +1293,20 @@ func commons(task *Task, preset *Category, keyword string, count, minSizeKB int,
 			"gsrlimit": {"50"}, "gsroffset": {strconv.Itoa(offset)},
 			"prop": {"imageinfo"}, "iiprop": {"url|size|mime"}, "iiurlwidth": {thumbWidth},
 		}
-		data, _, _, err := taskFetch(task, "https://commons.wikimedia.org/w/api.php?"+params.Encode(), "", 15*time.Second, 0)
+		data, _, _, err := taskFetchFn(task, "https://commons.wikimedia.org/w/api.php?"+params.Encode(), "", 15*time.Second, 0)
 		if err != nil {
-			return nil, err
+			return results, err
 		}
 		var payload map[string]any
 		if err := json.Unmarshal(data, &payload); err != nil {
-			return nil, err
+			return results, err
 		}
 		query, _ := payload["query"].(map[string]any)
 		pages, _ := query["pages"].(map[string]any)
 		if len(pages) == 0 {
 			break
 		}
+		pageStart := len(results)
 		for _, raw := range pages {
 			p, _ := raw.(map[string]any)
 			infos, _ := p["imageinfo"].([]any)
@@ -1301,7 +1337,8 @@ func commons(task *Task, preset *Category, keyword string, count, minSizeKB int,
 				break
 			}
 		}
-		log(fmt.Sprintf("Wikimedia Commons 已选 %d/%d", len(results), count))
+		newN := notifyFound(onFound, results[pageStart:])
+		log(fmt.Sprintf("Wikimedia Commons 已选 %d/%d（本批新图 %d）", len(results), count, newN))
 		cont, _ := payload["continue"].(map[string]any)
 		next, ok := cont["gsroffset"].(float64)
 		if !ok {
@@ -1312,16 +1349,26 @@ func commons(task *Task, preset *Category, keyword string, count, minSizeKB int,
 	return results, nil
 }
 
-func collectFromCategory(task *Task, preset *Category, keyword, sorting string, count, minSizeKB int, log func(string), tiers map[int]bool) []imgItem {
+func collectFromCategory(task *Task, preset *Category, keyword, sorting string, count, minSizeKB int, log func(string), tiers map[int]bool, onFound foundFunc) []imgItem {
+	newTotal := 0
+	counting := func(items []imgItem) int {
+		n := notifyFound(onFound, items)
+		newTotal += n
+		return n
+	}
 	sources := []struct {
 		name string
 		fn   func() ([]imgItem, error)
 	}{
 		{"Wallhaven", func() ([]imgItem, error) {
-			return wallhaven(task, preset, keyword, sorting, count, minSizeKB, log, tiers)
+			return wallhaven(task, preset, keyword, sorting, count, minSizeKB, log, tiers, counting)
 		}},
-		{"Openverse", func() ([]imgItem, error) { return openverse(task, preset, keyword, count, minSizeKB, log, tiers) }},
-		{"Wikimedia Commons", func() ([]imgItem, error) { return commons(task, preset, keyword, count, minSizeKB, log, tiers) }},
+		{"Openverse", func() ([]imgItem, error) {
+			return openverse(task, preset, keyword, count, minSizeKB, log, tiers, counting)
+		}},
+		{"Wikimedia Commons", func() ([]imgItem, error) {
+			return commons(task, preset, keyword, count, minSizeKB, log, tiers, counting)
+		}},
 	}
 	for _, s := range sources {
 		if task != nil {
@@ -1335,13 +1382,18 @@ func collectFromCategory(task *Task, preset *Category, keyword, sorting string, 
 		}
 		log(fmt.Sprintf("正在从 %s 搜索…", s.name))
 		results, err := s.fn()
+		if len(results) > 0 {
+			// 部分结果已实时计入进度，中途出错也用已采到的，不换源重采双计
+			if err != nil {
+				log(fmt.Sprintf("%s 中途出错（%v），使用已采到的 %d 张（新图 %d）", s.name, err, len(results), newTotal))
+			} else {
+				log(fmt.Sprintf("使用数据源 %s，找到 %d 张（新图 %d）", s.name, len(results), newTotal))
+			}
+			return results
+		}
 		if err != nil {
 			log(fmt.Sprintf("%s 不可用（%v），换下一个数据源", s.name, err))
 			continue
-		}
-		if len(results) > 0 {
-			log(fmt.Sprintf("使用数据源 %s，找到 %d 张", s.name, len(results)))
-			return results
 		}
 		log(fmt.Sprintf("%s 没有结果，换下一个数据源", s.name))
 	}
@@ -1460,7 +1512,7 @@ func extractJSONImages(v any) ([]string, []string) {
 }
 
 // konachan API：post.json 分页，tags 作目录
-func collectKonachan(pageURL string, count int, log func(string), task *Task) []imgItem {
+func collectKonachan(pageURL string, count int, log func(string), task *Task, onFound foundFunc) []imgItem {
 	// 透传用户 URL 的 tags 参数（粘贴带 tags 的搜索链接只采该标签）
 	tagsParam := ""
 	if u, err := url.Parse(pageURL); err == nil {
@@ -1483,7 +1535,7 @@ func collectKonachan(pageURL string, count int, log func(string), task *Task) []
 		if tagsParam != "" {
 			api += "&tags=" + url.QueryEscape(tagsParam)
 		}
-		data, _, _, err := taskFetch(task, api, "https://konachan.net/", 30*time.Second, 0)
+		data, _, _, err := taskFetchFn(task, api, "https://konachan.net/", 30*time.Second, 0)
 		if err != nil {
 			failStreak++
 			if failStreak >= 10 {
@@ -1518,6 +1570,7 @@ func collectKonachan(pageURL string, count int, log func(string), task *Task) []
 			log("konachan 已采完")
 			break
 		}
+		var pageItems []imgItem
 		for _, p := range posts {
 			u, _ := p["file_url"].(string)
 			if u == "" || seen[u] {
@@ -1529,13 +1582,17 @@ func collectKonachan(pageURL string, count int, log func(string), task *Task) []
 			if f := strings.Fields(tags); len(f) > 0 {
 				sub = "konachan.net/" + cleanTag(f[0])
 			}
-			out = append(out, imgItem{URL: u, Referer: "https://konachan.net/", Sub: sub, HasSub: true})
-			if count > 0 && len(out) >= count {
-				log(fmt.Sprintf("konachan 已采 %d 张（第 %d 页）", len(out), page))
+			pageItems = append(pageItems, imgItem{URL: u, Referer: "https://konachan.net/", Sub: sub, HasSub: true})
+			if count > 0 && len(out)+len(pageItems) >= count {
+				newN := notifyFound(onFound, pageItems)
+				out = append(out, pageItems...)
+				log(fmt.Sprintf("konachan 已采 %d 张（第 %d 页，本页新图 %d）", len(out), page, newN))
 				return out
 			}
 		}
-		log(fmt.Sprintf("konachan 第 %d 页，累计 %d 张", page, len(out)))
+		newN := notifyFound(onFound, pageItems)
+		out = append(out, pageItems...)
+		log(fmt.Sprintf("konachan 第 %d 页，累计 %d 张（本页新图 %d）", page, len(out), newN))
 		if !sleepCancellable(task, 500*time.Millisecond, "") {
 			break
 		}
@@ -1544,7 +1601,7 @@ func collectKonachan(pageURL string, count int, log func(string), task *Task) []
 }
 
 // 通用 API 自适应：探测常见 JSON 接口并分页
-func collectGenericAPI(pageURL string, count int, log func(string), task *Task) []imgItem {
+func collectGenericAPI(pageURL string, count int, log func(string), task *Task, onFound foundFunc) []imgItem {
 	u, err := url.Parse(pageURL)
 	if err != nil {
 		return nil
@@ -1578,7 +1635,7 @@ func collectGenericAPI(pageURL string, count int, log func(string), task *Task) 
 	}
 	for _, cand := range candidates {
 		probe := mergeQuery(base + fmt.Sprintf(cand, 1))
-		data, ctype, _, err := taskFetch(task, probe, pageURL, 15*time.Second, 0)
+		data, ctype, _, err := taskFetchFn(task, probe, pageURL, 15*time.Second, 0)
 		if err != nil {
 			continue
 		}
@@ -1603,7 +1660,7 @@ func collectGenericAPI(pageURL string, count int, log func(string), task *Task) 
 				}
 			}
 			api := mergeQuery(base + fmt.Sprintf(cand, page))
-			data, _, _, err := taskFetch(task, api, pageURL, 30*time.Second, 0)
+			data, _, _, err := taskFetchFn(task, api, pageURL, 30*time.Second, 0)
 			if err != nil {
 				failStreak++
 				if failStreak >= 10 {
@@ -1643,19 +1700,22 @@ func collectGenericAPI(pageURL string, count int, log func(string), task *Task) 
 			if len(tags) > 0 {
 				sub, hasSub = u.Host+"/"+tags[0], true
 			}
-			newN := 0
+			var pageItems []imgItem
 			for _, raw := range urls {
 				abs := resolveURL(api, raw)
 				if !seen[abs] {
 					seen[abs] = true
-					out = append(out, imgItem{URL: abs, Referer: pageURL, Sub: sub, HasSub: hasSub})
-					newN++
-					if count > 0 && len(out) >= count {
+					pageItems = append(pageItems, imgItem{URL: abs, Referer: pageURL, Sub: sub, HasSub: hasSub})
+					if count > 0 && len(out)+len(pageItems) >= count {
+						notifyFound(onFound, pageItems)
+						out = append(out, pageItems...)
 						return out
 					}
 				}
 			}
-			log(fmt.Sprintf("API 第 %d 页，累计 %d 张", page, len(out)))
+			newN := notifyFound(onFound, pageItems)
+			out = append(out, pageItems...)
+			log(fmt.Sprintf("API 第 %d 页，累计 %d 张（本页新图 %d）", page, len(out), newN))
 			if newN == 0 {
 				break
 			}

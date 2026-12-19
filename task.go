@@ -386,7 +386,8 @@ type Task struct {
 	cancelled     bool
 	resumeCh      chan struct{}
 	total, done   int
-	collectFound  int // 采集阶段已发现图片数（total 未定时的采集进度）
+	collectFound  int  // 已发现图片数（流水线边采边下，total 随采集动态增长）
+	collecting    bool // 主采集/追加采集进行中（phase 判定，total>0 也不误报下载阶段）
 	ok, skipped   int
 	failed        int
 	uploaded      int
@@ -427,6 +428,10 @@ type Task struct {
 	resumeURLsDone    map[string]bool
 	resumeSourcesDone map[string]bool
 	lastCheckpoint    time.Time
+
+	// 流水线入队：runCrawlTask 启动下载工人后设置，采集回调把新图直接入下载队列
+	pipeMu sync.Mutex
+	pipeFn func(items []imgItem, isURL bool)
 
 	// opts 原子替换：继续任务改参数不与 worker 并发读写同一结构体
 	optsPtr atomic.Pointer[crawlOpts]
@@ -578,6 +583,67 @@ func (t *Task) addCollected(items []imgItem, isURL bool) int {
 		}
 	}
 	return n
+}
+
+// addCollectedItems 同 addCollected，返回真正新增的条目（流水线入队用）
+func (t *Task) addCollectedItems(items []imgItem, isURL bool) []imgItem {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.collectedSeen == nil {
+		t.collectedSeen = map[string]bool{}
+	}
+	var fresh []imgItem
+	for _, it := range items {
+		if !t.collectedSeen[it.URL] {
+			t.collectedSeen[it.URL] = true
+			t.collected = append(t.collected, collectedItem{it, isURL})
+			fresh = append(fresh, it)
+		}
+	}
+	return fresh
+}
+
+// noteFound 采集途中实时登记新发现图片并增量更新采集进度（collectFound），
+// 返回全局去重后的新增数（日志与进度同一口径）。登记进已发现清单后，
+// 来源采完合并时再 noteFound 同一批返回 0，不双计；断点落盘走已有节流，
+// 重启带回已发现清单后重采同一页也只计真正新增。
+func (t *Task) noteFound(items []imgItem, isURL bool) int {
+	if t == nil {
+		return len(items)
+	}
+	fresh := t.addCollectedItems(items, isURL)
+	if len(fresh) > 0 {
+		t.mu.Lock()
+		t.collectFound += len(fresh)
+		t.mu.Unlock()
+		// 流水线：采到一批立即入下载队列边采边下（入队含限额/total 动态增长）
+		t.pipeMu.Lock()
+		fn := t.pipeFn
+		t.pipeMu.Unlock()
+		if fn != nil {
+			fn(fresh, isURL)
+		}
+		t.checkpointSave()
+	}
+	return len(fresh)
+}
+
+// foundCallback 构造采集通道的实时进度回调：先补齐子目录（与采完合并时
+// 的归目录规则一致，断点清单里的 sub 才正确），再登记计数。
+// forcedSub 非 nil 时强制覆盖（选中一级标签），否则仅给无子目录的补 defaultSub。
+func (t *Task) foundCallback(isURL bool, forcedSub *string, defaultSub string) foundFunc {
+	return func(items []imgItem) int {
+		cp := make([]imgItem, len(items))
+		for i, it := range items {
+			if forcedSub != nil {
+				it.Sub, it.HasSub = *forcedSub, true
+			} else if !it.HasSub && defaultSub != "" {
+				it.Sub, it.HasSub = defaultSub, true
+			}
+			cp[i] = it
+		}
+		return t.noteFound(cp, isURL)
+	}
 }
 
 // collectedSnapshot 已发现清单快照；超过上限 ok=false 表示未持久化（恢复时重新采集）
@@ -845,19 +911,21 @@ func (t *Task) toDict() map[string]any {
 	}
 	files := append([]string{}, t.files...)
 	collectTarget := 0
-	if o := t.Opts; o != nil && o.Count > 0 {
-		n := len(o.Categories)
-		if o.Keyword != "" {
-			n = 1
+	if o := t.Opts; o != nil {
+		if o.Count > 0 {
+			n := len(o.Categories)
+			if o.Keyword != "" {
+				n = 1
+			}
+			collectTarget = o.Count * n
 		}
-		collectTarget = o.Count * n
 		if o.URLCount > 0 {
 			collectTarget += o.URLCount
 		}
 	}
 	phase := status
 	if status == "running" || status == "paused" {
-		if t.total == 0 {
+		if t.collecting || t.total == 0 {
 			phase = "collecting"
 		} else if t.done < t.total {
 			phase = "downloading"
@@ -981,7 +1049,7 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 				task.collected = append(task.collected, ci)
 			}
 		}
-		task.collectFound = len(seenURLs)
+		task.collectFound = len(seenURLs) + task.done
 		task.mu.Unlock()
 		task.log(fmt.Sprintf("断点续采：已发现 %d 张带回，跳过已采网址 %d 个/来源 %d 个，继续采集剩余",
 			len(seenURLs), len(task.resumeURLsDone), len(task.resumeSourcesDone)))
@@ -1005,10 +1073,7 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 		}
 		seenMu.Unlock()
 		if len(fresh) > 0 {
-			task.addCollected(fresh, false)
-			task.mu.Lock()
-			task.collectFound += len(fresh)
-			task.mu.Unlock()
+			task.noteFound(fresh, false) // 实时已登记的返回 0，不双计
 		}
 	}
 
@@ -1025,6 +1090,727 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 		}
 	}
 	setCurrent := func(s string) { task.mu.Lock(); task.current = s; task.mu.Unlock() }
+	var index *hashIndex
+	if dedupe {
+		index = getHashIndex(saveRoot, task.log)
+		indexMu.Lock()
+		n := len(index.Hashes)
+		indexMu.Unlock()
+		task.log(fmt.Sprintf("去重索引已有 %d 张，已下载的会自动跳过", n))
+	}
+	seenHashes := map[string]bool{}
+	usedNames := map[string]bool{} // key=目录+文件名，按目录隔离
+	var stateMu sync.Mutex
+	var throttleMu sync.Mutex
+	var throttleLast time.Time
+	var freqMu sync.Mutex
+	var freqTimes []time.Time
+	var savedFiles []string
+	var savedSinceFlush int
+	type uploadItem struct{ path, url string } // url 用于上传完成后清 pending（已下未传不丢）
+	uploadQueue := make(chan uploadItem, 1024)
+	uploadEnabled := opts.Upload
+	olEnabled, _ := olCfg["enabled"].(bool)
+	olURL, _ := olCfg["url"].(string)
+	olUser, _ := olCfg["username"].(string)
+	olPass, _ := olCfg["password"].(string)
+	if uploadEnabled {
+		if _, has := olCfg["enabled"]; has && !olEnabled {
+			task.log("OpenList 已关闭，跳过上传")
+			uploadEnabled = false
+		} else if olURL == "" || olUser == "" {
+			task.log("未配置 OpenList，跳过上传")
+			uploadEnabled = false
+		}
+	}
+
+	// downloadOne 返回日志与是否已入上传队列（入队时 pending 由上传工人完成后清，
+	// 断点清单因此包含已采未下+已下未传）
+	downloadOne := func(item imgItem) (string, bool) {
+		opts := task.getOpts()
+		sub, hasSub := opts.Subdir, opts.Subdir != ""
+		if item.HasSub {
+			sub, hasSub = item.Sub, true
+		}
+		itemDir := saveRoot
+		if subdirByCat && hasSub && sub != "" {
+			itemDir = filepath.Join(saveRoot, sub)
+		}
+		_ = os.MkdirAll(itemDir, 0o755)
+		task.waitIfPaused()
+		bump := func(fn func()) { task.mu.Lock(); fn(); task.mu.Unlock() }
+		if opts.TestOnly {
+			bump(func() { task.ok++ })
+			return "测试采集", false
+		}
+		task.mu.Lock()
+		cancelled := task.cancelled
+		task.mu.Unlock()
+		if cancelled {
+			return "已取消", false
+		}
+		skip := func(reason string, dedup bool) string {
+			bump(func() {
+				task.skipped++
+				if dedup {
+					task.deduped++
+				}
+			})
+			return reason
+		}
+		if dedupe && index != nil {
+			indexMu.Lock()
+			digest, known := index.URLs[item.URL]
+			var info *hashInfo
+			if known {
+				info = index.Hashes[digest]
+			}
+			indexMu.Unlock()
+			if known {
+				// 断点续采：已下载但未上传的补入上传队列，不重复下载
+				queued := false
+				if uploadEnabled && info != nil && !info.Uploaded {
+					path := filepath.Join(saveRoot, filepath.FromSlash(info.Rel))
+					if _, err := os.Stat(path); err == nil {
+						task.mu.Lock()
+						task.uploadTotal++
+						task.mu.Unlock()
+						select {
+						case uploadQueue <- uploadItem{path, item.URL}:
+							queued = true
+						case <-task.cancelCh:
+							task.mu.Lock()
+							task.uploadDone++
+							task.mu.Unlock()
+						}
+					}
+				}
+				return skip("跳过（已下载过）"+item.URL, true), queued
+			}
+		}
+		urlName := ""
+		if u, err := url.Parse(item.URL); err == nil {
+			urlName = filepath.Base(u.Path)
+		}
+		// 不再按文件名单独去重（不同站 1.jpg 会互相误杀），只靠 URL+内容哈希
+		if len(opts.AllowedExts) > 0 && urlName != "" {
+			ext0 := strings.ToLower(filepath.Ext(urlName))
+			if imageExts[ext0] && !opts.AllowedExts[ext0] {
+				return skip("跳过（格式不符）"+urlName, false), false
+			}
+		}
+		// 间隔/频率在去重与格式预检之后、真正发请求之前生效：
+		// 跳过的图片不消耗间隔与频率额度
+		if opts.Interval > 0 {
+			throttleMu.Lock()
+			wait := time.Until(throttleLast.Add(time.Duration(opts.Interval * float64(time.Second))))
+			throttleLast = time.Now().Add(wait)
+			throttleMu.Unlock()
+			if wait > 0 && !sleepCancellable(task, wait, "采集间隔") {
+				return "已取消", false
+			}
+		}
+		if opts.FreqWindow > 0 && opts.FreqLimit > 0 {
+			for {
+				freqMu.Lock()
+				now := time.Now()
+				cut := now.Add(-time.Duration(opts.FreqWindow * float64(time.Second)))
+				kept := freqTimes[:0]
+				for _, t := range freqTimes {
+					if t.After(cut) {
+						kept = append(kept, t)
+					}
+				}
+				freqTimes = kept
+				if len(freqTimes) < opts.FreqLimit {
+					freqTimes = append(freqTimes, now)
+					freqMu.Unlock()
+					break
+				}
+				wait := time.Until(freqTimes[0].Add(time.Duration(opts.FreqWindow * float64(time.Second))))
+				freqMu.Unlock()
+				if wait > 5*time.Second {
+					wait = 5 * time.Second
+				}
+				if !sleepCancellable(task, wait, "频率限制") {
+					return "已取消", false
+				}
+			}
+		}
+		var data []byte
+		var ctype string
+		maxBytes := int64(imageMaxBytes)
+		if opts.MaxSizeKB > 0 && int64(opts.MaxSizeKB)*1024 < maxBytes {
+			maxBytes = int64(opts.MaxSizeKB) * 1024
+		}
+		for attempt := 0; ; attempt++ {
+			var err error
+			data, ctype, _, err = taskFetchFn(task, item.URL, item.Referer, 30*time.Second, maxBytes)
+			if err == nil {
+				break
+			}
+			if errors.Is(err, errTooLarge) {
+				if opts.MaxSizeKB > 0 {
+					return skip(fmt.Sprintf("跳过（太大，超过 %dKB）%s", opts.MaxSizeKB, item.URL), false), false
+				}
+				bump(func() { task.failed++ })
+				return fmt.Sprintf("失败 %s (%v)", item.URL, err), false
+			}
+			if task.isCancelled() {
+				return "已取消", false
+			}
+			if isPermanentErr(err) {
+				bump(func() { task.failed++ })
+				return fmt.Sprintf("失败 %s (%v，永久错误不重试)", item.URL, err), false
+			}
+			if attempt >= opts.RetryCount {
+				bump(func() { task.failed++ })
+				return fmt.Sprintf("失败 %s (%v)", item.URL, err), false
+			}
+			wait := retryBackoff(attempt + 1) // 5xx/网络错误指数退避
+			label := "重试等待"
+			if isBanErr(err) {
+				wait = banWaitFor(task)
+				label = "封禁等待"
+			}
+			task.log(fmt.Sprintf("重试 %d/%d %s（%d 秒后）", attempt+1, opts.RetryCount, item.URL, int(wait.Seconds())))
+			task.addRetrying()
+			ok := sleepCancellable(task, wait, label)
+			task.doneRetrying()
+			if !ok {
+				return "已取消", false
+			}
+		}
+		ext := ""
+		if u, err := url.Parse(item.URL); err == nil {
+			ext = strings.ToLower(filepath.Ext(u.Path))
+		}
+		if ctype != "" && !strings.HasPrefix(ctype, "image/") && !imageExts[ext] {
+			return skip("跳过（不是图片）"+item.URL, false), false
+		}
+		if !isImageData(data) {
+			// HTML 错误页等伪装图片不落盘、不进索引
+			return skip("跳过（内容不是图片）"+item.URL, false), false
+		}
+		if len(data) < opts.MinSizeKB*1024 {
+			return skip(fmt.Sprintf("跳过（太小 %dKB）%s", len(data)/1024, item.URL), false), false
+		}
+		if opts.MaxSizeKB > 0 && len(data) > opts.MaxSizeKB*1024 {
+			return skip(fmt.Sprintf("跳过（太大 %dKB）%s", len(data)/1024, item.URL), false), false
+		}
+		if len(opts.Tiers) > 0 || len(opts.Orientations) > 0 {
+			w, h, known := imageDimensions(data)
+			if !known {
+				// 选了清晰度/方向档时未知尺寸（SVG/ICO/AVIF 等）不放行
+				return skip("跳过（尺寸未知，不满足选中档位）"+item.URL, false), false
+			}
+			if len(opts.Tiers) > 0 && !resolutionOK(w, h, true, opts.Tiers) {
+				return skip(fmt.Sprintf("跳过（画质 %dx%d 不在选中档位）%s", w, h, item.URL), false), false
+			}
+			if len(opts.Orientations) > 0 {
+				orient, label := "square", "方图"
+				if w > h {
+					orient, label = "landscape", "横屏"
+				} else if h > w {
+					orient, label = "portrait", "竖屏"
+				}
+				if !opts.Orientations[orient] {
+					return skip(fmt.Sprintf("跳过（方向 %s %dx%d 不在选中）%s", label, w, h, item.URL), false), false
+				}
+			}
+		}
+		sum := md5.Sum(data)
+		digest := hex.EncodeToString(sum[:])
+		name := safeFilename(item.URL, ctype)
+		if len(opts.AllowedExts) > 0 && !opts.AllowedExts[strings.ToLower(filepath.Ext(name))] {
+			return skip("跳过（格式不符）"+name, false), false
+		}
+		stateMu.Lock()
+		if seenHashes[digest] {
+			stateMu.Unlock()
+			return skip("跳过（内容重复）"+name, true), false
+		}
+		if dedupe && index != nil {
+			indexMu.Lock()
+			_, exists := index.Hashes[digest]
+			if exists {
+				index.URLs[item.URL] = digest
+			}
+			indexMu.Unlock()
+			if exists {
+				stateMu.Unlock()
+				return skip("跳过（已下载过，内容相同）"+name, true), false
+			}
+		}
+		seenHashes[digest] = true
+		stateMu.Unlock()
+		// O_EXCL 循环改名防覆盖：原名 -> name_<digest8> -> name_<digest8>-2 ...
+		path := ""
+		e := filepath.Ext(name)
+		rootName := strings.TrimSuffix(name, e)
+		for attempt := 0; attempt < 100; attempt++ {
+			candidate := name
+			if attempt == 1 {
+				candidate = rootName + "_" + digest[:8] + e
+			} else if attempt > 1 {
+				candidate = fmt.Sprintf("%s_%s-%d%s", rootName, digest[:8], attempt, e)
+			}
+			key := itemDir + "\x00" + candidate
+			stateMu.Lock()
+			used := usedNames[key]
+			if !used {
+				usedNames[key] = true
+			}
+			stateMu.Unlock()
+			if used {
+				continue
+			}
+			f, err := os.OpenFile(filepath.Join(itemDir, candidate), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+			if err != nil {
+				if os.IsExist(err) {
+					continue
+				}
+				bump(func() { task.failed++ })
+				return fmt.Sprintf("失败（写入）%s (%v)", candidate, err), false
+			}
+			if _, err := f.Write(data); err != nil {
+				f.Close()
+				_ = os.Remove(filepath.Join(itemDir, candidate))
+				bump(func() { task.failed++ })
+				return fmt.Sprintf("失败（写入）%s (%v)", candidate, err), false
+			}
+			if err := f.Close(); err != nil {
+				bump(func() { task.failed++ })
+				return fmt.Sprintf("失败（写入）%s (%v)", candidate, err), false
+			}
+			name = candidate
+			path = filepath.Join(itemDir, candidate)
+			break
+		}
+		if path == "" {
+			bump(func() { task.failed++ })
+			return fmt.Sprintf("失败（写入）%s (同名文件过多)", name), false
+		}
+		bump(func() { task.ok++ })
+		rel, _ := filepath.Rel(saveRoot, path)
+		rel = filepath.ToSlash(rel)
+		task.mu.Lock()
+		task.files = append(task.files, rel)
+		task.mu.Unlock()
+		stateMu.Lock()
+		savedFiles = append(savedFiles, path)
+		savedSinceFlush++
+		flush := dedupe && index != nil && savedSinceFlush >= 50
+		if flush {
+			savedSinceFlush = 0
+		}
+		stateMu.Unlock()
+		if dedupe && index != nil {
+			indexMu.Lock()
+			hi := &hashInfo{Rel: rel, Size: int64(len(data))}
+			if st, err := os.Stat(path); err == nil {
+				hi.ModTime = st.ModTime().Unix()
+			}
+			index.Hashes[digest] = hi
+			index.URLs[item.URL] = digest
+			indexMu.Unlock()
+			if flush {
+				saveHashIndex(saveRoot, index)
+			}
+		}
+		queued := false
+		if uploadEnabled {
+			// uploadTotal 按实际入队数统计，不含跳过/失败的下载
+			task.mu.Lock()
+			task.uploadTotal++
+			task.mu.Unlock()
+			select {
+			case uploadQueue <- uploadItem{path, item.URL}:
+				queued = true
+			case <-task.cancelCh:
+				task.mu.Lock()
+				task.uploadDone++
+				task.mu.Unlock()
+			}
+		}
+		return fmt.Sprintf("完成 %s (%dKB)", name, len(data)/1024), queued
+	}
+
+	if opts.Interval > 0 {
+		task.log(fmt.Sprintf("采集间隔 %v 秒", opts.Interval))
+	}
+	workers := clampConcurrency(concurrency)
+	task.log(fmt.Sprintf("下载并发数 %d（全局上限，多任务共享）", workers))
+
+	var uploaderDone chan struct{}
+	if uploadEnabled {
+		remoteBase, _ := olCfg["remote_dir"].(string)
+		if remoteBase == "" {
+			remoteBase = "/images"
+		}
+		remoteBase = strings.TrimSuffix(remoteBase, "/")
+		deleteAfter, _ := olCfg["delete_after_upload"].(bool)
+		uploaderDone = make(chan struct{})
+		go func() {
+			defer close(uploaderDone)
+			baseClient := &openListClient{base: strings.TrimSuffix(olURL, "/"), username: olUser, password: olPass, ctx: task.ctx}
+			if err := baseClient.login(); err != nil {
+				task.log(fmt.Sprintf("OpenList 连接失败 (%v)", err))
+				for up := range uploadQueue {
+					task.mu.Lock()
+					task.uploadFailed++
+					task.uploadDone++
+					task.mu.Unlock()
+					task.completePending(up.url)
+				}
+				return
+			}
+			// 上传小并发 3：每 worker 独立 client（token 不共享写），ensureDir 加锁去重
+			var ensuredMu sync.Mutex
+			ensured := map[string]bool{}
+			var upWG sync.WaitGroup
+			for w := 0; w < 3; w++ {
+				upWG.Add(1)
+				go func() {
+					defer upWG.Done()
+					client := &openListClient{base: baseClient.base, username: olUser, password: olPass, token: baseClient.token, ctx: task.ctx}
+					for up := range uploadQueue {
+						path := up.path
+						func() {
+							defer task.completePending(up.url) // 上传结束才清 pending
+							task.waitIfPaused()
+							if task.isCancelled() {
+								task.mu.Lock()
+								task.uploadDone++
+								task.mu.Unlock()
+								return
+							}
+							relDir, _ := filepath.Rel(saveRoot, filepath.Dir(path))
+							remoteDir := remoteBase
+							if relDir != "." {
+								remoteDir += "/" + filepath.ToSlash(relDir)
+							}
+							ensuredMu.Lock()
+							needEnsure := !ensured[remoteDir]
+							ensured[remoteDir] = true
+							ensuredMu.Unlock()
+							if needEnsure {
+								if err := client.ensureDir(remoteDir); err != nil {
+									task.log(fmt.Sprintf("创建远程目录失败 %s (%v)，继续尝试上传", remoteDir, err))
+								}
+							}
+							if err := retryUpload(client, path, remoteDir, opts.RetryCount, task.log, task); err != nil {
+								task.mu.Lock()
+								task.uploadFailed++
+								task.uploadDone++
+								task.mu.Unlock()
+								task.log(fmt.Sprintf("上传失败 %s (%v)", filepath.Base(path), err))
+								return
+							}
+							task.mu.Lock()
+							task.uploaded++
+							task.uploadDone++
+							task.mu.Unlock()
+							task.log("已上传 " + filepath.Base(path))
+							if deleteAfter {
+								if err := os.Remove(path); err != nil {
+									// 删除失败不计数不标记，日志说明
+									task.log(fmt.Sprintf("删除本地失败 %s (%v)，未标记已上传删除", filepath.Base(path), err))
+									return
+								}
+								task.mu.Lock()
+								task.deleted++
+								task.mu.Unlock()
+								if dedupe && index != nil {
+									rel, _ := filepath.Rel(saveRoot, path)
+									rel = filepath.ToSlash(rel)
+									indexMu.Lock()
+									for _, info := range index.Hashes {
+										if info.Rel == rel {
+											info.Uploaded = true
+										}
+									}
+									saveHashIndexLocked(saveRoot, index)
+									indexMu.Unlock()
+								}
+								task.log("已删除本地 " + filepath.Base(path))
+							}
+						}()
+					}
+				}()
+			}
+			upWG.Wait()
+		}()
+	}
+
+	downloadQueue := make(chan imgItem, 1024)
+	var queueMu sync.Mutex
+	queueClosed := false
+	senders := 1 // 主采集发送者，采集结束时减一
+	var remaining atomic.Int64
+	var dlWG sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		dlWG.Add(1)
+		go func() {
+			defer dlWG.Done()
+			for it := range downloadQueue {
+				func() {
+					uploadQueued := false
+					defer func() {
+						if r := recover(); r != nil {
+							task.mu.Lock()
+							task.failed++
+							task.mu.Unlock()
+							task.log(fmt.Sprintf("失败 %s (%v)", it.URL, r))
+						}
+						if !uploadQueued {
+							task.completePending(it.URL)
+						}
+						task.mu.Lock()
+						task.done++
+						doneNow := task.done
+						task.mu.Unlock()
+						remaining.Add(-1)
+						if doneNow%10 == 0 {
+							go saveTasks() // 每 10 张落盘进度
+						}
+					}()
+					msg, queued := downloadOne(it)
+					uploadQueued = queued
+					task.log(msg)
+				}()
+			}
+		}()
+	}
+	// 每 30 秒落盘进度（计数+待下载清单），kill/更新后断点续采
+	stopSaver := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopSaver:
+				return
+			case <-ticker.C:
+				saveTasks()
+			}
+		}
+	}()
+	defer close(stopSaver)
+
+	// 流水线入队：采集回调/合并把新图立即送入下载队列，total 动态增长；
+	// 限额在此生效（网址图 URLCount、总量 20000），截断只记一次日志。
+	var pipeCapMu sync.Mutex
+	pipeEnqueued := task.done // 已完成数计入总量上限
+	pipeURLEnqueued := 0
+	pipeTruncLogged := false
+	enqueuePipeline := func(items []imgItem, isURL bool, countTotal bool) int {
+		if len(items) == 0 || task.isCancelled() {
+			return 0
+		}
+		pipeCapMu.Lock()
+		if countTotal {
+			room := 20000 - pipeEnqueued
+			if isURL && !opts.CrawlAll && opts.URLCount > 0 {
+				if r := opts.URLCount - pipeURLEnqueued; r < room {
+					room = r
+				}
+			}
+			if room < 0 {
+				room = 0
+			}
+			if len(items) > room {
+				if !pipeTruncLogged {
+					pipeTruncLogged = true
+					task.log(fmt.Sprintf("采集图片超过限额（网址上限/总量 20000），多余 %d 张不入下载队列", len(items)-room))
+				}
+				items = items[:room]
+			}
+		}
+		pipeEnqueued += len(items)
+		if isURL {
+			pipeURLEnqueued += len(items)
+		}
+		pipeCapMu.Unlock()
+		if len(items) == 0 {
+			return 0
+		}
+		if countTotal {
+			task.mu.Lock()
+			task.total += len(items)
+			task.mu.Unlock()
+		}
+		remaining.Add(int64(len(items)))
+		task.setPending(items)
+		for _, it := range items {
+			downloadQueue <- it // 工人边采边下；取消时工人快速排空返回已取消
+		}
+		return len(items)
+	}
+	task.pipeMu.Lock()
+	task.pipeFn = func(items []imgItem, isURL bool) { enqueuePipeline(items, isURL, true) }
+	task.pipeMu.Unlock()
+
+	srcCats := map[string]bool{}
+	for _, k := range opts.Categories {
+		srcCats[k] = true
+	}
+	srcURLs := map[string]bool{}
+	for _, u := range opts.URLs {
+		srcURLs[u] = true
+	}
+	srcKeyword := opts.Keyword
+	var srcMu sync.Mutex
+	addSourceFn := func(body map[string]any) {
+		queueMu.Lock()
+		if queueClosed {
+			queueMu.Unlock()
+			task.log("任务下载已结束，追加采集忽略")
+			return
+		}
+		senders++
+		queueMu.Unlock()
+		defer func() {
+			queueMu.Lock()
+			senders--
+			queueMu.Unlock()
+		}()
+		newOpts, _, errStr := buildCrawlOpts(body)
+		if errStr != "" {
+			return
+		}
+		var added []imgItem
+		srcMu.Lock()
+		defer srcMu.Unlock()
+		task.mu.Lock()
+		task.collecting = true
+		totalBefore := task.total
+		task.mu.Unlock()
+		defer func() {
+			task.mu.Lock()
+			task.collecting = false
+			task.collectFound = task.total
+			task.mu.Unlock()
+		}()
+		for _, preset := range allCategories() {
+			wanted := false
+			for _, k := range newOpts.Categories {
+				if k == preset.Key {
+					wanted = true
+				}
+			}
+			if !wanted || srcCats[preset.Key] {
+				continue
+			}
+			srcCats[preset.Key] = true
+			setCurrent(fmt.Sprintf("分类「%s」正在采集中", preset.Name))
+			task.log(fmt.Sprintf("新增分类「%s」搜索中…", preset.Name))
+			p := preset
+			sub := cleanTagRe.ReplaceAllString(preset.Name, "_")
+			for _, it := range collectFromCategory(task, &p, "", newOpts.Sorting, count, newOpts.MinSizeKB, task.log, newOpts.Tiers, task.foundCallback(false, nil, sub)) {
+				seenMu.Lock()
+				if !seenURLs[it.URL] {
+					seenURLs[it.URL] = true
+					it.Sub, it.HasSub = sub, true
+					added = append(added, it)
+				}
+				seenMu.Unlock()
+			}
+		}
+		if newOpts.Keyword != "" && newOpts.Keyword != srcKeyword {
+			srcKeyword = newOpts.Keyword
+			setCurrent(fmt.Sprintf("关键词「%s」正在采集中", newOpts.Keyword))
+			task.log(fmt.Sprintf("新增关键词「%s」搜索中…", newOpts.Keyword))
+			for _, it := range collectFromCategory(task, nil, newOpts.Keyword, newOpts.Sorting, count, newOpts.MinSizeKB, task.log, newOpts.Tiers, task.foundCallback(false, nil, "")) {
+				seenMu.Lock()
+				if !seenURLs[it.URL] {
+					seenURLs[it.URL] = true
+					added = append(added, it)
+				}
+				seenMu.Unlock()
+			}
+		}
+		for _, pageURL := range newOpts.URLs {
+			if srcURLs[pageURL] {
+				continue
+			}
+			srcURLs[pageURL] = true
+			task.mu.Lock()
+			task.urls = append(task.urls, map[string]string{"url": pageURL, "state": "active"})
+			task.current = pageURL + " 正在采集中"
+			task.mu.Unlock()
+			task.log("新增网址采集 " + pageURL)
+			host := ""
+			if u, err := url.Parse(pageURL); err == nil {
+				host = u.Host
+			}
+			forcedSub := forcedURLSub(newOpts, pageURL)
+			onFound := task.foundCallback(true, forcedSub, host)
+			var found []imgItem
+			if strings.Contains(host, "konachan.net") {
+				found = collectKonachan(pageURL, newOpts.Count, task.log, task, onFound)
+			} else if strings.Contains(host, "veil.ortlinde.com") {
+				found = collectVeilAPI(pageURL, newOpts.Count, task.log, task, onFound)
+			} else {
+				maxPages := 50
+				depth := newOpts.Depth
+				if newOpts.CrawlAll {
+					depth, maxPages = 999, 2000
+				}
+				found = collectFromURL(pageURL, depth, maxPages, task.log, task, forcedSub, onFound)
+			}
+			found = applyForcedURLSub(found, forcedSub)
+			task.mu.Lock()
+			if len(task.urls) > 0 {
+				task.urls[len(task.urls)-1]["state"] = "done"
+			}
+			task.mu.Unlock()
+			for _, it := range found {
+				if !it.HasSub {
+					it.Sub, it.HasSub = host, true
+				}
+				seenMu.Lock()
+				if !seenURLs[it.URL] {
+					seenURLs[it.URL] = true
+					added = append(added, it)
+				}
+				seenMu.Unlock()
+			}
+		}
+		if len(added) > 0 {
+			// 追加图片已在采集回调中实时入下载队列（限额/total 由流水线统一处理），
+			// 这里只补登记未实时入队的并按 total 增量报数，不重复入队
+			task.noteFound(added, true)
+			task.mu.Lock()
+			addedN := task.total - totalBefore
+			task.mu.Unlock()
+			go saveTasks()
+			task.log(fmt.Sprintf("已追加 %d 张到下载队列（边采边下）", addedN))
+		}
+		setCurrent("正在下载图片")
+	}
+	task.addSourceMu.Lock()
+	task.addSource = addSourceFn
+	pending := task.pendingSources
+	task.pendingSources = nil
+	task.addSourceMu.Unlock()
+	for _, b := range pending {
+		task.log("执行采集阶段排队的新增来源")
+		task.queueAddSource(b)
+	}
+
+	// 流水线启动：恢复清单先入队下载，主采集随后边采边下
+	if resuming {
+		enqueuePipeline(images, true, false)
+	} else {
+		enqueuePipeline(images, false, true)
+		enqueuePipeline(urlImages, true, true)
+	}
+	task.mu.Lock()
+	task.collecting = !resuming
+	task.mu.Unlock()
+	saveTasks()
+
 	if !resuming && opts.Keyword != "" && !task.isCancelled() && !task.resumeSourcesDone["keyword"] {
 		setCurrent(fmt.Sprintf("关键词「%s」正在采集中", opts.Keyword))
 		task.log(fmt.Sprintf("关键词「%s」搜索中…", opts.Keyword))
@@ -1032,7 +1818,7 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 		if len(presets) > 0 {
 			first = &presets[0]
 		}
-		addFound(collectFromCategory(task, first, opts.Keyword, opts.Sorting, count, opts.MinSizeKB, task.log, opts.Tiers), "", false)
+		addFound(collectFromCategory(task, first, opts.Keyword, opts.Sorting, count, opts.MinSizeKB, task.log, opts.Tiers, task.foundCallback(false, nil, "")), "", false)
 		if !task.isCancelled() {
 			task.markSourceDone("keyword")
 			saveTasks()
@@ -1054,7 +1840,7 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 			task.waitIfPaused()
 			setCurrent(fmt.Sprintf("分类「%s」正在采集中", preset.Name))
 			task.log(fmt.Sprintf("分类「%s」搜索中…", preset.Name))
-			addFound(collectFromCategory(task, &preset, "", opts.Sorting, count, opts.MinSizeKB, task.log, opts.Tiers), cleanTagRe.ReplaceAllString(preset.Name, "_"), true)
+			addFound(collectFromCategory(task, &preset, "", opts.Sorting, count, opts.MinSizeKB, task.log, opts.Tiers, task.foundCallback(false, nil, cleanTagRe.ReplaceAllString(preset.Name, "_"))), cleanTagRe.ReplaceAllString(preset.Name, "_"), true)
 			if !task.isCancelled() {
 				task.markSourceDone("cat:" + preset.Key)
 				saveTasks()
@@ -1093,10 +1879,11 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 			host = u.Host
 		}
 		forcedSub := forcedURLSub(opts, pageURL)
+		onFound := task.foundCallback(true, forcedSub, host)
 		var found []imgItem
 		if strings.Contains(host, "konachan.net") {
 			task.log("konachan API 采集（post.json 分页）")
-			found = collectKonachan(pageURL, opts.Count, task.log, task)
+			found = collectKonachan(pageURL, opts.Count, task.log, task, onFound)
 		} else if strings.Contains(host, "veil.ortlinde.com") {
 			n := opts.Count
 			if n == 0 {
@@ -1104,16 +1891,16 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 			} else {
 				task.log(fmt.Sprintf("veil API 采集 %s（抽 %d 套）", pageURL, n))
 			}
-			found = collectVeilAPI(pageURL, n, task.log, task)
+			found = collectVeilAPI(pageURL, n, task.log, task, onFound)
 		} else if opts.CrawlAll {
 			task.log(fmt.Sprintf("整站采集 %s（递归所有同站页面，最多 2000 页）", pageURL))
-			found = collectGenericAPI(pageURL, opts.Count, task.log, task)
+			found = collectGenericAPI(pageURL, opts.Count, task.log, task, onFound)
 			if len(found) == 0 {
-				found = collectFromURL(pageURL, 999, 2000, task.log, task, forcedSub)
+				found = collectFromURL(pageURL, 999, 2000, task.log, task, forcedSub, onFound)
 			}
 		} else {
 			task.log("采集 " + pageURL)
-			found = collectFromURL(pageURL, opts.Depth, 50, task.log, task, forcedSub)
+			found = collectFromURL(pageURL, opts.Depth, 50, task.log, task, forcedSub, onFound)
 		}
 		found = applyForcedURLSub(found, forcedSub)
 		// 每个网址采完立即合并计数并落盘断点（已采网址+已发现清单），
@@ -1132,10 +1919,7 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 		}
 		seenMu.Unlock()
 		if len(fresh) > 0 {
-			task.addCollected(fresh, true)
-			task.mu.Lock()
-			task.collectFound += len(fresh)
-			task.mu.Unlock()
+			task.noteFound(fresh, true) // 逐页实时已登记的返回 0，不双计
 		}
 		task.mu.Lock()
 		if idx < len(task.urls) {
@@ -1175,704 +1959,21 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 			crawlOneURL(i, u)
 		}
 	}
-	if !resuming {
-		task.mu.Lock()
-		task.collectFound = len(images) + len(urlImages)
-		task.mu.Unlock()
-	}
-	// 各来源分别限额后合并：网址图不被分类图整批截掉，总量上限 20000
-	if resuming {
-		// images 已是待下载清单，total/done 保持恢复值，不重新限额
-	} else if !opts.CrawlAll && opts.URLCount > 0 && len(urlImages) > opts.URLCount {
-		urlImages = urlImages[:opts.URLCount]
-	}
-	if !resuming {
-		if len(urlImages) > 20000 {
-			urlImages = urlImages[:20000]
-		}
-		if room := 20000 - len(urlImages); len(images) > room {
-			task.log(fmt.Sprintf("分类/关键词图片 %d 张超过剩余上限，截取 %d 张（网址图 %d 张保留）", len(images), room, len(urlImages)))
-			images = images[:room]
-		}
-		images = append(images, urlImages...)
-	}
 
+	// 主采集结束：采集进度满格校准，完成判定等下载队列清空（senders 归零）
 	task.mu.Lock()
-	if !resuming {
-		task.total = len(images)
-	} else if task.total < task.done+len(images) {
-		task.total = task.done + len(images)
-	}
+	task.collecting = false
+	task.collectFound = task.total
+	totalNow := task.total
 	task.current = "正在下载图片"
 	task.mu.Unlock()
-	task.setPending(images)
-	saveTasks() // 进入下载阶段立即落盘清单+计数，kill 后可断点续采
-	task.log(fmt.Sprintf("共 %d 张，保存到 %s", len(images), saveDir))
-	if len(images) == 0 {
-		task.mu.Lock()
-		if task.cancelled {
-			task.status = "cancelled"
-		} else if opts.TestOnly {
-			task.status = "done"
-		} else {
-			task.status = "failed" // 采集全失败/无结果
-		}
-		task.mu.Unlock()
-		if !task.isCancelled() && !opts.TestOnly {
-			task.log("采集失败：没有采到任何图片")
-		}
-		saveTasks()
-		return
-	}
-
-	var index *hashIndex
-	if dedupe {
-		index = getHashIndex(saveRoot, task.log)
-		indexMu.Lock()
-		n := len(index.Hashes)
-		indexMu.Unlock()
-		task.log(fmt.Sprintf("去重索引已有 %d 张，已下载的会自动跳过", n))
-	}
-	seenHashes := map[string]bool{}
-	usedNames := map[string]bool{} // key=目录+文件名，按目录隔离
-	var stateMu sync.Mutex
-	var throttleMu sync.Mutex
-	var throttleLast time.Time
-	var freqMu sync.Mutex
-	var freqTimes []time.Time
-	var savedFiles []string
-	var savedSinceFlush int
-	uploadQueue := make(chan string, 1024)
-	uploadEnabled := opts.Upload
-	olEnabled, _ := olCfg["enabled"].(bool)
-	olURL, _ := olCfg["url"].(string)
-	olUser, _ := olCfg["username"].(string)
-	olPass, _ := olCfg["password"].(string)
-	if uploadEnabled {
-		if _, has := olCfg["enabled"]; has && !olEnabled {
-			task.log("OpenList 已关闭，跳过上传")
-			uploadEnabled = false
-		} else if olURL == "" || olUser == "" {
-			task.log("未配置 OpenList，跳过上传")
-			uploadEnabled = false
-		}
-	}
-
-	downloadOne := func(item imgItem) string {
-		opts := task.getOpts()
-		sub, hasSub := opts.Subdir, opts.Subdir != ""
-		if item.HasSub {
-			sub, hasSub = item.Sub, true
-		}
-		itemDir := saveRoot
-		if subdirByCat && hasSub && sub != "" {
-			itemDir = filepath.Join(saveRoot, sub)
-		}
-		_ = os.MkdirAll(itemDir, 0o755)
-		task.waitIfPaused()
-		bump := func(fn func()) { task.mu.Lock(); fn(); task.mu.Unlock() }
-		if opts.TestOnly {
-			bump(func() { task.ok++ })
-			return "测试采集"
-		}
-		task.mu.Lock()
-		cancelled := task.cancelled
-		task.mu.Unlock()
-		if cancelled {
-			return "已取消"
-		}
-		skip := func(reason string, dedup bool) string {
-			bump(func() {
-				task.skipped++
-				if dedup {
-					task.deduped++
-				}
-			})
-			return reason
-		}
-		if dedupe && index != nil {
-			indexMu.Lock()
-			digest, known := index.URLs[item.URL]
-			var info *hashInfo
-			if known {
-				info = index.Hashes[digest]
-			}
-			indexMu.Unlock()
-			if known {
-				// 断点续采：已下载但未上传的补入上传队列，不重复下载
-				if uploadEnabled && info != nil && !info.Uploaded {
-					path := filepath.Join(saveRoot, filepath.FromSlash(info.Rel))
-					if _, err := os.Stat(path); err == nil {
-						task.mu.Lock()
-						task.uploadTotal++
-						task.mu.Unlock()
-						select {
-						case uploadQueue <- path:
-						case <-task.cancelCh:
-							task.mu.Lock()
-							task.uploadDone++
-							task.mu.Unlock()
-						}
-					}
-				}
-				return skip("跳过（已下载过）"+item.URL, true)
-			}
-		}
-		urlName := ""
-		if u, err := url.Parse(item.URL); err == nil {
-			urlName = filepath.Base(u.Path)
-		}
-		// 不再按文件名单独去重（不同站 1.jpg 会互相误杀），只靠 URL+内容哈希
-		if len(opts.AllowedExts) > 0 && urlName != "" {
-			ext0 := strings.ToLower(filepath.Ext(urlName))
-			if imageExts[ext0] && !opts.AllowedExts[ext0] {
-				return skip("跳过（格式不符）"+urlName, false)
-			}
-		}
-		// 间隔/频率在去重与格式预检之后、真正发请求之前生效：
-		// 跳过的图片不消耗间隔与频率额度
-		if opts.Interval > 0 {
-			throttleMu.Lock()
-			wait := time.Until(throttleLast.Add(time.Duration(opts.Interval * float64(time.Second))))
-			throttleLast = time.Now().Add(wait)
-			throttleMu.Unlock()
-			if wait > 0 && !sleepCancellable(task, wait, "采集间隔") {
-				return "已取消"
-			}
-		}
-		if opts.FreqWindow > 0 && opts.FreqLimit > 0 {
-			for {
-				freqMu.Lock()
-				now := time.Now()
-				cut := now.Add(-time.Duration(opts.FreqWindow * float64(time.Second)))
-				kept := freqTimes[:0]
-				for _, t := range freqTimes {
-					if t.After(cut) {
-						kept = append(kept, t)
-					}
-				}
-				freqTimes = kept
-				if len(freqTimes) < opts.FreqLimit {
-					freqTimes = append(freqTimes, now)
-					freqMu.Unlock()
-					break
-				}
-				wait := time.Until(freqTimes[0].Add(time.Duration(opts.FreqWindow * float64(time.Second))))
-				freqMu.Unlock()
-				if wait > 5*time.Second {
-					wait = 5 * time.Second
-				}
-				if !sleepCancellable(task, wait, "频率限制") {
-					return "已取消"
-				}
-			}
-		}
-		var data []byte
-		var ctype string
-		maxBytes := int64(imageMaxBytes)
-		if opts.MaxSizeKB > 0 && int64(opts.MaxSizeKB)*1024 < maxBytes {
-			maxBytes = int64(opts.MaxSizeKB) * 1024
-		}
-		for attempt := 0; ; attempt++ {
-			var err error
-			data, ctype, _, err = taskFetch(task, item.URL, item.Referer, 30*time.Second, maxBytes)
-			if err == nil {
-				break
-			}
-			if errors.Is(err, errTooLarge) {
-				if opts.MaxSizeKB > 0 {
-					return skip(fmt.Sprintf("跳过（太大，超过 %dKB）%s", opts.MaxSizeKB, item.URL), false)
-				}
-				bump(func() { task.failed++ })
-				return fmt.Sprintf("失败 %s (%v)", item.URL, err)
-			}
-			if task.isCancelled() {
-				return "已取消"
-			}
-			if isPermanentErr(err) {
-				bump(func() { task.failed++ })
-				return fmt.Sprintf("失败 %s (%v，永久错误不重试)", item.URL, err)
-			}
-			if attempt >= opts.RetryCount {
-				bump(func() { task.failed++ })
-				return fmt.Sprintf("失败 %s (%v)", item.URL, err)
-			}
-			wait := retryBackoff(attempt + 1) // 5xx/网络错误指数退避
-			label := "重试等待"
-			if isBanErr(err) {
-				wait = banWaitFor(task)
-				label = "封禁等待"
-			}
-			task.log(fmt.Sprintf("重试 %d/%d %s（%d 秒后）", attempt+1, opts.RetryCount, item.URL, int(wait.Seconds())))
-			task.addRetrying()
-			ok := sleepCancellable(task, wait, label)
-			task.doneRetrying()
-			if !ok {
-				return "已取消"
-			}
-		}
-		ext := ""
-		if u, err := url.Parse(item.URL); err == nil {
-			ext = strings.ToLower(filepath.Ext(u.Path))
-		}
-		if ctype != "" && !strings.HasPrefix(ctype, "image/") && !imageExts[ext] {
-			return skip("跳过（不是图片）"+item.URL, false)
-		}
-		if !isImageData(data) {
-			// HTML 错误页等伪装图片不落盘、不进索引
-			return skip("跳过（内容不是图片）"+item.URL, false)
-		}
-		if len(data) < opts.MinSizeKB*1024 {
-			return skip(fmt.Sprintf("跳过（太小 %dKB）%s", len(data)/1024, item.URL), false)
-		}
-		if opts.MaxSizeKB > 0 && len(data) > opts.MaxSizeKB*1024 {
-			return skip(fmt.Sprintf("跳过（太大 %dKB）%s", len(data)/1024, item.URL), false)
-		}
-		if len(opts.Tiers) > 0 || len(opts.Orientations) > 0 {
-			w, h, known := imageDimensions(data)
-			if !known {
-				// 选了清晰度/方向档时未知尺寸（SVG/ICO/AVIF 等）不放行
-				return skip("跳过（尺寸未知，不满足选中档位）"+item.URL, false)
-			}
-			if len(opts.Tiers) > 0 && !resolutionOK(w, h, true, opts.Tiers) {
-				return skip(fmt.Sprintf("跳过（画质 %dx%d 不在选中档位）%s", w, h, item.URL), false)
-			}
-			if len(opts.Orientations) > 0 {
-				orient, label := "square", "方图"
-				if w > h {
-					orient, label = "landscape", "横屏"
-				} else if h > w {
-					orient, label = "portrait", "竖屏"
-				}
-				if !opts.Orientations[orient] {
-					return skip(fmt.Sprintf("跳过（方向 %s %dx%d 不在选中）%s", label, w, h, item.URL), false)
-				}
-			}
-		}
-		sum := md5.Sum(data)
-		digest := hex.EncodeToString(sum[:])
-		name := safeFilename(item.URL, ctype)
-		if len(opts.AllowedExts) > 0 && !opts.AllowedExts[strings.ToLower(filepath.Ext(name))] {
-			return skip("跳过（格式不符）"+name, false)
-		}
-		stateMu.Lock()
-		if seenHashes[digest] {
-			stateMu.Unlock()
-			return skip("跳过（内容重复）"+name, true)
-		}
-		if dedupe && index != nil {
-			indexMu.Lock()
-			_, exists := index.Hashes[digest]
-			if exists {
-				index.URLs[item.URL] = digest
-			}
-			indexMu.Unlock()
-			if exists {
-				stateMu.Unlock()
-				return skip("跳过（已下载过，内容相同）"+name, true)
-			}
-		}
-		seenHashes[digest] = true
-		stateMu.Unlock()
-		// O_EXCL 循环改名防覆盖：原名 -> name_<digest8> -> name_<digest8>-2 ...
-		path := ""
-		e := filepath.Ext(name)
-		rootName := strings.TrimSuffix(name, e)
-		for attempt := 0; attempt < 100; attempt++ {
-			candidate := name
-			if attempt == 1 {
-				candidate = rootName + "_" + digest[:8] + e
-			} else if attempt > 1 {
-				candidate = fmt.Sprintf("%s_%s-%d%s", rootName, digest[:8], attempt, e)
-			}
-			key := itemDir + "\x00" + candidate
-			stateMu.Lock()
-			used := usedNames[key]
-			if !used {
-				usedNames[key] = true
-			}
-			stateMu.Unlock()
-			if used {
-				continue
-			}
-			f, err := os.OpenFile(filepath.Join(itemDir, candidate), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
-			if err != nil {
-				if os.IsExist(err) {
-					continue
-				}
-				bump(func() { task.failed++ })
-				return fmt.Sprintf("失败（写入）%s (%v)", candidate, err)
-			}
-			if _, err := f.Write(data); err != nil {
-				f.Close()
-				_ = os.Remove(filepath.Join(itemDir, candidate))
-				bump(func() { task.failed++ })
-				return fmt.Sprintf("失败（写入）%s (%v)", candidate, err)
-			}
-			if err := f.Close(); err != nil {
-				bump(func() { task.failed++ })
-				return fmt.Sprintf("失败（写入）%s (%v)", candidate, err)
-			}
-			name = candidate
-			path = filepath.Join(itemDir, candidate)
-			break
-		}
-		if path == "" {
-			bump(func() { task.failed++ })
-			return fmt.Sprintf("失败（写入）%s (同名文件过多)", name)
-		}
-		bump(func() { task.ok++ })
-		rel, _ := filepath.Rel(saveRoot, path)
-		rel = filepath.ToSlash(rel)
-		task.mu.Lock()
-		task.files = append(task.files, rel)
-		task.mu.Unlock()
-		stateMu.Lock()
-		savedFiles = append(savedFiles, path)
-		savedSinceFlush++
-		flush := dedupe && index != nil && savedSinceFlush >= 50
-		if flush {
-			savedSinceFlush = 0
-		}
-		stateMu.Unlock()
-		if dedupe && index != nil {
-			indexMu.Lock()
-			hi := &hashInfo{Rel: rel, Size: int64(len(data))}
-			if st, err := os.Stat(path); err == nil {
-				hi.ModTime = st.ModTime().Unix()
-			}
-			index.Hashes[digest] = hi
-			index.URLs[item.URL] = digest
-			indexMu.Unlock()
-			if flush {
-				saveHashIndex(saveRoot, index)
-			}
-		}
-		if uploadEnabled {
-			// uploadTotal 按实际入队数统计，不含跳过/失败的下载
-			task.mu.Lock()
-			task.uploadTotal++
-			task.mu.Unlock()
-			select {
-			case uploadQueue <- path:
-			case <-task.cancelCh:
-				task.mu.Lock()
-				task.uploadDone++
-				task.mu.Unlock()
-			}
-		}
-		return fmt.Sprintf("完成 %s (%dKB)", name, len(data)/1024)
-	}
-
-	if opts.Interval > 0 {
-		task.log(fmt.Sprintf("采集间隔 %v 秒", opts.Interval))
-	}
-	workers := clampConcurrency(concurrency)
-	task.log(fmt.Sprintf("下载并发数 %d（全局上限，多任务共享）", workers))
-
-	var uploaderDone chan struct{}
-	if uploadEnabled {
-		remoteBase, _ := olCfg["remote_dir"].(string)
-		if remoteBase == "" {
-			remoteBase = "/images"
-		}
-		remoteBase = strings.TrimSuffix(remoteBase, "/")
-		deleteAfter, _ := olCfg["delete_after_upload"].(bool)
-		uploaderDone = make(chan struct{})
-		go func() {
-			defer close(uploaderDone)
-			baseClient := &openListClient{base: strings.TrimSuffix(olURL, "/"), username: olUser, password: olPass, ctx: task.ctx}
-			if err := baseClient.login(); err != nil {
-				task.log(fmt.Sprintf("OpenList 连接失败 (%v)", err))
-				for range uploadQueue {
-					task.mu.Lock()
-					task.uploadFailed++
-					task.uploadDone++
-					task.mu.Unlock()
-				}
-				return
-			}
-			// 上传小并发 3：每 worker 独立 client（token 不共享写），ensureDir 加锁去重
-			var ensuredMu sync.Mutex
-			ensured := map[string]bool{}
-			var upWG sync.WaitGroup
-			for w := 0; w < 3; w++ {
-				upWG.Add(1)
-				go func() {
-					defer upWG.Done()
-					client := &openListClient{base: baseClient.base, username: olUser, password: olPass, token: baseClient.token, ctx: task.ctx}
-					for path := range uploadQueue {
-						task.waitIfPaused()
-						if task.isCancelled() {
-							task.mu.Lock()
-							task.uploadDone++
-							task.mu.Unlock()
-							continue
-						}
-						relDir, _ := filepath.Rel(saveRoot, filepath.Dir(path))
-						remoteDir := remoteBase
-						if relDir != "." {
-							remoteDir += "/" + filepath.ToSlash(relDir)
-						}
-						ensuredMu.Lock()
-						needEnsure := !ensured[remoteDir]
-						ensured[remoteDir] = true
-						ensuredMu.Unlock()
-						if needEnsure {
-							if err := client.ensureDir(remoteDir); err != nil {
-								task.log(fmt.Sprintf("创建远程目录失败 %s (%v)，继续尝试上传", remoteDir, err))
-							}
-						}
-						if err := retryUpload(client, path, remoteDir, opts.RetryCount, task.log, task); err != nil {
-							task.mu.Lock()
-							task.uploadFailed++
-							task.uploadDone++
-							task.mu.Unlock()
-							task.log(fmt.Sprintf("上传失败 %s (%v)", filepath.Base(path), err))
-							continue
-						}
-						task.mu.Lock()
-						task.uploaded++
-						task.uploadDone++
-						task.mu.Unlock()
-						task.log("已上传 " + filepath.Base(path))
-						if deleteAfter {
-							if err := os.Remove(path); err != nil {
-								// 删除失败不计数不标记，日志说明
-								task.log(fmt.Sprintf("删除本地失败 %s (%v)，未标记已上传删除", filepath.Base(path), err))
-								continue
-							}
-							task.mu.Lock()
-							task.deleted++
-							task.mu.Unlock()
-							if dedupe && index != nil {
-								rel, _ := filepath.Rel(saveRoot, path)
-								rel = filepath.ToSlash(rel)
-								indexMu.Lock()
-								for _, info := range index.Hashes {
-									if info.Rel == rel {
-										info.Uploaded = true
-									}
-								}
-								saveHashIndexLocked(saveRoot, index)
-								indexMu.Unlock()
-							}
-							task.log("已删除本地 " + filepath.Base(path))
-						}
-					}
-				}()
-			}
-			upWG.Wait()
-		}()
-	}
-
-	downloadQueue := make(chan imgItem, 1024)
-	var queueMu sync.Mutex
-	queueClosed := false
-	senders := 1 // 初始灌入 goroutine
-	var remaining atomic.Int64
-	remaining.Add(int64(len(images)))
-	var dlWG sync.WaitGroup
-	for i := 0; i < workers; i++ {
-		dlWG.Add(1)
-		go func() {
-			defer dlWG.Done()
-			for it := range downloadQueue {
-				func() {
-					defer func() {
-						if r := recover(); r != nil {
-							task.mu.Lock()
-							task.failed++
-							task.mu.Unlock()
-							task.log(fmt.Sprintf("失败 %s (%v)", it.URL, r))
-						}
-						task.completePending(it.URL)
-						task.mu.Lock()
-						task.done++
-						doneNow := task.done
-						task.mu.Unlock()
-						remaining.Add(-1)
-						if doneNow%10 == 0 {
-							go saveTasks() // 每 10 张落盘进度
-						}
-					}()
-					task.log(downloadOne(it))
-				}()
-			}
-		}()
-	}
-	// 每 30 秒落盘进度（计数+待下载清单），kill/更新后断点续采
-	stopSaver := make(chan struct{})
-	go func() {
-		ticker := time.NewTicker(30 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-stopSaver:
-				return
-			case <-ticker.C:
-				saveTasks()
-			}
-		}
-	}()
-	defer close(stopSaver)
-	go func() {
-		for _, it := range images {
-			downloadQueue <- it
-		}
-		queueMu.Lock()
-		senders--
-		queueMu.Unlock()
-	}()
-	srcCats := map[string]bool{}
-	for _, k := range opts.Categories {
-		srcCats[k] = true
-	}
-	srcURLs := map[string]bool{}
-	for _, u := range opts.URLs {
-		srcURLs[u] = true
-	}
-	srcKeyword := opts.Keyword
-	var srcMu sync.Mutex
-	addSourceFn := func(body map[string]any) {
-		queueMu.Lock()
-		if queueClosed {
-			queueMu.Unlock()
-			task.log("任务下载已结束，追加采集忽略")
-			return
-		}
-		senders++
-		queueMu.Unlock()
-		defer func() {
-			queueMu.Lock()
-			senders--
-			queueMu.Unlock()
-		}()
-		newOpts, _, errStr := buildCrawlOpts(body)
-		if errStr != "" {
-			return
-		}
-		var added []imgItem
-		srcMu.Lock()
-		defer srcMu.Unlock()
-		for _, preset := range allCategories() {
-			wanted := false
-			for _, k := range newOpts.Categories {
-				if k == preset.Key {
-					wanted = true
-				}
-			}
-			if !wanted || srcCats[preset.Key] {
-				continue
-			}
-			srcCats[preset.Key] = true
-			setCurrent(fmt.Sprintf("分类「%s」正在采集中", preset.Name))
-			task.log(fmt.Sprintf("新增分类「%s」搜索中…", preset.Name))
-			p := preset
-			sub := cleanTagRe.ReplaceAllString(preset.Name, "_")
-			for _, it := range collectFromCategory(task, &p, "", newOpts.Sorting, count, newOpts.MinSizeKB, task.log, newOpts.Tiers) {
-				seenMu.Lock()
-				if !seenURLs[it.URL] {
-					seenURLs[it.URL] = true
-					it.Sub, it.HasSub = sub, true
-					added = append(added, it)
-				}
-				seenMu.Unlock()
-			}
-		}
-		if newOpts.Keyword != "" && newOpts.Keyword != srcKeyword {
-			srcKeyword = newOpts.Keyword
-			setCurrent(fmt.Sprintf("关键词「%s」正在采集中", newOpts.Keyword))
-			task.log(fmt.Sprintf("新增关键词「%s」搜索中…", newOpts.Keyword))
-			for _, it := range collectFromCategory(task, nil, newOpts.Keyword, newOpts.Sorting, count, newOpts.MinSizeKB, task.log, newOpts.Tiers) {
-				seenMu.Lock()
-				if !seenURLs[it.URL] {
-					seenURLs[it.URL] = true
-					added = append(added, it)
-				}
-				seenMu.Unlock()
-			}
-		}
-		for _, pageURL := range newOpts.URLs {
-			if srcURLs[pageURL] {
-				continue
-			}
-			srcURLs[pageURL] = true
-			task.mu.Lock()
-			task.urls = append(task.urls, map[string]string{"url": pageURL, "state": "active"})
-			task.current = pageURL + " 正在采集中"
-			task.mu.Unlock()
-			task.log("新增网址采集 " + pageURL)
-			host := ""
-			if u, err := url.Parse(pageURL); err == nil {
-				host = u.Host
-			}
-			forcedSub := forcedURLSub(newOpts, pageURL)
-			var found []imgItem
-			if strings.Contains(host, "konachan.net") {
-				found = collectKonachan(pageURL, newOpts.Count, task.log, task)
-			} else if strings.Contains(host, "veil.ortlinde.com") {
-				found = collectVeilAPI(pageURL, newOpts.Count, task.log, task)
-			} else {
-				maxPages := 50
-				depth := newOpts.Depth
-				if newOpts.CrawlAll {
-					depth, maxPages = 999, 2000
-				}
-				found = collectFromURL(pageURL, depth, maxPages, task.log, task, forcedSub)
-			}
-			found = applyForcedURLSub(found, forcedSub)
-			task.mu.Lock()
-			if len(task.urls) > 0 {
-				task.urls[len(task.urls)-1]["state"] = "done"
-			}
-			task.mu.Unlock()
-			for _, it := range found {
-				if !it.HasSub {
-					it.Sub, it.HasSub = host, true
-				}
-				seenMu.Lock()
-				if !seenURLs[it.URL] {
-					seenURLs[it.URL] = true
-					added = append(added, it)
-				}
-				seenMu.Unlock()
-			}
-		}
-		if len(added) > 0 {
-			// 追加同样受总量上限 20000 约束
-			task.mu.Lock()
-			if room := 20000 - task.total; room <= 0 {
-				task.mu.Unlock()
-				task.log("追加采集已达总量上限 20000，忽略本次追加")
-				setCurrent("正在下载图片")
-				return
-			} else if len(added) > room {
-				task.log(fmt.Sprintf("追加图片 %d 张超过剩余上限，截取 %d 张", len(added), room))
-				added = added[:room]
-			}
-			remaining.Add(int64(len(added)))
-			task.total += len(added)
-			task.collectFound += len(added)
-			task.mu.Unlock()
-			task.addCollected(added, true)
-			task.setPending(added)
-			go saveTasks()
-			for _, it := range added {
-				downloadQueue <- it
-			}
-			task.log(fmt.Sprintf("已追加 %d 张到采集队列", len(added)))
-		}
-		setCurrent("正在下载图片")
-	}
-	task.addSourceMu.Lock()
-	task.addSource = addSourceFn
-	pending := task.pendingSources
-	task.pendingSources = nil
-	task.addSourceMu.Unlock()
-	for _, b := range pending {
-		task.log("执行采集阶段排队的新增来源")
-		task.queueAddSource(b)
+	queueMu.Lock()
+	senders--
+	queueMu.Unlock()
+	saveTasks()
+	task.log(fmt.Sprintf("采集完成共 %d 张，边采边下保存到 %s", totalNow, saveDir))
+	if totalNow == 0 && !task.isCancelled() && !opts.TestOnly {
+		task.log("采集失败：没有采到任何图片")
 	}
 
 	// 完成判定：remaining 归零且无追加发送者（clear 清计数不影响）
@@ -1890,6 +1991,9 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 	queueMu.Unlock()
 	close(downloadQueue)
 	dlWG.Wait()
+	task.pipeMu.Lock()
+	task.pipeFn = nil
+	task.pipeMu.Unlock()
 	if dedupe && index != nil {
 		saveHashIndex(saveRoot, index)
 	}
@@ -1907,7 +2011,7 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 	task.mu.Lock()
 	if task.cancelled {
 		task.status = "cancelled"
-	} else if !opts.TestOnly && ((task.ok == 0 && task.failed > 0) ||
+	} else if !opts.TestOnly && (task.total == 0 || (task.ok == 0 && task.failed > 0) ||
 		(task.uploadTotal > 0 && task.uploaded == 0 && task.uploadFailed > 0)) {
 		task.status = "failed" // 下载全失败或上传全失败
 	} else {
@@ -1972,6 +2076,37 @@ func startTask(title string, opts *crawlOpts, body map[string]any) *Task {
 	return startTaskMode(title, opts, body, false, nil)
 }
 
+// clearTestTasks 添加真实任务后清空采集测试任务（卡片/日志/计数一并消失），
+// 运行中的测试先取消；表单参数与新任务不受影响。返回清除个数。
+func clearTestTasks() int {
+	tasksMu.Lock()
+	var kept []*Task
+	var removed []*Task
+	for _, t := range tasks {
+		isTest := false
+		if o := t.getOpts(); o != nil && o.TestOnly {
+			isTest = true
+		}
+		if b, ok := t.Body["test_only"].(bool); ok && b {
+			isTest = true
+		}
+		if isTest {
+			removed = append(removed, t)
+		} else {
+			kept = append(kept, t)
+		}
+	}
+	tasks = kept
+	tasksMu.Unlock()
+	for _, t := range removed {
+		t.cancel()
+	}
+	if len(removed) > 0 {
+		saveTasks()
+	}
+	return len(removed)
+}
+
 // runTaskFn 任务执行入口（测试可替换为阻塞假任务验证并行启动）
 var runTaskFn = runCrawlTask
 
@@ -2015,13 +2150,30 @@ func applyRestoreEntry(task *Task, entry map[string]any) {
 			})
 		}
 	}
+	pipelineResume := boolOf(entry["collecting"]) && len(task.resumeItems) > 0
+	if pipelineResume {
+		// 流水线采集中断：pending 是已采未下+已下未传，转入已发现清单重新入队，
+		// 同时带回已采网址/来源继续采剩余，不误入纯下载续采丢掉未采部分。
+		// done 保留（已下载计数），total 以 done 为基数随入队动态增长。
+		for _, it := range task.resumeItems {
+			task.resumeCollected = append(task.resumeCollected, collectedItem{it, true})
+		}
+		task.resumeItems = nil
+		task.mu.Lock()
+		task.total = task.done
+		task.mu.Unlock()
+	}
 	if len(task.resumeItems) == 0 {
 		// 采集阶段中断：带回已发现清单+已采网址/来源，跳过已采继续剩余；
 		// 清单过大未持久化(collected_truncated)时不跳过，重新采集+去重防丢图。
-		// done/total 清零避免计数超过总量（ok/files/上传计数保留）
-		task.mu.Lock()
-		task.done, task.total = 0, 0
-		task.mu.Unlock()
+		// 非流水线恢复（无 pending 清单）退回重新采集：done/total 清零，
+		// ok 等已完成计数保留，靠去重防重复下载
+		if !pipelineResume {
+			task.mu.Lock()
+			task.done = 0
+			task.total = 0
+			task.mu.Unlock()
+		}
 		if !boolOf(entry["collected_truncated"]) {
 			if raw, ok := entry["collected_items"].([]any); ok {
 				for _, r := range raw {
@@ -2054,7 +2206,7 @@ func applyRestoreEntry(task *Task, entry map[string]any) {
 			}
 			if len(task.resumeCollected) > 0 {
 				task.mu.Lock()
-				task.collectFound = len(task.resumeCollected)
+				task.collectFound = len(task.resumeCollected) + task.done
 				task.mu.Unlock()
 			}
 		}
