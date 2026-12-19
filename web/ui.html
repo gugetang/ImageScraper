@@ -33,23 +33,27 @@ label{margin:8px 0 3px}}
 .chip{padding:5px 11px;border:1px solid #3a3f47;border-radius:999px;cursor:pointer;
 font-size:13px;background:#14161a}
 .chip.on{background:#4f8cff;border-color:#4f8cff;color:#fff}
-#crawlCard.locked .chips{opacity:.45;pointer-events:none}
+#crawlCard.locked .chips,#crawlCard.locked .tagChips{opacity:.45;pointer-events:none}
 #urlStatus{margin-top:4px;font-size:12px;line-height:1.6;word-break:break-all}
 #urlStatus .uPending{color:#8a919c}
 #urlStatus .uActive{color:#2ecc71;font-weight:600}
 #urlStatus .uDone{color:#4f8cff}
-#urlTags{margin-top:8px;border:1px dashed #3a3f47;border-radius:10px;padding:8px 10px}
+#tagArea{border:1px dashed #3a3f47;border-radius:10px;padding:8px 10px}
+#tagArea .chips{margin-bottom:2px}
 #urlTags.stale{opacity:.55}
-.tagBar{display:flex;gap:6px;align-items:center;flex-wrap:nowrap}
+.urlRow{display:flex;gap:8px;align-items:stretch}
+.urlRow textarea{flex:1 1 auto;min-width:0}
+#extractBtn{margin:0;flex:0 0 auto;white-space:nowrap;padding:9px 16px;font-weight:700}
+.tagBar{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 .tagBar .tagHint{font-size:12px;color:#9aa3ad;flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #tagAllBtn,#tagModalAllBtn{margin:0;padding:6px 14px;font-size:13px;font-weight:700;background:#2ecc71;color:#fff;border-radius:8px;min-height:34px;white-space:nowrap}
-#tagNoneBtn,#tagModalNoneBtn{margin:0;padding:6px 10px;min-height:34px;font-size:13px;white-space:nowrap}
+#tagNoneBtn,#tagModalNoneBtn,#tagBackBtn{margin:0;padding:6px 10px;min-height:34px;font-size:13px;white-space:nowrap}
 .tagChips{display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:5px;margin-top:8px}
 .tagChips .chip{padding:4px 8px;font-size:12px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tagChips .chip small{opacity:.75;font-size:10px}
 #tagExpandBtn{margin:8px 0 0;width:100%;padding:8px;min-height:38px;font-size:13px}
 .tagErr{font-size:12px;color:#e74c3c;margin-top:6px;word-break:break-all}
-body.light #urlTags{border-color:#c9d2dc}
+body.light #tagArea{border-color:#c9d2dc}
 body.light .tagBar .tagHint{color:#66707c}
 #tagModal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:60;align-items:center;justify-content:center;padding:14px}
 #tagModal .tagModalBox{background:#1e2126;border:1px solid #2c313a;border-radius:12px;max-width:720px;width:100%;max-height:88vh;display:flex;flex-direction:column;padding:16px}
@@ -171,7 +175,16 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
   <div style="grid-column:1/-1">
     <div id="taskList"></div>
     <div class="card" id="crawlCard" style="margin-top:0;border-radius:0 12px 12px 12px">
-    <div class="sec">分类管理</div>
+    <div class="sec">网址</div>
+    <div class="urlRow">
+      <textarea id="url" rows="2" placeholder="https://example.com/gallery（每行一个，可多个）"></textarea>
+      <button type="button" id="extractBtn" onclick="extractTags()">提取标签</button>
+    </div>
+    <div class="hint" style="margin:4px 0 0">点「提取标签」抓网址一级标签后只采选中的；不提取则按默认标签采集</div>
+    <div id="urlStatus"></div>
+    <div class="sec" id="tagAreaTitle">默认标签</div>
+    <div id="tagArea">
+    <div id="defaultTags">
     <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap">
       <button class="ghost" style="margin:0;padding:6px 14px" onclick="selectAllCats(true)">全选</button>
       <button class="ghost" style="margin:0;padding:6px 14px" onclick="selectAllCats(false)">清空</button>
@@ -180,6 +193,19 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
       <span class="hint" id="catHint" style="margin:0"></span>
     </div>
     <div class="chips" id="cats"></div>
+    </div>
+    <div id="urlTags" style="display:none">
+      <div class="tagBar">
+        <span class="tagHint" id="tagHint"></span>
+        <button type="button" class="ghost" id="tagBackBtn" onclick="backToDefaultTags()">返回默认标签</button>
+        <button type="button" id="tagAllBtn" onclick="selectAllUrlTags(true)">✓ 全选</button>
+        <button type="button" class="ghost" id="tagNoneBtn" onclick="selectAllUrlTags(false)">全不选</button>
+      </div>
+      <div class="tagChips" id="tagChips"></div>
+      <button type="button" class="ghost" id="tagExpandBtn" style="display:none" onclick="openTagModal()">展开全部</button>
+      <div id="tagErrors"></div>
+    </div>
+    </div>
     <div class="row catRow">
       <div><label>关键词</label>
         <input id="keyword" placeholder="如 sunset, girl, nature"><div class="hint" style="margin:4px 0 0">填关键词时所选分类仅作搜索上下文，不逐类重复采集</div></div>
@@ -206,19 +232,6 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
       <div class="msel"><label>方向</label><button type="button" class="mselBtn" onclick="toggleMsel(event,'orientPanel')">不限 ▾</button><div class="mselPanel" id="orientPanel"><label class="check"><input type="checkbox" class="orientPick" value="landscape" onchange="mselLabel('orientPanel')"> 横屏</label><label class="check"><input type="checkbox" class="orientPick" value="portrait" onchange="mselLabel('orientPanel')"> 竖屏</label></div></div>
     </div>
     <div class="sec">采集管理</div>
-    <label>网址</label>
-    <textarea id="url" rows="2" placeholder="https://example.com/gallery"></textarea>
-    <div id="urlStatus"></div>
-    <div id="urlTags" style="display:none">
-      <div class="tagBar">
-        <span class="tagHint" id="tagHint"></span>
-        <button type="button" id="tagAllBtn" onclick="selectAllUrlTags(true)">✓ 全选</button>
-        <button type="button" class="ghost" id="tagNoneBtn" onclick="selectAllUrlTags(false)">全不选</button>
-      </div>
-      <div class="tagChips" id="tagChips"></div>
-      <button type="button" class="ghost" id="tagExpandBtn" style="display:none" onclick="openTagModal()">展开全部</button>
-      <div id="tagErrors"></div>
-    </div>
     <div class="row">
       <div style="flex:0 0 auto;min-width:0"><label class="check" style="margin-top:22px"><input type="checkbox" id="proxyOn"> 使用代理</label></div>
       <div><label>采集模式</label>
@@ -439,7 +452,7 @@ allCats=c.categories;hiddenCount=(c.hidden_categories||[]).length;
 window._prefs=c.ui_prefs||{};applyPrefs(window._prefs);
 document.getElementById('configPathHint').textContent=
 '配置文件：'+(c.config_path||'')+'（Docker 部署需把 /data 挂卷，更新容器才不丢设置）';
-renderCats()}
+renderCats();renderTagArea()}
 function renderCats(){const box=document.getElementById('cats');box.innerHTML='';
 allCats.forEach(cat=>{const d=document.createElement('div');
 d.className='chip'+(curCats.has(cat.key)?' on':'');
@@ -459,7 +472,7 @@ add.style.borderStyle='dashed';add.textContent='+ 添加分类';
 add.onclick=()=>{document.getElementById('addCatModal').style.display='flex';
 document.getElementById('newCatName').focus()};
 box.appendChild(add);
-document.getElementById('catHint').textContent='已选 '+curCats.size+' / '+allCats.length+' 个分类';
+document.getElementById('catHint').textContent='已选 '+curCats.size+' / '+allCats.length+' 个默认标签';
 document.getElementById('editCatsBtn').textContent=editCats?'完成编辑':'编辑分类';
 const rb=document.getElementById('restoreCatsBtn');
 if(rb){rb.style.display=hiddenCount>0?'':'none';
@@ -666,8 +679,26 @@ ban_wait:+document.getElementById('banWait').value||30,
 proxy:document.getElementById('proxyOn').checked?'__config__':'',
 }}}
 
-// ---- 网址一级标签选择：采集测试只抓当前页列标签，勾选后添加任务只采选中 ----
+// ---- 标签区双态：默认标签(内置分类) / 网址一级标签(提取后切换显示同一区域) ----
+// 路径1 添加网址→提取标签→采集: 只采选中标签链接; 路径2 不提取: 网址+默认标签照常采集
+let tagMode='default'; // 'default' | 'url'
 let urlTagState=null; // {source:[网址],items:[{name,url,isPage,imgCount,linkCount,on}],errors:[],stale:bool}
+function renderTagArea(){
+const urlMode=tagMode==='url'&&!!urlTagState;
+document.getElementById('tagAreaTitle').textContent=urlMode?'网址一级标签':'默认标签';
+document.getElementById('defaultTags').style.display=urlMode?'none':'';
+document.getElementById('urlTags').style.display=urlMode?'':'none';
+const eb=document.getElementById('extractBtn');
+if(eb&&!eb.disabled)eb.textContent=urlMode?(urlTagState.stale?'重新提取':'提取标签'):'提取标签'}
+function backToDefaultTags(){tagMode='default';if(tagModalOpen)closeTagModal();renderTagArea();
+toast('已切回默认标签，采集按默认标签+网址进行')}
+async function extractTags(){
+if(crawlLocked)return;
+const urls=typedUrls();
+if(!urls.length){toast('请先填网址，再提取标签');return}
+if(urlTagState&&!urlTagState.stale&&sameUrlList(urls,urlTagState.source)){
+tagMode='url';renderUrlTags();return} // 已提取且网址未改，直接切回标签态不重抓
+await probeUrlTags(urls)}
 const TAG_INLINE=24; // 内联固定显示24个, 超过弹窗展开全部
 let urlTagQuery='',tagModalOpen=false; // 弹窗内搜索过滤, 全选不受筛选影响
 function onTagSearch(v){urlTagQuery=v.trim().toLowerCase();renderUrlTags()}
@@ -687,8 +718,8 @@ function tagChipHTML(it,i){return '<span class="chip'+(it.on?' on':'')+'" onclic
 function typedUrls(){return document.getElementById('url').value.split('\n').map(x=>x.trim()).filter(Boolean)}
 function sameUrlList(a,b){return a.length===b.length&&a.every((v,i)=>v===b[i])}
 async function probeUrlTags(urls){
-const btn=document.getElementById('startBtn');const old=btn.textContent;
-btn.disabled=true;btn.textContent='抓取标签中…';
+const btn=document.getElementById('extractBtn');const old=btn.textContent;
+btn.disabled=true;btn.textContent='提取中…';
 const r=await api('/api/url-tags',{urls:urls,
 proxy:document.getElementById('proxyOn').checked?'__config__':''});
 btn.disabled=false;btn.textContent=old;
@@ -706,17 +737,17 @@ if(res.truncated)errors.push(res.url+'：一级标签共 '+(res.tag_total||0)+' 
 });
 if(r.truncated_urls)errors.push('网址超过 10 个，只测试了前 10 个');
 urlTagState={source:urls.slice(),items:items,errors:errors,stale:false,tagTotal:r.results.reduce((a,x)=>a+(x.tag_total||0),0)};urlTagQuery='';document.getElementById('tagSearch').value='';if(tagModalOpen)closeTagModal();
-renderUrlTags();
+tagMode='url';renderUrlTags();
 const tagN=urlTagState.tagTotal||items.filter(i=>!i.isPage).length;
-toast(errors.length&&!items.length?'标签抓取失败，看下方提示':
-'测试完成：发现一级标签 '+tagN+' 个，勾选后点「添加任务」')}
+toast(errors.length&&!items.length?'标签提取失败，看标签区提示':
+'提取完成：发现一级标签 '+tagN+' 个，勾选后点「添加任务」只采选中的')}
 function renderUrlTags(){
 const box=document.getElementById('urlTags');if(!box)return;
-if(!urlTagState){box.style.display='none';if(tagModalOpen)closeTagModal();return}
-box.style.display='';box.classList.toggle('stale',!!urlTagState.stale);
+if(!urlTagState){if(tagModalOpen)closeTagModal();renderTagArea();return}
+box.classList.toggle('stale',!!urlTagState.stale);
 const sel=urlTagState.items.filter(i=>i.on).length;
 document.getElementById('tagHint').textContent=urlTagState.stale
-?'网址已改，标签已失效，请重新点「采集测试」'
+?'网址已改，标签已失效，请重新点「提取标签」'
 :'一级标签 已选 '+sel+' / '+urlTagState.items.length+(urlTagState.tagTotal&&urlTagState.tagTotal>urlTagState.items.length?'（共'+urlTagState.tagTotal+'个）':'')+'（最多采1100个网址）';
 document.getElementById('tagHint').title='当前页面默认选，标签勾选后才采集；一个都不选=只采当前页面';
 document.getElementById('tagChips').innerHTML=urlTagState.items.slice(0,TAG_INLINE)
@@ -731,14 +762,17 @@ x.it.name.toLowerCase().includes(urlTagQuery)||x.it.url.toLowerCase().includes(u
 document.getElementById('tagModalChips').innerHTML=filtered.map(({it,i})=>tagChipHTML(it,i)).join('')
 ||'<span class="hint">没有匹配的标签</span>'}
 document.getElementById('tagErrors').innerHTML=urlTagState.errors.map(e=>
-'<div class="tagErr">'+esc(e)+'</div>').join('')}
+'<div class="tagErr">'+esc(e)+'</div>').join('');
+renderTagArea()}
 function toggleUrlTag(i){if(!urlTagState||urlTagState.stale||crawlLocked)return;
 urlTagState.items[i].on=!urlTagState.items[i].on;renderUrlTags()}
 function selectAllUrlTags(all){if(!urlTagState||urlTagState.stale||crawlLocked)return;
 urlTagState.items.forEach(it=>it.on=all);renderUrlTags()}
-// 添加任务/保存编辑时套用标签选择：选中才进 urls，未选中不访问；失效或未测试则按原网址
+// 添加任务/测试/定时/保存编辑时套用：提取态只采选中标签(清默认分类与关键词)；
+// 默认态/失效/未提取则按原网址+默认标签照常采集
 function applyTagSelection(body,urls){
-if(urlTagState&&!urlTagState.stale&&sameUrlList(typedUrls(),urlTagState.source)){
+if(tagMode==='url'&&urlTagState&&!urlTagState.stale&&sameUrlList(typedUrls(),urlTagState.source)){
+body.categories=[];body.keyword='';
 const sel=urlTagState.items.filter(i=>i.on);
 if(sel.length){
 // urls 与 selected_tags 必须一一对应：按网址去重时标签同步去重（保留首次选中）
@@ -757,17 +791,17 @@ return (urlTagState.source.length>1&&host?host+' · ':'')+'当前页面'});
 return body.urls}
 return urls}
 document.getElementById('url').addEventListener('input',()=>{
-if(urlTagState&&!sameUrlList(typedUrls(),urlTagState.source)){
-urlTagState.stale=true;renderUrlTags()}});
+if(urlTagState){const stale=!sameUrlList(typedUrls(),urlTagState.source);
+if(stale!==urlTagState.stale){urlTagState.stale=stale;renderUrlTags()}}});
 
 async function crawl(){
 const test=lastTasks.find(t=>t.body&&t.body.test_only&&
 (t.status==='running'||t.status==='paused'));
 if(test){await api('/api/task-control',{id:test.id,action:'delete'});toast('已停止采集，测试数据已删除');loadTasks();return}
 const{keyword,urls,body}=crawlBody();body.test_only=true;
-if(urls.length){await probeUrlTags(urls);return}
-if(!curCats.size&&!keyword){
-toast('请选择分类、填关键词或填网址');return}
+const finalUrls=applyTagSelection(body,urls);
+if(!finalUrls.length&&!curCats.size&&!keyword){
+toast('请选择默认标签、填关键词或填网址');return}
 const r=await api('/api/crawl',body);
 toast(r.ok?'采集测试开始（不下载不上传）':'失败：'+(r.error||''));loadTasks()}
 function clearDefaultForm(){
@@ -779,7 +813,7 @@ async function queueCrawl(){
 const{keyword,urls,body}=crawlBody();
 const finalUrls=applyTagSelection(body,urls);
 if(!curCats.size&&!keyword&&!finalUrls.length){
-toast('请选择分类、填关键词或填网址');return}
+toast('请选择默认标签、填关键词或填网址');return}
 const r=await api('/api/crawl',body);
 toast(r.ok?'已添加任务，立即执行':'失败：'+(r.error||''));
 if(r.ok)savePrefs();loadTasks()}
@@ -787,8 +821,9 @@ async function saveSchedule(){
 const freq=document.getElementById('schedEnabled').checked?
 document.getElementById('schedFreq').value:'';
 const{keyword,urls,body}=crawlBody();
-if(freq&&!curCats.size&&!keyword&&!urls.length){
-toast('先选分类、填关键词或网址，再保存定时');return}
+const finalUrls=applyTagSelection(body,urls);
+if(freq&&!finalUrls.length&&!curCats.size&&!keyword){
+toast('先选默认标签、填关键词或网址，再保存定时');return}
 const r=await api('/api/schedule',{freq:freq,
 time:document.getElementById('schedHour').value+':'+document.getElementById('schedMinute').value,
 weekday:+document.getElementById('schedWeekday').value,crawl:body});
@@ -805,6 +840,7 @@ function lockCrawlSettings(lock){
     if(['pauseBtn','queueBtn','modifyBtn','deleteBtn','clearBtn','startBtn'].includes(el.id)||el.id.startsWith('sched'))return;
     el.disabled=lock;});
   if(lock)document.querySelectorAll('.mselPanel.open').forEach(p=>p.classList.remove('open'));
+  renderTagArea();
 }
 
 let urlStatusExpanded=false;
@@ -829,7 +865,7 @@ function renderUrlStatus(act){
 let lastTasks=[];let editingTaskId=null;let selectedTaskId=null;
 async function selectTask(id){selectedTaskId=id;editingTaskId=null;
 if(id!==null){const t=lastTasks.find(x=>x.id===id);
-if(t)fillFormFromBody(t.body||{})}else{if(window._prefs)applyPrefs(window._prefs);urlTagState=null;renderUrlTags()}
+if(t)fillFormFromBody(t.body||{})}else{if(window._prefs)applyPrefs(window._prefs);urlTagState=null;tagMode='default';renderCats();renderUrlTags()}
 loadTasks();loadFiles()}
 async function modifySelected(){if(!selectedTaskId)return;
 await editTask(selectedTaskId,false)}
@@ -935,11 +971,12 @@ document.querySelectorAll('.orientPick').forEach(x=>x.checked=(b.orientations||[
 document.getElementById('proxyOn').checked=!!b.proxy;
 mselLabels();
 if(Array.isArray(b.selected_tags)&&b.selected_tags.length){
-urlTagState={source:(b.urls||[]).slice(),stale:true,errors:[],
+urlTagState={source:(b.urls||[]).slice(),stale:false,errors:[],
 items:b.selected_tags.map((n,i)=>({name:n,url:(b.urls||[])[i]||'',isPage:n==='当前页面'||/当前页面$/.test(n),imgCount:0,linkCount:1,on:true}))};
+tagMode='url';
 urlTagQuery='';document.getElementById('tagSearch').value='';if(tagModalOpen)closeTagModal();renderUrlTags();
-document.getElementById('tagHint').textContent='该任务已选标签（网址框为实际采集清单）；改网址后重新点「采集测试」可重选';
-}else{urlTagState=null;renderUrlTags()}}
+document.getElementById('tagHint').textContent='该任务已选标签（网址框为实际采集清单，可取消勾选）；改网址后重新点「提取标签」可重选';
+}else{urlTagState=null;tagMode='default';renderUrlTags()}}
 async function editTask(id,scroll=true){
 const t=lastTasks.find(x=>x.id===id);if(!t)return;
 if(t.status==='running')await api('/api/task-control',{id,action:'pause'});
