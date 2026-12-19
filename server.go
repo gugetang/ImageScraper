@@ -2186,16 +2186,18 @@ func handleTaskControl(w http.ResponseWriter, body map[string]any) {
 		}
 		saveHashIndexLocked(dir, index)
 		indexMu.Unlock()
-		tasksMu.Lock()
-		var kept []*Task
-		for _, t := range tasks {
-			if t != task {
-				kept = append(kept, t)
-			}
-		}
-		tasks = kept
-		tasksMu.Unlock()
 		clearPendingFor(task.Title)
+		// 保留任务壳（参数在 Body），状态 cleared，前端按钮变「重新采集」
+		task.mu.Lock()
+		task.status = "cleared"
+		task.paused, task.cancelled = false, false
+		task.total, task.done, task.collectFound = 0, 0, 0
+		task.ok, task.skipped, task.failed, task.uploaded = 0, 0, 0, 0
+		task.uploadTotal, task.uploadDone, task.uploadFailed, task.uploadSkipped = 0, 0, 0, 0
+		task.deduped, task.deleted, task.retrying = 0, 0, 0
+		task.logs, task.urls, task.files, task.current = nil, nil, nil, ""
+		task.pendingItems, task.pendingOrder = nil, nil
+		task.mu.Unlock()
 		saveTasks()
 		sendJSON(w, map[string]any{"ok": true, "removed_files": removed}, 200)
 		return

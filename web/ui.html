@@ -876,10 +876,15 @@ async function modifySelected(){if(!selectedTaskId)return;
 await editTask(selectedTaskId,false)}
 async function cancelSelected(){if(!selectedTaskId)return;taskControl(selectedTaskId,'cancel')}
 async function clearSelected(){if(!selectedTaskId)return;
+const sel=lastTasks.find(x=>x.id===selectedTaskId);
+if(sel&&sel.status==='cleared'){
+// 重新采集：按原参数新建任务，删掉清空的任务壳
+const r=await api('/api/crawl',sel.body||{});
+if(r.ok){await api('/api/task-control',{id:sel.id,action:'delete'});selectedTaskId=r.task_id||null}
+toast(r.ok?'已重新采集':'失败：'+(r.error||''));loadTasks();loadFiles();return}
 if(!confirm('清空任务将删除该任务全部数据和痕迹（本地图片、记录、去重索引），云盘已上传文件不删。确定？'))return;
 const r=await api('/api/task-control',{id:selectedTaskId,action:'clear'});
-if(r.ok)selectedTaskId=null;
-toast(r.ok?'任务数据和痕迹已删除':'失败：'+(r.error||''));loadTasks();loadFiles()}
+toast(r.ok?'任务数据和痕迹已删除，可重新采集':'失败：'+(r.error||''));loadTasks();loadFiles()}
 async function deleteSelectedTask(){if(!selectedTaskId){toast('没有选中任务');return}
 deleteTask(selectedTaskId)}
 async function deleteTask(id){
@@ -907,6 +912,7 @@ document.getElementById('queueBtn').style.display=selectedTaskId?'none':'';
 document.getElementById('modifyBtn').style.display=
 selectedTaskId&&!editingTaskId?'':'none';
 document.getElementById('clearBtn').style.display=selectedTaskId?'':'none';
+document.getElementById('clearBtn').textContent=(sel&&sel.status==='cleared')?'重新采集':'清空任务';
 document.getElementById('deleteBtn').style.display=selectedTaskId?'':'none';
 const dotOf=t=>t.status==='running'?'#2ecc71':t.status==='paused'?'#f1c40f':
 t.status==='done'?'#4f8cff':t.status==='cancelled'?'#8a919c':'#e74c3c';
@@ -915,7 +921,8 @@ const p=n=>String(n).padStart(2,'0');return h>0?h+':'+p(m)+':'+p(x):p(m)+':'+p(x
 const badgeOf=t=>t.status==='queued'?'<span class="badge">启动中</span>':t.status==='running'?'<span class="badge run">进行中</span>':
 t.status==='paused'?'<span class="badge">已暂停</span>':
 t.status==='cancelled'?'<span class="badge">已取消</span>':
-t.status==='done'?'<span class="badge done">完成</span>':'<span class="badge fail">失败</span>';
+t.status==='done'?'<span class="badge done">完成</span>':
+t.status==='cleared'?'<span class="badge">已清空</span>':'<span class="badge fail">失败</span>';
 listBox.innerHTML='<div class="taskTabs">'
 +`<button class="taskTab${selectedTaskId===null?' on':''}" onclick="selectTask(null)"><span style="color:#4f8cff">●</span> 默认任务</button>`
 +tasks.map(t=>`<button class="taskTab${t.id===selectedTaskId?' on':''}" onclick="selectTask(${t.id})"><span style="color:${dotOf(t)}">●</span> ${esc(t.title)}</button>`).join('')
