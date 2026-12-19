@@ -913,10 +913,12 @@ def run_crawl_task(task, opts):
         images, seen_urls = [], set()
 
         def add_found(found, sub):
-            for u, ref in found:
+            for item in found:
+                u, ref = item[0], item[1]
+                isub = item[2] if len(item) > 2 and item[2] else sub
                 if u not in seen_urls:
                     seen_urls.add(u)
-                    images.append((u, ref, sub))
+                    images.append((u, ref, isub))
 
         # 来源一：分类 / 关键词
         keyword = opts.get("keyword", "")
@@ -1310,10 +1312,12 @@ def run_crawl_task(task, opts):
                     task=task)
                 task.urls[-1]["state"] = "done"
                 host = urlparse(page_url).netloc
-                for u, ref in found:
+                for item in found:
+                    u, ref = item[0], item[1]
+                    isub = item[2] if len(item) > 2 and item[2] else host
                     if u not in seen_urls:
                         seen_urls.add(u)
-                        added.append((u, ref, host))
+                        added.append((u, ref, isub))
             if added:
                 task.total += len(added)
                 task.upload_total = task.total
@@ -1872,7 +1876,9 @@ class Handler(BaseHTTPRequestHandler):
                 if task.status in ("running", "queued"):
                     task.cancel()
                 with TASKS_LOCK:
-                    TASKS.remove(task)
+                    if task in TASKS:
+                        TASKS.remove(task)
+                clear_pending()
                 return self.send_json({"ok": True})
             if task.status not in ("running", "queued"):
                 return self.send_json({"error": "任务已结束"}, 400)
