@@ -681,7 +681,7 @@ set('count',b.count===null||b.count===undefined?'':b.count);
 set('sorting',b.sorting||'');set('depth',b.crawl_all?'all':(b.depth||0));
 set('urlMode',b.url_parallel?'par':'seq');
 set('retryCount',b.retry_count===undefined?10:b.retry_count);
-set('freq',b.freq||'');if(b.ban_wait)set('banWait',b.ban_wait);
+set('freq',b.freq||'');
 set('minsize',b.min_size_kb?Math.round(b.min_size_kb/1024*100)/100:0);set('minsizeUnit','MB');
 set('maxsize',b.max_size_kb?Math.round(b.max_size_kb/1024*100)/100:0);set('maxsizeUnit','MB');
 set('interval',b.interval||0);set('intervalUnit','1');
