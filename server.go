@@ -76,6 +76,12 @@ func parseFreq(v any) (float64, int) {
 	if window <= 0 || count <= 0 {
 		return 0, 0
 	}
+	if window > 86400 {
+		window = 86400
+	}
+	if count > 10000 {
+		count = 10000
+	}
 	return window, count
 }
 
@@ -133,6 +139,19 @@ func buildCrawlOpts(body map[string]any) (*crawlOpts, string, string) {
 	if opts.BanWait <= 0 {
 		opts.BanWait = 30
 	}
+	if opts.BanWait > 86400 {
+		opts.BanWait = 86400
+	}
+	// 数量语义：count/url_count 为 0 = 不限制（总量仍有 20000 上限）；显式值封顶防失控
+	if opts.Count > 20000 {
+		opts.Count = 20000
+	}
+	if opts.URLCount > 20000 {
+		opts.URLCount = 20000
+	}
+	if opts.MinSizeKB > 0 && opts.MaxSizeKB > 0 && opts.MinSizeKB > opts.MaxSizeKB {
+		return nil, "", "最小大小不能大于最大大小"
+	}
 	if raw, ok := body["orientations"].([]any); ok {
 		for _, o := range raw {
 			if s := str(o); s == "landscape" || s == "portrait" || s == "square" {
@@ -183,8 +202,13 @@ func buildCrawlOpts(body map[string]any) (*crawlOpts, string, string) {
 	}
 	all := allCategories()
 	var presets []Category
-	for _, c := range all {
-		for _, k := range keys {
+	seenKey := map[string]bool{}
+	for _, k := range keys {
+		if seenKey[k] {
+			continue
+		}
+		seenKey[k] = true
+		for _, c := range all {
 			if c.Key == k {
 				presets = append(presets, c)
 				opts.Categories = append(opts.Categories, c.Key)
@@ -601,9 +625,22 @@ func saveTasks() {
 			"title": t.Title, "body": t.Body, "status": status,
 			"total": t.total, "done": t.done, "ok": t.ok, "skipped": t.skipped,
 			"failed": t.failed, "uploaded": t.uploaded, "files": append([]string{}, t.files...),
-			"created_at": t.CreatedAt,
+			"created_at": t.CreatedAt, "collect_found": t.collectFound,
+			"upload_total": t.uploadTotal, "upload_done": t.uploadDone,
+			"upload_failed": t.uploadFailed, "upload_skipped": t.uploadSkipped,
+			"deduped": t.deduped, "deleted": t.deleted,
 		}
 		t.mu.Unlock()
+		// 待下载清单上限 5000 张持久化；超过则不存清单，恢复时重新采集+去重
+		if pending := t.pendingSnapshot(5000); len(pending) > 0 {
+			items := make([]map[string]any, 0, len(pending))
+			for _, it := range pending {
+				items = append(items, map[string]any{
+					"url": it.URL, "referer": it.Referer, "sub": it.Sub, "has_sub": it.HasSub,
+				})
+			}
+			entry["pending_items"] = items
+		}
 		list = append(list, entry)
 	}
 	tasksMu.Unlock()
@@ -706,20 +743,14 @@ func restoreTasks() {
 		if errStr != "" {
 			continue
 		}
-		task := startTaskMode(title, opts, body, true, true)
-		if raw, ok := entry["files"].([]any); ok {
-			task.mu.Lock()
-			for _, f := range raw {
-				if rel := str(f); rel != "" {
-					task.files = append(task.files, rel)
-				}
-			}
-			task.mu.Unlock()
-		}
+		task := startTaskMode(title, opts, body, true, true, entry)
 		if str(entry["status"]) == "paused" {
 			task.pause()
 		}
-		task.log("服务重启后恢复未完成任务，已加入队列")
+		task.mu.Lock()
+		doneN, totalN := task.done, task.total
+		task.mu.Unlock()
+		task.log(fmt.Sprintf("服务重启后断点续采：进度 %d/%d，已加入队列", doneN, totalN))
 	}
 	restoringTasks.Store(false)
 	saveTasks()
@@ -751,6 +782,27 @@ func resumePending() {
 	}
 }
 
+// scheduleMarker 计算某时刻所属周期标记与计划时间；ok=false 表示该日不触发（weekly 非指定星期）
+func scheduleMarker(freq string, hh, mm, weekday int, now time.Time) (when time.Time, marker string, ok bool) {
+	switch freq {
+	case "hourly": // 每小时的 mm 分（小时不参与，UI 已隐藏小时选择）
+		when = time.Date(now.Year(), now.Month(), now.Day(), now.Hour(), mm, 0, 0, now.Location())
+		marker = when.Format("2006-01-02 15")
+	case "daily":
+		when = time.Date(now.Year(), now.Month(), now.Day(), hh, mm, 0, 0, now.Location())
+		marker = when.Format("2006-01-02")
+	case "weekly":
+		if (int(now.Weekday())+6)%7 != weekday { // weekday 0=周一
+			return when, "", false
+		}
+		when = time.Date(now.Year(), now.Month(), now.Day(), hh, mm, 0, 0, now.Location())
+		marker = when.Format("2006-01-02")
+	default:
+		return when, "", false
+	}
+	return when, marker, true
+}
+
 func schedulerLoop() {
 	for {
 		time.Sleep(10 * time.Second)
@@ -771,31 +823,36 @@ func schedulerLoop() {
 			hh, _ = strconv.Atoi(parts[0])
 			mm, _ = strconv.Atoi(parts[1])
 		}
-		var when time.Time
-		var marker string
-		switch freq {
-		case "hourly":
-			when = time.Date(now.Year(), now.Month(), now.Day(), now.Hour(), mm, 0, 0, now.Location())
-			marker = when.Format("2006-01-02 15")
-		case "daily":
-			when = time.Date(now.Year(), now.Month(), now.Day(), hh, mm, 0, 0, now.Location())
-			marker = when.Format("2006-01-02")
-		case "weekly":
-			weekday := int(num(sched["weekday"])) // 0=周一
-			goWeekday := (int(now.Weekday()) + 6) % 7
-			if goWeekday != weekday {
-				continue
+		when, marker, ok := scheduleMarker(freq, hh, mm, int(num(sched["weekday"])), now)
+		if !ok || str(sched["last_run"]) == marker {
+			continue
+		}
+		// 触发窗口：计划时间后 120 秒内正常触发；错过窗口（如停机）补跑一次：
+		// hourly 本小时内、daily/weekly 12 小时内补跑，超过则等下一周期
+		d := now.Sub(when)
+		grace := 12 * time.Hour
+		if freq == "hourly" {
+			grace = time.Hour
+		}
+		if d < 0 || d >= grace {
+			continue
+		}
+		opts, title, errStr := buildCrawlOpts(body)
+		if errStr != "" {
+			log.Printf("定时采集参数无效，本周期跳过: %s", errStr)
+			// 标记本周期已处理，避免每 10 秒重复报错；下周期再试
+			cfgMu.Lock()
+			if cfg.Schedule != nil {
+				cfg.Schedule["last_run"] = marker
 			}
-			when = time.Date(now.Year(), now.Month(), now.Day(), hh, mm, 0, 0, now.Location())
-			marker = when.Format("2006-01-02")
-		default:
+			cfgMu.Unlock()
+			saveConfig()
 			continue
 		}
-		if d := now.Sub(when); d < 0 || d >= 120*time.Second {
-			continue
-		}
-		if str(sched["last_run"]) == marker {
-			continue
+		// 定时任务走队列与手动任务串行；成功启动后才落盘 last_run
+		startTask("定时"+title, opts, body, true)
+		if d >= 120*time.Second {
+			log.Printf("定时采集错过计划时间 %s，补跑一次", when.Format("15:04"))
 		}
 		cfgMu.Lock()
 		if cfg.Schedule == nil {
@@ -804,10 +861,6 @@ func schedulerLoop() {
 		cfg.Schedule["last_run"] = marker
 		cfgMu.Unlock()
 		saveConfig()
-		opts, title, errStr := buildCrawlOpts(body)
-		if errStr == "" {
-			startTask("定时"+title, opts, body, false)
-		}
 	}
 }
 
@@ -1486,7 +1539,23 @@ func handlePOST(w http.ResponseWriter, r *http.Request, path string) {
 			crawlBody = body["crawl"]
 		}
 		cfgMu.Lock()
-		cfg.Schedule = map[string]any{"freq": freq, "time": t, "weekday": weekday, "body": crawlBody, "last_run": ""}
+		old := cfg.Schedule
+		lastRun := ""
+		if old != nil && str(old["freq"]) == freq && str(old["time"]) == t &&
+			int(num(old["weekday"])) == weekday {
+			lastRun = str(old["last_run"]) // 设置未变保留 last_run，窗口内保存不重复触发
+		} else if freq != "" {
+			// 设置变更：标记当前周期已处理，从下一周期开始触发，避免保存即补跑
+			hh, mm := 8, 0
+			if parts := strings.Split(t, ":"); len(parts) == 2 {
+				hh, _ = strconv.Atoi(parts[0])
+				mm, _ = strconv.Atoi(parts[1])
+			}
+			if _, marker, ok := scheduleMarker(freq, hh, mm, weekday, time.Now()); ok {
+				lastRun = marker
+			}
+		}
+		cfg.Schedule = map[string]any{"freq": freq, "time": t, "weekday": weekday, "body": crawlBody, "last_run": lastRun}
 		cfgMu.Unlock()
 		saveConfig()
 		sendJSON(w, map[string]any{"ok": true}, 200)
@@ -1552,6 +1621,27 @@ func updateConfig(body map[string]any) (string, bool) {
 	} else if usernameChanged {
 		if matched, _ := verifyPassword(curPassword, str(body["ui_password_current"])); !matched {
 			return "当前密码不正确（改用户名需填当前密码）", false
+		}
+	}
+
+	// save_dir / proxy 先校验，失败不部分生效
+	if v, has := body["save_dir"]; has {
+		dir := strings.TrimSpace(str(v))
+		if dir == "" {
+			return "保存目录不能为空", false
+		}
+		if filepath.Clean(dir) == string(os.PathSeparator) {
+			return "保存目录不能是根目录", false
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return "保存目录不可用: " + err.Error(), false
+		}
+	}
+	if v, has := body["proxy"].(string); has && strings.TrimSpace(v) != "" {
+		pu, err := url.Parse(strings.TrimSpace(v))
+		if err != nil || pu.Host == "" ||
+			(pu.Scheme != "http" && pu.Scheme != "https" && pu.Scheme != "socks5" && pu.Scheme != "socks5h") {
+			return "代理地址无效（需 http/https/socks5://主机:端口）", false
 		}
 	}
 
@@ -1623,7 +1713,9 @@ func updateConfig(body map[string]any) (string, bool) {
 				cfg.OpenList[k] = v
 			}
 		}
-		if v := str(ol["password"]); v != "" && v != "********" {
+		if boolOf(ol["password_clear"]) {
+			cfg.OpenList["password"] = ""
+		} else if v := str(ol["password"]); v != "" && v != "********" {
 			cfg.OpenList["password"] = v
 		}
 		for _, k := range []string{"enabled", "auto_upload", "delete_after_upload"} {
@@ -1636,7 +1728,9 @@ func updateConfig(body map[string]any) (string, bool) {
 		if v, has := tg["enabled"].(bool); has {
 			cfg.Telegram["enabled"] = v
 		}
-		if v := str(tg["bot_token"]); v != "" && v != "********" {
+		if boolOf(tg["bot_token_clear"]) {
+			cfg.Telegram["bot_token"] = ""
+		} else if v := str(tg["bot_token"]); v != "" && v != "********" {
 			cfg.Telegram["bot_token"] = strings.TrimSpace(v)
 		}
 		if _, has := tg["chat_id"]; has {
@@ -1844,7 +1938,7 @@ func handleUpload(w http.ResponseWriter, body map[string]any) {
 		retries = 50
 	}
 	go func() {
-		client := &openListClient{base: strings.TrimSuffix(olURL, "/"), username: olUser, password: olPass}
+		client := &openListClient{base: strings.TrimSuffix(olURL, "/"), username: olUser, password: olPass, ctx: task.ctx}
 		if err := client.login(); err != nil {
 			task.mu.Lock()
 			task.status = "failed"
@@ -1891,9 +1985,15 @@ func handleUpload(w http.ResponseWriter, body map[string]any) {
 				task.mu.Unlock()
 				task.log("已上传 " + rel)
 				if deleteAfter {
-					_ = os.Remove(filepath.Join(saveDir, rel))
-					markUploaded(saveDir, rel)
-					task.log("已删除本地 " + rel)
+					if err := os.Remove(filepath.Join(saveDir, rel)); err != nil {
+						task.log(fmt.Sprintf("删除本地失败 %s (%v)，未标记已上传删除", rel, err))
+					} else {
+						task.mu.Lock()
+						task.deleted++
+						task.mu.Unlock()
+						markUploaded(saveDir, rel)
+						task.log("已删除本地 " + rel)
+					}
 				}
 			}
 			task.mu.Lock()
@@ -1903,6 +2003,8 @@ func handleUpload(w http.ResponseWriter, body map[string]any) {
 		task.mu.Lock()
 		if task.cancelled {
 			task.status = "cancelled"
+		} else if task.ok == 0 && task.failed > 0 {
+			task.status = "failed" // 上传全失败
 		} else {
 			task.status = "done"
 		}

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	htmlpkg "html"
 	"io"
 	"log"
 	"net"
@@ -453,15 +454,28 @@ func transportForProxy(proxyStr string) (*http.Transport, error) {
 	return tr, nil
 }
 
+// httpStatusError 带状态码的 HTTP 错误，供重试策略区分永久/封禁/服务端错误
+type httpStatusError struct{ Code int }
+
+func (e *httpStatusError) Error() string { return fmt.Sprintf("HTTP %d", e.Code) }
+
 // fetch 按任务代理抓取，maxBytes<=0 时用页面上限；超限返回 errTooLarge
 func fetch(proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+	return fetchCtx(context.Background(), proxyStr, rawURL, referer, timeout, maxBytes)
+}
+
+// fetchCtx 同 fetch，但 ctx 取消时立即中断正在进行的请求（任务取消用）
+func fetchCtx(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if maxBytes <= 0 {
 		maxBytes = pageMaxBytes
 	}
 	if err := validateFetchURL(proxyStr, rawURL); err != nil {
 		return nil, "", "", err
 	}
-	req, err := http.NewRequest("GET", rawURL, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", rawURL, nil)
 	if err != nil {
 		return nil, "", "", err
 	}
@@ -510,10 +524,18 @@ func fetch(proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int
 		return nil, "", resp.Request.URL.String(), fmt.Errorf("%w（上限 %dMB）", errTooLarge, maxBytes>>20)
 	}
 	if resp.StatusCode >= 400 {
-		return body, "", resp.Request.URL.String(), fmt.Errorf("HTTP %d", resp.StatusCode)
+		return body, "", resp.Request.URL.String(), &httpStatusError{Code: resp.StatusCode}
 	}
 	ctype := strings.ToLower(strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0]))
 	return body, ctype, resp.Request.URL.String(), nil
+}
+
+// taskFetch 任务内抓取：带任务 context，取消立即中断
+func taskFetch(task *Task, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+	if task == nil {
+		return fetch("", rawURL, referer, timeout, maxBytes)
+	}
+	return fetchCtx(task.ctx, task.getProxy(), rawURL, referer, timeout, maxBytes)
 }
 
 var charsetRe = regexp.MustCompile(`(?i)charset=([\w\-]+)`)
@@ -571,7 +593,7 @@ func parseAttrs(s string) map[string]string {
 		if v == "" {
 			v = m[4]
 		}
-		out[strings.ToLower(m[1])] = v
+		out[strings.ToLower(m[1])] = htmlpkg.UnescapeString(v)
 	}
 	return out
 }
@@ -583,16 +605,23 @@ func parsePageImages(html string) (images, links []string) {
 		a := parseAttrs(m[2])
 		switch tag {
 		case "img":
-			for _, attr := range imgAttrs {
-				if a[attr] != "" {
-					images = append(images, a[attr])
-					break
-				}
-			}
+			// 有 srcset 时只取最佳一张，避免缩略图与原图双下
+			best := ""
 			for _, attr := range []string{"srcset", "data-srcset"} {
 				if a[attr] != "" {
 					if u := parseSrcset(a[attr]); u != "" {
-						images = append(images, u)
+						best = u
+						break
+					}
+				}
+			}
+			if best != "" {
+				images = append(images, best)
+			} else {
+				for _, attr := range imgAttrs {
+					if a[attr] != "" {
+						images = append(images, a[attr])
+						break
 					}
 				}
 			}
@@ -601,8 +630,7 @@ func parsePageImages(html string) (images, links []string) {
 				if u := parseSrcset(a["srcset"]); u != "" {
 					images = append(images, u)
 				}
-			}
-			if a["src"] != "" {
+			} else if a["src"] != "" {
 				images = append(images, a["src"])
 			}
 		case "a":
@@ -627,13 +655,13 @@ func parsePageImages(html string) (images, links []string) {
 		}
 		if strings.Contains(a["style"], "url(") {
 			for _, sm := range styleURLRe.FindAllStringSubmatch(a["style"], -1) {
-				images = append(images, sm[1])
+				images = append(images, htmlpkg.UnescapeString(sm[1]))
 			}
 		}
 	}
 	for _, m := range styleBlkRe.FindAllStringSubmatch(html, -1) {
 		for _, sm := range styleURLRe.FindAllStringSubmatch(m[1], -1) {
-			images = append(images, sm[1])
+			images = append(images, htmlpkg.UnescapeString(sm[1]))
 		}
 	}
 	return
@@ -753,7 +781,12 @@ func cleanTag(tag string) string {
 	if len([]rune(s)) > 60 {
 		s = string([]rune(s)[:60])
 	}
-	return strings.Trim(s, "_")
+	// 纯点串（. / ..）不能作路径分量；首尾点/下划线一并去掉
+	s = strings.Trim(s, "_.")
+	if strings.Trim(s, ".") == "" {
+		return ""
+	}
+	return s
 }
 
 var (
@@ -804,10 +837,11 @@ func collectVeilAPI(pageURL string, count int, log func(string), task *Task) []i
 		api += pageURL[i:]
 	}
 	var out []imgItem
-	seen := map[float64]bool{}
+	seen := map[string]bool{}
 	dupStreak := 0
 	failStreak := 0
-	for i := 0; count <= 0 || i < count; i++ {
+	// count 按成功套数计数：重复/失败不消耗名额，单独用 streak 限次
+	for success := 0; count <= 0 || success < count; {
 		if count <= 0 && dupStreak >= 100 {
 			log("veil 不限制模式：连续 100 次重复/失败，判定已抽完")
 			break
@@ -818,7 +852,7 @@ func collectVeilAPI(pageURL string, count int, log func(string), task *Task) []i
 		if task != nil {
 			task.waitIfPaused()
 		}
-		data, _, _, err := fetch(taskProxy(task), api, "https://veil.ortlinde.com/", 30*time.Second, 0)
+		data, _, _, err := taskFetch(task, api, "https://veil.ortlinde.com/", 30*time.Second, 0)
 		if err != nil {
 			failStreak++
 			if failStreak >= 10 {
@@ -852,7 +886,19 @@ func collectVeilAPI(pageURL string, count int, log func(string), task *Task) []i
 			continue
 		}
 		failStreak = 0
-		gid, _ := payload["id"].(float64)
+		// 判重键：id 非零用 id；id 缺失/为 0 时用标题+首图 URL，避免全判重复
+		gid := ""
+		if idf, _ := payload["id"].(float64); idf != 0 {
+			gid = fmt.Sprintf("id:%v", payload["id"])
+		} else {
+			first := ""
+			if imgs, _ := payload["images"].([]any); len(imgs) > 0 {
+				if m, _ := imgs[0].(map[string]any); m != nil {
+					first, _ = m["url"].(string)
+				}
+			}
+			gid = fmt.Sprintf("t:%v|%s", payload["title"], first)
+		}
 		if seen[gid] {
 			log(fmt.Sprintf("veil 抽到重复套图 %v，跳过", payload["id"]))
 			dupStreak++
@@ -860,13 +906,14 @@ func collectVeilAPI(pageURL string, count int, log func(string), task *Task) []i
 		}
 		dupStreak = 0
 		seen[gid] = true
+		success++
 		images, _ := payload["images"].([]any)
 		title := payload["title"]
 		if title == nil {
 			title = payload["id"]
 		}
 		if count > 0 {
-			log(fmt.Sprintf("veil 套图 %d/%d「%v」%d 张", i+1, count, title, len(images)))
+			log(fmt.Sprintf("veil 套图 %d/%d「%v」%d 张", success, count, title, len(images)))
 		} else {
 			log(fmt.Sprintf("veil 套图 第 %d 套（不限制）「%v」%d 张", len(seen), title, len(images)))
 		}
@@ -926,8 +973,9 @@ func collectFromURL(startURL string, depth, maxPages int, log func(string), task
 	queuedPages := map[string]bool{startURL: true}
 	seenImages := map[string]bool{}
 	queue := []page{{startURL, 0}}
+	head := 0 // 索引游标，避免 queue=queue[1:] 长期持有底层数组
 	var out []imgItem
-	for len(queue) > 0 && len(seenPages) < maxPages {
+	for head < len(queue) && len(seenPages) < maxPages {
 		if task != nil {
 			if task.isCancelled() {
 				log("已取消，停止网址采集")
@@ -938,13 +986,18 @@ func collectFromURL(startURL string, depth, maxPages int, log func(string), task
 				break
 			}
 		}
-		p := queue[0]
-		queue = queue[1:]
+		p := queue[head]
+		queue[head] = page{}
+		head++
+		if head > 1024 && head*2 >= len(queue) {
+			queue = append([]page{}, queue[head:]...)
+			head = 0
+		}
 		if seenPages[p.url] {
 			continue
 		}
 		seenPages[p.url] = true
-		data, ctype, finalURL, err := fetch(taskProxy(task), p.url, "", 20*time.Second, 0)
+		data, ctype, finalURL, err := taskFetch(task, p.url, "", 20*time.Second, 0)
 		if err != nil {
 			log(fmt.Sprintf("页面打开失败 %s (%v)", p.url, err))
 			continue
@@ -1027,7 +1080,20 @@ func collectFromURL(startURL string, depth, maxPages int, log func(string), task
 
 // ---------------------------------------------------------------- 分类数据源
 
-func num(v any) float64 { f, _ := v.(float64); return f }
+func num(v any) float64 {
+	switch n := v.(type) {
+	case float64:
+		return n
+	case int:
+		return float64(n)
+	case int64:
+		return float64(n)
+	case json.Number:
+		f, _ := n.Float64()
+		return f
+	}
+	return 0
+}
 
 func wallhaven(task *Task, preset *Category, keyword, sorting string, count, minSizeKB int, log func(string), tiers map[int]bool) ([]imgItem, error) {
 	q, cats := keyword, "111"
@@ -1036,6 +1102,9 @@ func wallhaven(task *Task, preset *Category, keyword, sorting string, count, min
 			q = preset.Q
 		}
 		cats = preset.Categories
+	}
+	if sorting == "" && preset != nil && preset.Sorting != "" {
+		sorting = preset.Sorting // 精选壁纸 toplist 等预设排序生效
 	}
 	if sorting == "" {
 		sorting = "relevance"
@@ -1050,7 +1119,7 @@ func wallhaven(task *Task, preset *Category, keyword, sorting string, count, min
 			return results, nil
 		}
 		params := url.Values{"q": {q}, "categories": {cats}, "purity": {"100"}, "sorting": {sorting}, "page": {strconv.Itoa(page)}}
-		data, _, _, err := fetch(taskProxy(task), "https://wallhaven.cc/api/v1/search?"+params.Encode(), "", 15*time.Second, 0)
+		data, _, _, err := taskFetch(task, "https://wallhaven.cc/api/v1/search?"+params.Encode(), "", 15*time.Second, 0)
 		if err != nil {
 			return nil, err
 		}
@@ -1101,7 +1170,7 @@ func openverse(task *Task, preset *Category, keyword string, count, minSizeKB in
 			return results, nil
 		}
 		params := url.Values{"q": {q}, "page_size": {"50"}, "page": {strconv.Itoa(page)}, "license_type": {"all"}, "filter_dead": {"false"}}
-		data, _, _, err := fetch(taskProxy(task), "https://api.openverse.org/v1/images/?"+params.Encode(), "", 15*time.Second, 0)
+		data, _, _, err := taskFetch(task, "https://api.openverse.org/v1/images/?"+params.Encode(), "", 15*time.Second, 0)
 		if err != nil {
 			return nil, err
 		}
@@ -1163,7 +1232,7 @@ func commons(task *Task, preset *Category, keyword string, count, minSizeKB int,
 			"gsrlimit": {"50"}, "gsroffset": {strconv.Itoa(offset)},
 			"prop": {"imageinfo"}, "iiprop": {"url|size|mime"}, "iiurlwidth": {thumbWidth},
 		}
-		data, _, _, err := fetch(taskProxy(task), "https://commons.wikimedia.org/w/api.php?"+params.Encode(), "", 15*time.Second, 0)
+		data, _, _, err := taskFetch(task, "https://commons.wikimedia.org/w/api.php?"+params.Encode(), "", 15*time.Second, 0)
 		if err != nil {
 			return nil, err
 		}
@@ -1279,8 +1348,12 @@ func safeFilename(rawURL, ctype string) string {
 		}
 		name = root + ext
 	}
-	if len(name) > 120 {
-		name = name[:100] + ext
+	if len([]rune(name)) > 120 {
+		rootRunes := []rune(strings.TrimSuffix(name, ext))
+		if len(rootRunes) > 100 {
+			rootRunes = rootRunes[:100]
+		}
+		name = string(rootRunes) + ext
 	}
 	return name
 }
@@ -1302,7 +1375,9 @@ func main() {
 	go tgBotLoop()
 	addr := fmt.Sprintf("%s:%d", *host, *port)
 	fmt.Printf("Alicloud采集工具已启动: http://%s\n保存目录: %s\n", addr, cfg.SaveDir)
-	server := &http.Server{Addr: addr, Handler: http.HandlerFunc(handle)}
+	server := &http.Server{Addr: addr, Handler: http.HandlerFunc(handle),
+		ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second,
+		MaxHeaderBytes: 1 << 20}
 	if err := server.ListenAndServe(); err != nil {
 		fmt.Println("已停止:", err)
 	}
@@ -1382,7 +1457,7 @@ func collectKonachan(pageURL string, count int, log func(string), task *Task) []
 		if tagsParam != "" {
 			api += "&tags=" + url.QueryEscape(tagsParam)
 		}
-		data, _, _, err := fetch(taskProxy(task), api, "https://konachan.net/", 30*time.Second, 0)
+		data, _, _, err := taskFetch(task, api, "https://konachan.net/", 30*time.Second, 0)
 		if err != nil {
 			failStreak++
 			if failStreak >= 10 {
@@ -1477,7 +1552,7 @@ func collectGenericAPI(pageURL string, count int, log func(string), task *Task) 
 	}
 	for _, cand := range candidates {
 		probe := mergeQuery(base + fmt.Sprintf(cand, 1))
-		data, ctype, _, err := fetch(taskProxy(task), probe, pageURL, 15*time.Second, 0)
+		data, ctype, _, err := taskFetch(task, probe, pageURL, 15*time.Second, 0)
 		if err != nil {
 			continue
 		}
@@ -1502,7 +1577,7 @@ func collectGenericAPI(pageURL string, count int, log func(string), task *Task) 
 				}
 			}
 			api := mergeQuery(base + fmt.Sprintf(cand, page))
-			data, _, _, err := fetch(taskProxy(task), api, pageURL, 30*time.Second, 0)
+			data, _, _, err := taskFetch(task, api, pageURL, 30*time.Second, 0)
 			if err != nil {
 				failStreak++
 				if failStreak >= 10 {

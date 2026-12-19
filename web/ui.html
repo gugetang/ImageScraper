@@ -61,6 +61,11 @@ transition:left .2s}
 .task{background:#1e2126;border:1px solid #2c3038;border-radius:12px;padding:14px 16px;margin-top:12px}
 .bar{height:8px;background:#2c3038;border-radius:99px;overflow:hidden;margin:8px 0}
 .bar i{display:block;height:100%;background:#4f8cff;transition:width .4s}
+.bar.collect i{background:#9b59b6}.bar.upload i{background:#2ecc71}
+.bar.indet i{width:40%!important;animation:indet 1.2s ease-in-out infinite alternate}
+@keyframes indet{from{margin-left:0}to{margin-left:60%}}
+.progRow{font-size:12px;color:#9aa3ad;margin-top:8px}
+.progRow .bar{margin:4px 0 2px}
 .logs{font-family:ui-monospace,monospace;font-size:12px;color:#9aa3ad;
 max-height:130px;overflow:auto;white-space:pre-wrap;margin-top:8px}
 .badge{font-size:12px;padding:2px 8px;border-radius:99px;background:#2c3038}
@@ -145,13 +150,14 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
       <button class="ghost" style="margin:0;padding:6px 14px" onclick="selectAllCats(true)">全选</button>
       <button class="ghost" style="margin:0;padding:6px 14px" onclick="selectAllCats(false)">清空</button>
       <button class="ghost" style="margin:0;padding:6px 14px" id="editCatsBtn" onclick="toggleEditCats()">编辑分类</button>
+      <button class="ghost" style="margin:0;padding:6px 14px;display:none" id="restoreCatsBtn" onclick="restoreCats()">恢复已删分类</button>
       <span class="hint" id="catHint" style="margin:0"></span>
     </div>
     <div class="chips" id="cats"></div>
     <div class="row catRow">
       <div><label>关键词</label>
-        <input id="keyword" placeholder="如 sunset, girl, nature"></div>
-      <div><label>每类数量</label><input id="count" type="number" value="24" min="0" placeholder="不限制"></div>
+        <input id="keyword" placeholder="如 sunset, girl, nature"><div class="hint" style="margin:4px 0 0">填关键词时所选分类仅作搜索上下文，不逐类重复采集</div></div>
+      <div><label>每类数量</label><input id="count" type="number" value="24" min="0" max="20000" placeholder="0/空=不限制"></div>
       <div><label>排序</label><select id="sorting">
         <option value="">默认</option><option value="relevance">相关</option>
         <option value="toplist">热门</option><option value="random">随机</option>
@@ -191,7 +197,7 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
           <option value="seq">轮流采集</option>
           <option value="par">同时采集</option></select></div>
       <div><label>重试次数</label><input id="retryCount" type="number" value="10" min="0" max="50"></div>
-      <div><label>封禁等待</label><input id="banWait" type="number" value="30" min="1" max="3600"></div>
+      <div><label>封禁等待</label><input id="banWait" type="number" value="30" min="1" max="86400"></div>
       <div><label>采集频率</label><input id="freq" placeholder="300s/100次，空=不限"></div>
       <div><label>采集间隔</label><div style="display:flex;gap:6px">
         <input id="interval" type="number" value="0" min="0" step="any">
@@ -242,6 +248,9 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     <div><label>协议</label><select id="proxyProto"><option value="socks5">socks5</option><option value="http">http</option><option value="https">https</option></select></div>
     <div><label>IP</label><input id="proxyIP" placeholder="192.168.1.1"></div>
     <div><label>端口</label><input id="proxyPort" placeholder="1080" type="number"></div></div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px">
+    <div><label>代理账号（可选）</label><input id="proxyUser" placeholder="留空保留已存"></div>
+    <div><label>代理密码（可选）</label><input id="proxyPass" type="password" placeholder="留空保留已存"></div></div>
     <input type="hidden" id="proxy">
     <label>站点名称</label>
     <input id="siteName" placeholder="Alicloud采集工具">
@@ -266,8 +275,8 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     <label>云盘目录</label><input id="olDir" placeholder="/images">
     <label class="check"><input type="checkbox" id="olAutoUpload"> 采集后自动上传</label>
     <label class="check"><input type="checkbox" id="olDelete"> 上传成功后删除本地文件</label>
-    <button class="ghost" onclick="testOpenList()">测试连接</button>
-    <button class="ghost" onclick="saveSettings()">保存设置</button>
+    <button class="ghost" id="olTestBtn" onclick="testOpenList()">测试连接</button>
+    <button class="ghost" id="olSaveBtn" onclick="saveSettings()">保存设置</button>
     <div class="hint">密码保存在服务器本地 config.json（明文，权限 600）。</div>
     <div class="sec">Telegram 设置
       <label class="check" style="float:right;margin:0;font-weight:400">
@@ -307,7 +316,9 @@ z-index:50;align-items:center;justify-content:center;padding:20px">
 max-width:380px;width:100%;padding:22px">
 <h3 style="margin:0 0 12px;font-size:16px">添加分类</h3>
 <label>分类名</label>
-<input id="newCatName" placeholder="如：樱花" style="margin-bottom:18px">
+<input id="newCatName" placeholder="如：樱花">
+<label>英文搜索词</label>
+<input id="newCatQ" placeholder="如：sakura cherry blossom（留空用分类名）" style="margin-bottom:18px">
 <div style="display:flex;gap:10px;justify-content:flex-end">
 <button class="ghost" style="margin:0" onclick="closeAddCat()">取消</button>
 <button style="margin:0" onclick="addCategory()">添加</button>
@@ -328,12 +339,17 @@ max-width:380px;width:100%;padding:22px">
 let curCats=new Set(['scenery']);let allCats=[];let editCats=false;let hiddenCount=0;
 function toast(m){const t=document.getElementById('toast');t.textContent=m;
 t.style.display='block';setTimeout(()=>t.style.display='none',2600)}
-async function api(path,body){const r=await fetch(path,body?{method:'POST',
-headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{});
-if(r.status===401){location.reload();return{error:'unauthorized'}}
-return r.json()}
+async function api(path,body){let r;
+try{r=await fetch(path,body?{method:'POST',
+headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})}
+catch(e){return{error:'网络错误'}}
+if(r.status===401){if(!window._authReload){window._authReload=true;location.reload()}
+return{error:'unauthorized'}}
+try{return await r.json()}catch(e){return{error:'响应异常（HTTP '+r.status+'）'}}}
 async function logout(){await api('/api/logout',{});location.reload()}
 async function loadConfig(){const c=await api('/api/config');
+if(!c||c.error){toast('配置加载失败：'+((c&&c.error)||''));return}
+c.openlist=c.openlist||{};c.telegram=c.telegram||{};c.categories=c.categories||[];c.schedule=c.schedule||{};
 document.getElementById('saveDir').value=c.save_dir;
 document.getElementById('subdir').checked=c.subdir_by_category;
 document.getElementById('concurrency').value=c.concurrency||8;
@@ -353,9 +369,10 @@ document.getElementById('schedHour').value=_t[0].padStart(2,'0');
 document.getElementById('schedMinute').value=(_t[1]||'00').padStart(2,'0');
 document.getElementById('schedWeekday').value=sc.weekday||0;
 document.getElementById('schedHint').textContent=sc.freq?
-'已开启：'+({hourly:'每小时',daily:'每天',weekly:'每周'}[sc.freq])+
+'已开启：'+({hourly:'每小时的 '+(_t[1]||'00')+' 分',daily:'每天',weekly:'每周'}[sc.freq])+
 (sc.freq==='weekly'?'周'+'一二三四五六日'[sc.weekday||0]:'')+
-' '+sc.time+' 执行':'';
+(sc.freq==='hourly'?'':' '+sc.time)+' 执行（错过窗口自动补跑一次）':'';
+applySchedFreq();
 document.getElementById('uiPassword').placeholder=c.ui_password?'已设置，留空不修改':'未设置，填了保存即生效';
 document.getElementById('olDir').value=c.openlist.remote_dir||'/images';
 document.getElementById('olDelete').checked=c.openlist.delete_after_upload;
@@ -382,7 +399,7 @@ x.style.cssText='color:#ff7b72;font-weight:bold';
 x.title='删除这个分类';
 x.onclick=e=>{e.stopPropagation();deleteCategory(cat)};
 d.appendChild(x)}
-d.onclick=()=>{if(curCats.has(cat.key))curCats.delete(cat.key);
+d.onclick=()=>{if(crawlLocked)return;if(curCats.has(cat.key))curCats.delete(cat.key);
 else{curCats.add(cat.key);
 if(document.getElementById('depth').value==='all')
 document.getElementById('depth').value='0'}
@@ -393,7 +410,10 @@ add.onclick=()=>{document.getElementById('addCatModal').style.display='flex';
 document.getElementById('newCatName').focus()};
 box.appendChild(add);
 document.getElementById('catHint').textContent='已选 '+curCats.size+' / '+allCats.length+' 个分类';
-document.getElementById('editCatsBtn').textContent=editCats?'完成编辑':'编辑分类'}
+document.getElementById('editCatsBtn').textContent=editCats?'完成编辑':'编辑分类';
+const rb=document.getElementById('restoreCatsBtn');
+if(rb){rb.style.display=hiddenCount>0?'':'none';
+rb.textContent='恢复已删分类（'+hiddenCount+'）'}}
 async function clearUiPassword(){
 if(!confirm('清除 UI 登录密码？清除后进入待注册状态，任何人打开页面都可重新注册为管理员'))return;
 if(!confirm('再次确认：真的清除密码？所有登录会话将立即失效'))return;
@@ -404,11 +424,21 @@ ui_password_clear_confirm:true,ui_password_current:cur});
 if(r.ok){toast('UI 密码已清除，请重新注册');setTimeout(()=>location.reload(),800)}
 else toast('失败：'+(r.error||''))}
 function toggleEditCats(){editCats=!editCats;renderCats()}
+async function restoreCats(){
+if(!confirm('恢复全部已删除的内置分类？'))return;
+const r=await api('/api/categories',{action:'restore'});
+toast(r.ok?'已恢复全部内置分类':'失败：'+(r.error||''));loadConfig()}
+function applySchedFreq(){
+const hourly=document.getElementById('schedFreq').value==='hourly';
+document.getElementById('schedHour').style.display=hourly?'none':'';
+document.getElementById('schedWeekday').style.display=
+document.getElementById('schedFreq').value==='weekly'?'':'none'}
 function selectAllCats(all){curCats=all?new Set(allCats.map(c=>c.key)):new Set();
 if(all&&document.getElementById('depth').value==='all')
 document.getElementById('depth').value='0';
 renderCats()}
 document.addEventListener('change',e=>{
+if(e.target.id==='schedFreq')applySchedFreq();
 if(e.target.id==='depth'&&e.target.value==='all'){
 curCats.clear();renderCats()}});
 function closeAddCat(){
@@ -420,8 +450,9 @@ if(e.key==='Enter')addCategory()});
 async function addCategory(){
 const name=document.getElementById('newCatName').value.trim();
 if(!name){toast('请填分类名');return}
-const r=await api('/api/categories',{action:'add',name:name,q:name});
-if(r.ok){toast('分类已添加');document.getElementById('newCatName').value='';
+const q=document.getElementById('newCatQ').value.trim()||name;
+const r=await api('/api/categories',{action:'add',name:name,q:q});
+if(r.ok){toast('分类已添加');document.getElementById('newCatName').value='';document.getElementById('newCatQ').value='';
 closeAddCat();curCats.add(r.key);loadConfig()}
 else toast('失败：'+(r.error||''))}
 async function deleteCategory(cat){
@@ -433,7 +464,7 @@ async function saveSettings(){const r=await api('/api/config',{
 save_dir:document.getElementById('saveDir').value,
 subdir_by_category:document.getElementById('subdir').checked,
 concurrency:+document.getElementById('concurrency').value||8,
-proxy:document.getElementById('proxyIP').value.trim()?document.getElementById('proxyProto').value+'://'+document.getElementById('proxyIP').value.trim()+':'+document.getElementById('proxyPort').value.trim():'',
+proxy:buildProxyUrl(),
 dedupe:document.getElementById('dedupe').checked,
 site_name:document.getElementById('siteName').value,
 ui_username:document.getElementById('uiUsername').value,
@@ -442,21 +473,34 @@ ui_password_current:document.getElementById('uiPasswordCurrent').value,
 openlist:{enabled:document.getElementById('olEnabled').checked,
 url:document.getElementById('olUrl').value,
 username:document.getElementById('olUser').value,
-password:document.getElementById('olPass').value,
+password:document.getElementById('olPass').value,password_clear:document.getElementById('olPass').value==='',
 remote_dir:document.getElementById('olDir').value,
 auto_upload:document.getElementById('olAutoUpload').checked,
 delete_after_upload:document.getElementById('olDelete').checked},
 telegram:{enabled:document.getElementById('tgEnabled').checked,
-bot_token:document.getElementById('tgToken').value,
+bot_token:document.getElementById('tgToken').value,bot_token_clear:document.getElementById('tgToken').value==='',
 chat_id:document.getElementById('tgChatId').value,
 allowed_user_ids:document.getElementById('tgAllowedUsers').value}});
+if(r.ok){document.getElementById('uiPassword').value='';
+document.getElementById('uiPasswordCurrent').value='';
+document.getElementById('proxyPass').value='';
+if(document.getElementById('olPass').value)document.getElementById('olPass').value='********';
+if(document.getElementById('tgToken').value)document.getElementById('tgToken').value='********'}
 if(r.ok&&r.relogin){toast('账号已变更，请重新登录');setTimeout(()=>location.reload(),800)}
 else toast(r.ok?'设置已保存':'保存失败：'+(r.error||'未知错误'))}
+function buildProxyUrl(){
+const ip=document.getElementById('proxyIP').value.trim();
+if(!ip)return'';
+const host=ip.includes(':')&&!ip.startsWith('[')?'['+ip+']':ip; // IPv6 加括号
+const user=document.getElementById('proxyUser').value.trim();
+const pass=document.getElementById('proxyPass').value;
+const auth=user?encodeURIComponent(user)+(pass?':'+encodeURIComponent(pass):'')+'@':'';
+return document.getElementById('proxyProto').value+'://'+auth+host+':'+document.getElementById('proxyPort').value.trim()}
 function applyOlEnabled(){const on=document.getElementById('olEnabled').checked;
-document.querySelectorAll('#olCard input,#olCard button').forEach(el=>{
-if(el.id!=='olEnabled')el.disabled=!on});
-document.getElementById('uploadSelBtn').disabled=!on;
-document.getElementById('olCard').style.opacity=on?'':'0.55'}
+// 只禁用 OpenList 自己的字段，不连带 Telegram 设置
+['olUrl','olUser','olPass','olDir','olAutoUpload','olDelete','olTestBtn','olSaveBtn']
+.forEach(id=>{const el=document.getElementById(id);if(el)el.disabled=!on});
+document.getElementById('uploadSelBtn').disabled=!on}
 async function toggleOpenList(){applyOlEnabled();
 const r=await api('/api/config',{openlist:
 {enabled:document.getElementById('olEnabled').checked}});
@@ -482,6 +526,7 @@ const set=(id,v)=>{if(v!==undefined&&v!==null)document.getElementById(id).value=
 set('keyword',p.keyword);set('url',p.urls);set('count',p.count);
 set('sorting',p.sorting);set('depth',p.depth);set('urlMode',p.url_mode);set('retryCount',p.retry_count);set('freq',p.freq);set('banWait',p.ban_wait);
 set('minsize',p.minsize);set('interval',p.interval);set('minsizeUnit',p.minsize_unit);
+if(p.proxy_on!==undefined)document.getElementById('proxyOn').checked=!!p.proxy_on;
 set('intervalUnit',p.interval_unit);
 set('maxsize',p.maxsize);set('maxsizeUnit',p.maxsize_unit);
 if(p.ext)document.querySelectorAll('.extPick')
@@ -515,6 +560,7 @@ url_parallel:document.getElementById('urlMode').value==='par',
 retry_count:+document.getElementById('retryCount').value||0,
 freq:document.getElementById('freq').value.trim(),
 orientations:pickedRes('orientPick'),
+proxy_on:document.getElementById('proxyOn').checked,
 }}
 let prefsTimer=null;
 function savePrefs(){if(selectedTaskId)return;clearTimeout(prefsTimer);
@@ -638,7 +684,8 @@ async function deleteTask(id){
 const r=await api('/api/task-control',{id,action:'delete'});
 toast(r.ok?'任务已删除':'失败：'+(r.error||''));
 if(selectedTaskId===id)selectedTaskId=null;loadTasks();loadFiles()}
-async function loadTasks(){const all=await api('/api/tasks');lastTasks=all;
+async function loadTasks(){const all=await api('/api/tasks');
+if(!Array.isArray(all))return;lastTasks=all;
 const tasks=all.filter(t=>!(t.body&&t.body.test_only));
 const box=document.getElementById('tasks');
 const listBox=document.getElementById('taskList');
@@ -680,15 +727,29 @@ if(!t){box.innerHTML=`<div class="taskTabs"><button class="taskTab on" onclick="
 const tabs=`<button class="taskTab${!selectedTaskId?' on':''}" onclick="selectTask(null)"><span style="color:#4f8cff">●</span> 默认任务</button>`
 +tasks.map(x=>`<button class="taskTab${x.id===t.id&&selectedTaskId?' on':''}" onclick="selectTask(${x.id})"><span style="color:${dotOf(x)}">●</span> ${esc(x.title)}</button>`).join('');
 const pct=t.total?Math.round(t.done/t.total*100):0;
+const finished=['done','failed','cancelled'].includes(t.status);
+const cFound=t.collect_found||t.total||0,cTarget=t.collect_target||0;
+const cPct=cTarget?Math.min(100,Math.round(cFound/cTarget*100)):0;
+const uPct=t.upload_total?Math.round((t.upload_done||0)/t.upload_total*100):0;
+const collectBar=finished&&!cFound&&!t.total
+?'<div class="progRow">采集进度：已完成</div>'
+:`<div class="progRow">采集进度：已发现 ${cFound} 张${cTarget?' / 目标约 '+cTarget+' 张（'+cPct+'%）':(finished?'':'（采集中…）')}
+<div class="bar collect${!cTarget&&!finished?' indet':''}"><i style="width:${cTarget?cPct:(finished?100:40)}%"></i></div></div>`;
+const downloadBar=finished&&!t.total
+?'<div class="progRow">下载进度：已完成</div>'
+:`<div class="progRow">下载进度：${t.done}/${t.total}（${pct}%）· <span style="color:#2ecc71">成功 ${t.ok}</span> · <span style="color:#e74c3c">失败 ${t.failed}</span> · 重试中 ${t.retrying||0}
+<div class="bar"><i style="width:${pct}%"></i></div></div>`;
+const uploadBar=!t.upload_total
+?`<div class="progRow">上传进度：${finished?'无上传':'待上传'}</div>`
+:`<div class="progRow">上传进度：${t.upload_done||0}/${t.upload_total}（${uPct}%）· <span style="color:#2ecc71">成功 ${t.uploaded}</span> · <span style="color:#e74c3c">失败 ${t.upload_failed||0}</span> · 跳过 ${t.upload_skipped||0} · 本地删除 ${t.deleted||0}
+<div class="bar upload"><i style="width:${uPct}%"></i></div></div>`;
 const oldLogs=box.querySelector('.logs');const logScroll=oldLogs?oldLogs.scrollTop:null;const logAtBottom=oldLogs?(oldLogs.scrollHeight-oldLogs.scrollTop-oldLogs.clientHeight<20):true;
 box.innerHTML=`<div class="taskTabs">${tabs}</div><div class="task" style="margin-top:0;border-radius:0 12px 12px 12px">
 <div style="display:flex;justify-content:space-between"><b>${esc(t.title)}</b>${badgeOf(t)}</div>
 ${t.current&&(t.status==='running'||t.status==='paused')?`<div class="hint" style="color:#2ecc71">${esc(t.current)}</div>`:''}
 ${t.wait_remaining_sec>0&&(t.status==='running'||t.status==='paused')?`<div class="hint" style="color:#f1c40f">⏳ ${esc(t.wait_label||'重试等待')}：${fmtWait(t.wait_remaining_sec)} 后重试${t.status==='paused'?'（已暂停，倒计时冻结）':''}</div>`:''}
-<div class="bar"><i style="width:${pct}%"></i></div>
-<div style="font-size:12px;color:#9aa3ad">采集 ${t.total} · <span style="color:#f1c40f">去重 ${t.deduped||0}</span> · 跳过 ${t.skipped}</div>
-<div style="font-size:12px;color:#9aa3ad">下载 ${t.done}/${t.total} · <span style="color:#2ecc71">成功 ${t.ok}</span> · <span style="color:#e74c3c">失败 ${t.failed}</span> · 重试 ${t.retrying||0}</div>
-<div style="font-size:12px;color:#9aa3ad">上传 ${t.upload_done||0}/${t.upload_total||0} · <span style="color:#2ecc71">成功 ${t.uploaded}</span> · <span style="color:#f1c40f">跳过 ${t.upload_skipped||0}</span> · <span style="color:#e74c3c">失败 ${t.upload_failed||0}</span> · 本地删除 ${t.deleted||0} · ${t.created_at}</div>
+${collectBar}${downloadBar}${uploadBar}
+<div style="font-size:12px;color:#9aa3ad;margin-top:6px">去重 ${t.deduped||0} · 跳过 ${t.skipped} · ${t.created_at}</div>
 <div class="logs">${esc(t.logs.join('\n'))}</div></div>`;
 const newLogs=box.querySelector('.logs');if(newLogs){newLogs.scrollTop=logAtBottom?newLogs.scrollHeight:(logScroll||0)}
 // 画廊跟随采集状态：选中任务已下载数/状态变化时才刷新，避免每秒全量拉
@@ -712,6 +773,7 @@ set('interval',b.interval||0);set('intervalUnit','1');
 document.querySelectorAll('.extPick').forEach(x=>x.checked=String(b.ext||'').split(',').includes(x.value));
 document.querySelectorAll('.resPick').forEach(x=>x.checked=(b.resolutions||[]).includes(x.value));
 document.querySelectorAll('.orientPick').forEach(x=>x.checked=(b.orientations||[]).includes(x.value));
+document.getElementById('proxyOn').checked=!!b.proxy;
 mselLabels()}
 async function editTask(id,scroll=true){
 const t=lastTasks.find(x=>x.id===id);if(!t)return;
@@ -752,6 +814,9 @@ toast(r.ok?'痕迹已清空':'失败：'+(r.error||''));loadTasks();loadFiles()}
 let selectedFiles=new Set();let galleryFiles=[];
 function updateSelHint(){document.getElementById('selHint').textContent=
 selectedFiles.size?'已选 '+selectedFiles.size+' 张':''}
+document.getElementById('gallery').addEventListener('change',e=>{
+if(!e.target.classList.contains('pick'))return;
+const fig=e.target.closest('figure');if(fig)togglePick(fig.dataset.rel,e.target)});
 function togglePick(rel,box){box.checked?selectedFiles.add(rel):selectedFiles.delete(rel);
 box.closest('figure').classList.toggle('sel',box.checked);updateSelHint()}
 function selectAllFiles(all){selectedFiles=all?new Set(galleryFiles.map(f=>f.rel)):new Set();
@@ -768,7 +833,8 @@ const r=await api('/api/delete',{files:[...selectedFiles]});
 selectedFiles.clear();updateSelHint();loadFiles();
 toast('已删除 '+(r.deleted||0)+' 张')}
 async function loadFiles(){const tid=selectedTaskId;
-const files=await api('/api/files'+(tid?'?task_id='+tid:''));galleryFiles=files;
+const files=await api('/api/files'+(tid?'?task_id='+tid:''));
+if(!Array.isArray(files))return;galleryFiles=files;
 const scope=document.getElementById('galleryScope');
 if(scope){const t=tid?lastTasks.find(x=>x.id===tid):null;
 scope.textContent=tid?('（任务：'+(t?t.title:tid)+' · '+files.length+' 张）'):('（全部 · '+files.length+' 张）')}
@@ -776,8 +842,7 @@ const alive=new Set(files.map(f=>f.rel));
 selectedFiles=new Set([...selectedFiles].filter(r=>alive.has(r)));
 document.getElementById('gallery').innerHTML=files.map(f=>
 `<figure data-rel="${esc(f.rel)}" class="${selectedFiles.has(f.rel)?'sel':''}">
-<input type="checkbox" class="pick" ${selectedFiles.has(f.rel)?'checked':''}
-onchange="togglePick('${esc(f.rel).replace(/'/g,"\\'")}',this)">
+<input type="checkbox" class="pick" ${selectedFiles.has(f.rel)?'checked':''}>
 <a href="/files/${encodeURIComponent(f.rel)}" target="_blank">
 <img loading="lazy" src="/files/${encodeURIComponent(f.rel)}"></a>
 <figcaption title="${esc(f.rel)}">${esc(f.rel)} · ${fmtSize(f.size_kb)}</figcaption></figure>`
