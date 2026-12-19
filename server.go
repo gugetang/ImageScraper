@@ -450,6 +450,55 @@ func savePending(body map[string]any) {
 
 func clearPending() { _ = os.Remove(pendingPath()) }
 
+// 任务持久化：更新/重启后任务不消失
+func tasksPath() string {
+	dir := filepath.Dir(configPath)
+	if dir == "" {
+		dir = "."
+	}
+	return filepath.Join(dir, "tasks.json")
+}
+
+func saveTasks() {
+	tasksMu.Lock()
+	var list []map[string]any
+	for _, t := range tasks {
+		if t.Opts != nil && t.Opts.TestOnly {
+			continue
+		}
+		list = append(list, map[string]any{"title": t.Title, "body": t.Body})
+	}
+	tasksMu.Unlock()
+	_ = os.MkdirAll(filepath.Dir(tasksPath()), 0o755)
+	if data, err := json.Marshal(list); err == nil {
+		_ = os.WriteFile(tasksPath(), data, 0o644)
+	}
+}
+
+func restoreTasks() {
+	time.Sleep(3 * time.Second)
+	data, err := os.ReadFile(tasksPath())
+	if err != nil {
+		resumePending()
+		return
+	}
+	var list []map[string]any
+	if json.Unmarshal(data, &list) != nil || len(list) == 0 {
+		resumePending()
+		return
+	}
+	for i := len(list) - 1; i >= 0; i-- {
+		body, _ := list[i]["body"].(map[string]any)
+		title, _ := list[i]["title"].(string)
+		if body == nil {
+			continue
+		}
+		if opts, _, errStr := buildCrawlOpts(body); errStr == "" {
+			startTask(title, opts, body, false)
+		}
+	}
+}
+
 func resumePending() {
 	time.Sleep(3 * time.Second)
 	data, err := os.ReadFile(pendingPath())
@@ -1158,6 +1207,7 @@ func handleTaskControl(w http.ResponseWriter, body map[string]any) {
 		tasks = kept
 		tasksMu.Unlock()
 		clearPending()
+		saveTasks()
 		sendJSON(w, map[string]any{"ok": true}, 200)
 		return
 	}

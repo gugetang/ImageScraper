@@ -962,7 +962,7 @@ func main() {
 	cfg = loadConfig()
 	_ = os.MkdirAll(cfg.SaveDir, 0o755)
 	go schedulerLoop()
-	go resumePending()
+	go restoreTasks()
 	go tgBotLoop()
 	addr := fmt.Sprintf("%s:%d", *host, *port)
 	fmt.Printf("Alicloud采集工具已启动: http://%s\n保存目录: %s\n", addr, cfg.SaveDir)

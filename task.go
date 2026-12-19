@@ -1070,6 +1070,7 @@ func startTask(title string, opts *crawlOpts, body map[string]any, queue bool) *
 		tasks = tasks[:20]
 	}
 	tasksMu.Unlock()
+	saveTasks()
 	if body != nil {
 		savePending(body)
 		cfgMu.Lock()
