@@ -1253,6 +1253,9 @@ func handleTaskControl(w http.ResponseWriter, body map[string]any) {
 			if newOpts, _, errStr := buildCrawlOpts(crawl); errStr == "" {
 				task.Opts.Interval = newOpts.Interval
 				task.Opts.RetryCount = newOpts.RetryCount
+				task.Opts.BanWait = newOpts.BanWait
+				task.Opts.Proxy = newOpts.Proxy
+				task.Body = crawl
 				task.Opts.FreqWindow, task.Opts.FreqLimit = newOpts.FreqWindow, newOpts.FreqLimit
 				task.Opts.MinSizeKB, task.Opts.MaxSizeKB = newOpts.MinSizeKB, newOpts.MaxSizeKB
 				task.Opts.AllowedExts, task.Opts.Tiers, task.Opts.Orientations = newOpts.AllowedExts, newOpts.Tiers, newOpts.Orientations
