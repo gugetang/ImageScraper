@@ -1815,8 +1815,16 @@ class Handler(BaseHTTPRequestHandler):
             with TASKS_LOCK:
                 task = next((t for t in TASKS
                              if t.id == body.get("id")), None)
-            if not task or task.status not in ("running", "queued"):
-                return self.send_json({"error": "任务不存在或已结束"}, 400)
+            if not task:
+                return self.send_json({"error": "任务不存在"}, 400)
+            if body.get("action") == "delete":
+                if task.status in ("running", "queued"):
+                    task.cancel()
+                with TASKS_LOCK:
+                    TASKS.remove(task)
+                return self.send_json({"ok": True})
+            if task.status not in ("running", "queued"):
+                return self.send_json({"error": "任务已结束"}, 400)
             if body.get("action") == "cancel":
                 task.cancel()
                 return self.send_json({"ok": True})
@@ -2782,6 +2790,10 @@ function renderUrlStatus(act){
 }
 let lastTasks=[];let editingTaskId=null;let selectedTaskId=null;
 function selectTask(id){selectedTaskId=id;loadTasks()}
+async function deleteTask(id){
+const r=await api('/api/task-control',{id,action:'delete'});
+toast(r.ok?'任务已删除':'失败：'+(r.error||''));
+if(selectedTaskId===id)selectedTaskId=null;loadTasks()}
 async function loadTasks(){const tasks=await api('/api/tasks');lastTasks=tasks;
 const box=document.getElementById('tasks');
 if(!tasks.length){lockCrawlSettings(false);renderUrlStatus(null);box.innerHTML='<div class="hint">暂无任务</div>';return}
@@ -2807,7 +2819,8 @@ t.status==='paused'?
 `<button style="margin:8px 0 0;padding:6px 16px" onclick="taskControl(${t.id},'resume')">继续采集</button>`:'')
 +((t.status==='running'||t.status==='paused')?
 ` <button class="ghost" style="margin:8px 0 0;padding:6px 16px" onclick="editTask(${t.id})">编辑任务</button>
- <button class="ghost" style="margin:8px 0 0;padding:6px 16px;color:#e74c3c" onclick="taskControl(${t.id},'cancel')">取消任务</button>`:'');
+ <button class="ghost" style="margin:8px 0 0;padding:6px 16px;color:#e74c3c" onclick="taskControl(${t.id},'cancel')">取消任务</button>`:'')
++` <button class="ghost" style="margin:8px 0 0;padding:6px 16px;color:#e74c3c" onclick="deleteTask(${t.id})">删除任务</button>`;
 box.innerHTML=`<div class="taskTabs">${tabs}</div><div class="task" style="margin-top:0;border-radius:0 12px 12px 12px">
 <div style="display:flex;justify-content:space-between"><b>${esc(t.title)}</b>${badge}</div>
 ${t.current&&(t.status==='running'||t.status==='paused')?`<div class="hint" style="color:#2ecc71">${esc(t.current)}</div>`:''}
