@@ -1125,12 +1125,12 @@ func listLocalFiles(saveRoot string) []map[string]any {
 		rel, _ := filepath.Rel(saveRoot, path)
 		depth := strings.Count(rel, string(os.PathSeparator))
 		if info.IsDir() {
-			if depth > 1 {
+			if depth > 3 {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if depth > 1 || !imageExts[strings.ToLower(filepath.Ext(path))] {
+		if depth > 3 || !imageExts[strings.ToLower(filepath.Ext(path))] {
 			return nil
 		}
 		items = append(items, item{map[string]any{
