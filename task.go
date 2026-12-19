@@ -155,7 +155,13 @@ func (c *openListClient) uploadFile(localPath, remoteDir string) (string, error)
 
 func retryUpload(client *openListClient, path, remoteDir string, retries int, log func(string), task *Task) error {
 	for attempt := 0; ; attempt++ {
+		// 全局上传上限 3（多任务共享）；退避等待在额度外，不堵其他任务
+		release, aerr := acquireForTask(globalUploadSem, task)
+		if aerr != nil {
+			return aerr
+		}
 		_, err := client.uploadFile(path, remoteDir)
+		release()
 		if err == nil {
 			return nil
 		}
@@ -820,7 +826,13 @@ func (t *Task) toDict() map[string]any {
 		logs = logs[len(logs)-100:]
 	}
 	urls := make([]map[string]string, len(t.urls))
-	copy(urls, t.urls)
+	for i, u := range t.urls {
+		m := make(map[string]string, len(u))
+		for k, v := range u {
+			m[k] = v
+		}
+		urls[i] = m
+	}
 	body := t.Body
 	if body == nil {
 		body = map[string]any{}
@@ -1555,14 +1567,8 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 	if opts.Interval > 0 {
 		task.log(fmt.Sprintf("采集间隔 %v 秒", opts.Interval))
 	}
-	workers := concurrency
-	if workers < 1 {
-		workers = 8
-	}
-	if workers > 64 {
-		workers = 64
-	}
-	task.log(fmt.Sprintf("下载并发数 %d", workers))
+	workers := clampConcurrency(concurrency)
+	task.log(fmt.Sprintf("下载并发数 %d（全局上限，多任务共享）", workers))
 
 	var uploaderDone chan struct{}
 	if uploadEnabled {
@@ -1962,9 +1968,12 @@ func trimTasksLocked() {
 	tasks = kept
 }
 
-func startTask(title string, opts *crawlOpts, body map[string]any, queue bool) *Task {
-	return startTaskMode(title, opts, body, queue, false, nil)
+func startTask(title string, opts *crawlOpts, body map[string]any) *Task {
+	return startTaskMode(title, opts, body, false, nil)
 }
+
+// runTaskFn 任务执行入口（测试可替换为阻塞假任务验证并行启动）
+var runTaskFn = runCrawlTask
 
 // applyRestoreEntry 把持久化的计数/files/待下载清单带回任务（启动前调用）
 func applyRestoreEntry(task *Task, entry map[string]any) {
@@ -2053,8 +2062,10 @@ func applyRestoreEntry(task *Task, entry map[string]any) {
 	task.restored = true
 }
 
-// startTaskMode restore=true 时不写 pending/LastCrawl、不发 TG（重启恢复用）
-func startTaskMode(title string, opts *crawlOpts, body map[string]any, queue, restore bool, entry map[string]any) *Task {
+// startTaskMode restore=true 时不写 pending/LastCrawl、不发 TG（重启恢复用）。
+// 任务立即并行开始，不再串行排队；仅用户真暂停的任务等继续后再跑，
+// 期间 status=queued（UI 按 paused 显示已暂停），不占其他任务名额。
+func startTaskMode(title string, opts *crawlOpts, body map[string]any, restore bool, entry map[string]any) *Task {
 	task := newTask(title)
 	if entry != nil {
 		applyRestoreEntry(task, entry) // 启动前带回计数/清单，进度从中断点继续
@@ -2064,9 +2075,12 @@ func startTaskMode(title string, opts *crawlOpts, body map[string]any, queue, re
 	if body == nil {
 		task.Body = map[string]any{}
 	}
-	if queue {
+	task.mu.Lock()
+	paused := task.paused
+	if paused {
 		task.status = "queued"
 	}
+	task.mu.Unlock()
 	tasksMu.Lock()
 	tasks = append([]*Task{task}, tasks...)
 	trimTasksLocked()
@@ -2080,46 +2094,10 @@ func startTaskMode(title string, opts *crawlOpts, body map[string]any, queue, re
 		saveConfig()
 		go tgNotify(fmt.Sprintf("▶️ %s 开始采集：%s", siteName(), title), true)
 	}
-	if queue {
-		task.log("已加入队列，等待前面的任务完成")
+	if paused {
+		task.log("任务已暂停，点继续后开始采集")
 		go func() {
-			for {
-				if task.isCancelled() {
-					task.mu.Lock()
-					task.status = "cancelled"
-					task.mu.Unlock()
-					task.log("排队期间已取消，不再执行")
-					saveTasks()
-					return
-				}
-				task.mu.Lock()
-				selfPaused := task.paused
-				task.mu.Unlock()
-				busy := selfPaused || restoringTasks.Load()
-				if !busy {
-					tasksMu.Lock()
-					for _, t := range tasks {
-						if t == task {
-							continue
-						}
-						t.mu.Lock()
-						st, pz := t.status, t.paused
-						t.mu.Unlock()
-						// 暂停的任务不占队列名额, 后面的任务可先跑; 恢复时再排队
-						if !pz && (st == "running" || (st == "queued" && t.ID < task.ID)) {
-							busy = true
-						}
-					}
-					tasksMu.Unlock()
-				}
-				if !busy {
-					break
-				}
-				select {
-				case <-task.cancelCh:
-				case <-time.After(2 * time.Second):
-				}
-			}
+			task.waitIfPaused()
 			if task.isCancelled() {
 				task.mu.Lock()
 				task.status = "cancelled"
@@ -2131,10 +2109,10 @@ func startTaskMode(title string, opts *crawlOpts, body map[string]any, queue, re
 			task.status = "running"
 			task.mu.Unlock()
 			saveTasks()
-			runCrawlTask(task, opts)
+			runTaskFn(task, opts)
 		}()
 	} else {
-		go runCrawlTask(task, opts)
+		go runTaskFn(task, opts)
 	}
 	return task
 }

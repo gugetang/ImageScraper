@@ -476,14 +476,7 @@ func tgHandle(action string) string {
 	}
 	switch action {
 	case "crawl":
-		if active != nil {
-			active.mu.Lock()
-			paused := active.paused
-			active.mu.Unlock()
-			if !paused {
-				return "⏳ 已有任务进行中：" + active.Title
-			}
-		}
+		// 任务可同时采集，已有任务进行中也直接开始新任务（全局并发上限共享）
 		cfgMu.RLock()
 		var body map[string]any
 		if cfg.LastCrawl != nil {
@@ -505,7 +498,7 @@ func tgHandle(action string) string {
 		if errStr != "" {
 			return "⚠️ " + errStr
 		}
-		startTask(title, opts, body, false)
+		startTask(title, opts, body)
 		return "▶️ 已开始采集：" + title
 	case "pause":
 		if active != nil {
@@ -631,26 +624,53 @@ func pendingPath() string {
 	return filepath.Join(dir, "pending_task.json")
 }
 
-// pending 带任务标题，删除/清空时只清对应任务的续采记录
+// pending 带任务标题，删除/清空时只清对应任务的续采记录。
+// 多任务并行同时 save/clear 时串行化 + 原子写，避免写坏/误删他任务记录。
+var pendingMu sync.Mutex
+
 func savePending(title string, body map[string]any) {
-	_ = os.MkdirAll(filepath.Dir(pendingPath()), 0o755)
-	if data, err := json.Marshal(map[string]any{"title": title, "body": body}); err == nil {
-		_ = os.WriteFile(pendingPath(), data, 0o600)
-		_ = os.Chmod(pendingPath(), 0o600)
+	data, err := json.Marshal(map[string]any{"title": title, "body": body})
+	if err != nil {
+		return
 	}
+	pendingMu.Lock()
+	defer pendingMu.Unlock()
+	dir := filepath.Dir(pendingPath())
+	_ = os.MkdirAll(dir, 0o755)
+	tmp, err := os.CreateTemp(dir, ".pending-*.tmp")
+	if err != nil {
+		return
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return
+	}
+	_ = tmp.Chmod(0o600)
+	if err := tmp.Close(); err != nil {
+		return
+	}
+	_ = os.Rename(tmpName, pendingPath())
 }
 
-func clearPending() { _ = os.Remove(pendingPath()) }
+func clearPending() {
+	pendingMu.Lock()
+	defer pendingMu.Unlock()
+	_ = os.Remove(pendingPath())
+}
 
 // clearPendingFor 只在 pending 属于该任务标题时才清除
 func clearPendingFor(title string) {
+	pendingMu.Lock()
+	defer pendingMu.Unlock()
 	data, err := os.ReadFile(pendingPath())
 	if err != nil {
 		return
 	}
 	var saved map[string]any
 	if json.Unmarshal(data, &saved) == nil && str(saved["title"]) == title {
-		clearPending()
+		_ = os.Remove(pendingPath())
 	}
 }
 
@@ -676,7 +696,7 @@ func saveTasks() {
 	tasksMu.Lock()
 	list := []map[string]any{}
 	for _, t := range tasks {
-		if t.Opts != nil && t.Opts.TestOnly {
+		if o := t.getOpts(); o != nil && o.TestOnly {
 			continue
 		}
 		t.mu.Lock()
@@ -684,7 +704,7 @@ func saveTasks() {
 		if t.cancelled {
 			status = "cancelled"
 		}
-		// paused 单独落盘, status 保留 running/queued: 重启时 running 自动继续,
+		// paused 单独落盘, status 保留 running/queued: 重启时未暂停自动并行继续,
 		// 只有用户真暂停(paused=true)才保持暂停, 不再把运行中任务误存成 paused
 		entry := map[string]any{
 			"title": truncateTitle(t.Title), "body": t.Body, "status": status, "paused": t.paused,
@@ -752,10 +772,10 @@ func saveTasks() {
 	_ = os.Rename(tmpName, tasksPath())
 }
 
-// restoreQueue 恢复时是否排队: 重启前 running 且未暂停的直接继续 running(并行),
-// queued/用户暂停的才排队等待, 不再把运行中任务降级成排队/暂停。
-func restoreQueue(entry map[string]any) bool {
-	return !(str(entry["status"]) == "running" && !boolOf(entry["paused"]))
+// restorePaused 恢复时是否保持暂停: 只有用户真暂停(paused=true 或旧版 status=paused)
+// 才等继续; running/queued 未暂停的重启后立即并行继续, 不再串行排队。
+func restorePaused(entry map[string]any) bool {
+	return boolOf(entry["paused"]) || str(entry["status"]) == "paused"
 }
 
 // restoreTasks 重启恢复：已完成/失败/取消仅恢复展示不重跑；
@@ -829,7 +849,7 @@ func restoreTasks() {
 	if legacy > 0 {
 		log.Printf("tasks.json 有 %d 个旧版任务无状态字段，按已完成恢复展示，不重跑", legacy)
 	}
-	// 未完成按旧→新入队串行（startTaskMode 前插，逆序启动保持列表新→旧）
+	// 未完成按旧→新逆序启动（startTaskMode 前插，保持列表新→旧）；未暂停的立即并行续采
 	for i := len(unfinished) - 1; i >= 0; i-- {
 		entry := unfinished[i]
 		body, _ := entry["body"].(map[string]any)
@@ -838,12 +858,12 @@ func restoreTasks() {
 		if errStr != "" {
 			continue
 		}
-		task := startTaskMode(title, opts, body, restoreQueue(entry), true, entry)
+		task := startTaskMode(title, opts, body, true, entry)
 		task.mu.Lock()
 		doneN, totalN := task.done, task.total
 		task.mu.Unlock()
 		task.log(fmt.Sprintf("服务重启后断点续采：进度 %d/%d，%s", doneN, totalN,
-			map[bool]string{true: "已加入队列", false: "自动继续采集"}[restoreQueue(entry)]))
+			map[bool]string{true: "已暂停，点继续后采集", false: "自动继续采集（并行）"}[restorePaused(entry)]))
 	}
 	restoringTasks.Store(false)
 	saveTasks()
@@ -871,7 +891,7 @@ func resumePending() {
 	}
 	opts, title, errStr := buildCrawlOpts(body)
 	if errStr == "" {
-		startTask("续采"+title, opts, body, true)
+		startTask("续采"+title, opts, body)
 	}
 }
 
@@ -942,8 +962,8 @@ func schedulerLoop() {
 			saveConfig()
 			continue
 		}
-		// 定时任务走队列与手动任务串行；成功启动后才落盘 last_run
-		startTask("定时"+title, opts, body, true)
+		// 定时任务立即并行开始（与手动任务共享全局并发上限）；成功启动后才落盘 last_run
+		startTask("定时"+title, opts, body)
 		if d >= 120*time.Second {
 			log.Printf("定时采集错过计划时间 %s，补跑一次", when.Format("15:04"))
 		}
@@ -1558,11 +1578,8 @@ func handlePOST(w http.ResponseWriter, r *http.Request, path string) {
 			sendJSON(w, map[string]any{"error": errStr}, 400)
 			return
 		}
-		task := startTask(title, opts, body, boolOf(body["queue"]))
-		task.mu.Lock()
-		queued := task.status == "queued"
-		task.mu.Unlock()
-		sendJSON(w, map[string]any{"ok": true, "task_id": task.ID, "queued": queued}, 200)
+		task := startTask(title, opts, body) // 立即并行执行, 旧 queue 入参忽略
+		sendJSON(w, map[string]any{"ok": true, "task_id": task.ID, "queued": false}, 200)
 	case "/api/openlist/test":
 		cfgMu.RLock()
 		ol := make(map[string]any, len(cfg.OpenList))
@@ -1838,6 +1855,7 @@ func updateConfig(body map[string]any) (string, bool) {
 	}
 	dir := cfg.SaveDir
 	cfgMu.Unlock()
+	globalFetchSem.notify() // concurrency 调大后立即放行等待抓取的任务
 	saveConfig()
 	_ = os.MkdirAll(dir, 0o755)
 	relogin := clearPassword || newPassword != "" || usernameChanged

@@ -530,11 +530,18 @@ func fetchCtx(ctx context.Context, proxyStr, rawURL, referer string, timeout tim
 	return body, ctype, resp.Request.URL.String(), nil
 }
 
-// taskFetch 任务内抓取：带任务 context，取消立即中断
+// taskFetch 任务内抓取：带任务 context，取消立即中断。
+// 采集页面与图片下载共用全局信号量（系统设置 concurrency），
+// 多任务并行时总抓取并发不超上限；重试等待不占额度（每次请求单独取）。
 func taskFetch(task *Task, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
 	if task == nil {
 		return fetch("", rawURL, referer, timeout, maxBytes)
 	}
+	release, err := acquireForTask(globalFetchSem, task)
+	if err != nil {
+		return nil, "", "", err
+	}
+	defer release()
 	return fetchCtx(task.ctx, task.getProxy(), rawURL, referer, timeout, maxBytes)
 }
 

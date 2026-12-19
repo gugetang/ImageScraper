@@ -905,7 +905,7 @@ const dotOf=t=>t.status==='running'?'#2ecc71':t.status==='paused'?'#f1c40f':
 t.status==='done'?'#4f8cff':t.status==='cancelled'?'#8a919c':'#e74c3c';
 const fmtWait=sec=>{sec=Math.max(0,Math.round(sec));const h=Math.floor(sec/3600),m=Math.floor(sec%3600/60),x=sec%60;
 const p=n=>String(n).padStart(2,'0');return h>0?h+':'+p(m)+':'+p(x):p(m)+':'+p(x)};
-const badgeOf=t=>t.status==='queued'?'<span class="badge">排队中</span>':t.status==='running'?'<span class="badge run">进行中</span>':
+const badgeOf=t=>t.status==='queued'?'<span class="badge">启动中</span>':t.status==='running'?'<span class="badge run">进行中</span>':
 t.status==='paused'?'<span class="badge">已暂停</span>':
 t.status==='cancelled'?'<span class="badge">已取消</span>':
 t.status==='done'?'<span class="badge done">完成</span>':'<span class="badge fail">失败</span>';

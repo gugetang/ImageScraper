@@ -44,15 +44,18 @@ func TestTitleTruncationAndURLCap(t *testing.T) {
 	}
 }
 
-func TestRestoreQueueDecision(t *testing.T) {
-	if restoreQueue(map[string]any{"status": "running"}) {
-		t.Fatal("running任务重启应直接继续, 不排队")
+func TestRestorePausedDecision(t *testing.T) {
+	if restorePaused(map[string]any{"status": "running"}) {
+		t.Fatal("running任务重启应立即并行继续")
 	}
-	if !restoreQueue(map[string]any{"status": "queued"}) {
-		t.Fatal("queued任务应排队")
+	if restorePaused(map[string]any{"status": "queued"}) {
+		t.Fatal("queued未暂停任务重启应立即并行继续, 不再串行排队")
 	}
-	if !restoreQueue(map[string]any{"status": "running", "paused": true}) {
-		t.Fatal("用户暂停的任务应排队等待继续")
+	if !restorePaused(map[string]any{"status": "running", "paused": true}) {
+		t.Fatal("用户暂停的任务应保持暂停等继续")
+	}
+	if !restorePaused(map[string]any{"status": "paused"}) {
+		t.Fatal("旧版status=paused应保持暂停")
 	}
 }
 
