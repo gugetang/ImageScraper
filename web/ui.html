@@ -576,7 +576,7 @@ function lockCrawlSettings(lock){
   const card=document.getElementById('crawlCard');if(!card)return;
   card.classList.toggle('locked',lock);
   card.querySelectorAll('input,select,textarea,button').forEach(el=>{
-    if(el.id==='pauseBtn'||el.id==='queueBtn'||el.id==='modifyBtn'||el.id.startsWith('sched'))return;
+    if(['pauseBtn','queueBtn','modifyBtn','deleteBtn','clearBtn','startBtn'].includes(el.id)||el.id.startsWith('sched'))return;
     el.disabled=lock;});
   if(lock)document.querySelectorAll('.mselPanel.open').forEach(p=>p.classList.remove('open'));
 }
