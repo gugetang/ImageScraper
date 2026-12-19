@@ -816,10 +816,10 @@ if(!curCats.size&&!keyword&&!finalUrls.length){
 toast('请选择默认标签、填关键词或填网址');return}
 const r=await api('/api/crawl',body);
 if(r.ok){
-// 添加成功：后端已清测试任务；前端清提取结果回默认标签态，表单参数原样保留并存 prefs
+// 添加成功：后端已清测试任务；前端清提取结果和默认表单测试数据
 urlTagState=null;tagMode='default';urlTagQuery='';
 document.getElementById('tagSearch').value='';if(tagModalOpen)closeTagModal();
-renderCats();renderUrlTags();savePrefs()}
+clearDefaultForm();renderUrlTags()}
 toast(r.ok?'已添加任务，立即执行（测试数据已清空）':'失败：'+(r.error||''));
 loadTasks()}
 async function saveSchedule(){
