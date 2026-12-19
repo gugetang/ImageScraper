@@ -411,6 +411,17 @@ type Task struct {
 	resumeItems  []imgItem // 重启恢复时带回的待下载清单
 	restored     bool      // 计数已从持久化带回，runCrawl 不清零
 
+	// 采集阶段断点：已采网址/来源 + 已发现图片清单，周期落盘，
+	// 重启跳过已采部分从剩余继续，collect_found 不归零
+	urlsDone          map[string]bool
+	sourcesDone       map[string]bool
+	collected         []collectedItem
+	collectedSeen     map[string]bool
+	resumeCollected   []collectedItem
+	resumeURLsDone    map[string]bool
+	resumeSourcesDone map[string]bool
+	lastCheckpoint    time.Time
+
 	// opts 原子替换：继续任务改参数不与 worker 并发读写同一结构体
 	optsPtr atomic.Pointer[crawlOpts]
 	// addSource 在下载阶段才赋值；采集阶段的新增来源先排队，赋值后排空
@@ -492,6 +503,87 @@ func (t *Task) pendingSnapshot(limit int) []imgItem {
 	return out
 }
 
+func (t *Task) markURLDone(u string) {
+	t.mu.Lock()
+	if t.urlsDone == nil {
+		t.urlsDone = map[string]bool{}
+	}
+	t.urlsDone[u] = true
+	t.mu.Unlock()
+}
+
+func (t *Task) markSourceDone(key string) {
+	t.mu.Lock()
+	if t.sourcesDone == nil {
+		t.sourcesDone = map[string]bool{}
+	}
+	t.sourcesDone[key] = true
+	t.mu.Unlock()
+}
+
+// checkpointSave 采集断点落盘节流: 网址多(可达1100)时每页都写全量清单太重,
+// 距上次落盘不足10秒则跳过(最多丢最后几页进度, 重启重采+去重兜底)
+func (t *Task) checkpointSave() {
+	t.mu.Lock()
+	if time.Since(t.lastCheckpoint) < 10*time.Second {
+		t.mu.Unlock()
+		return
+	}
+	t.lastCheckpoint = time.Now()
+	t.mu.Unlock()
+	saveTasks()
+}
+
+func (t *Task) urlsDoneList() []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := make([]string, 0, len(t.urlsDone))
+	for u := range t.urlsDone {
+		out = append(out, u)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (t *Task) sourcesDoneList() []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := make([]string, 0, len(t.sourcesDone))
+	for k := range t.sourcesDone {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// addCollected 登记采集阶段已发现图片（去重），返回新增数
+func (t *Task) addCollected(items []imgItem, isURL bool) int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.collectedSeen == nil {
+		t.collectedSeen = map[string]bool{}
+	}
+	n := 0
+	for _, it := range items {
+		if !t.collectedSeen[it.URL] {
+			t.collectedSeen[it.URL] = true
+			t.collected = append(t.collected, collectedItem{it, isURL})
+			n++
+		}
+	}
+	return n
+}
+
+// collectedSnapshot 已发现清单快照；超过上限 ok=false 表示未持久化（恢复时重新采集）
+func (t *Task) collectedSnapshot(limit int) ([]collectedItem, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if len(t.collected) > limit {
+		return nil, false
+	}
+	return append([]collectedItem{}, t.collected...), true
+}
+
 type waitInfo struct {
 	until time.Time
 	label string
@@ -501,10 +593,16 @@ var taskSeq atomic.Int64
 var tasksMu sync.Mutex
 var tasks []*Task
 
+// collectedItem 采集阶段已发现图片（isURL 区分网址图/分类图, 恢复后分别限额）
+type collectedItem struct {
+	imgItem
+	isURL bool
+}
+
 func newTask(title string) *Task {
 	ctx, cancelFn := context.WithCancel(context.Background())
 	return &Task{
-		ID: int(taskSeq.Add(1)), Title: title, status: "running",
+		ID: int(taskSeq.Add(1)), Title: truncateTitle(title), status: "running",
 		CreatedAt: time.Now().Format("15:04:05"), resumeCh: make(chan struct{}),
 		cancelCh: make(chan struct{}), waiters: map[int]*waitInfo{},
 		ctx: ctx, cancelFn: cancelFn,
@@ -757,7 +855,7 @@ func (t *Task) toDict() map[string]any {
 	}
 	return map[string]any{
 		"collect_found": t.collectFound, "collect_target": collectTarget, "phase": phase,
-		"id": t.ID, "title": t.Title, "status": status,
+		"id": t.ID, "title": truncateTitle(t.Title), "status": status,
 		"total": t.total, "done": t.done, "ok": t.ok, "skipped": t.skipped,
 		"failed": t.failed, "uploaded": t.uploaded, "upload_total": t.uploadTotal,
 		"upload_done": t.uploadDone, "upload_failed": t.uploadFailed,
@@ -839,8 +937,9 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 	}
 	_ = os.MkdirAll(saveDir, 0o755)
 
-	var images []imgItem
-	resuming := len(task.resumeItems) > 0
+	var images []imgItem                  // 分类/关键词图
+	var urlImages []imgItem               // 网址图（分别限额）
+	resuming := len(task.resumeItems) > 0 // 下载阶段断点：直接续下载队列
 	if resuming {
 		images = append(images, task.resumeItems...)
 		task.log(fmt.Sprintf("断点续采：直接续下载队列 %d 张（已完成 %d/%d），免重新采集来源",
@@ -848,9 +947,40 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 	}
 	seenURLs := map[string]bool{}
 	var seenMu sync.Mutex
+	if !resuming && len(task.resumeCollected) > 0 {
+		// 采集阶段断点：已发现图片带回，已采网址/来源跳过，只采剩余部分
+		for _, ci := range task.resumeCollected {
+			if seenURLs[ci.URL] {
+				continue
+			}
+			seenURLs[ci.URL] = true
+			if ci.isURL {
+				urlImages = append(urlImages, ci.imgItem)
+			} else {
+				images = append(images, ci.imgItem)
+			}
+		}
+		task.mu.Lock()
+		task.collected = nil
+		task.collectedSeen = map[string]bool{}
+		for _, ci := range task.resumeCollected {
+			if !task.collectedSeen[ci.URL] {
+				task.collectedSeen[ci.URL] = true
+				task.collected = append(task.collected, ci)
+			}
+		}
+		task.collectFound = len(seenURLs)
+		task.mu.Unlock()
+		task.log(fmt.Sprintf("断点续采：已发现 %d 张带回，跳过已采网址 %d 个/来源 %d 个，继续采集剩余",
+			len(seenURLs), len(task.resumeURLsDone), len(task.resumeSourcesDone)))
+	} else if task.restored && !resuming {
+		task.mu.Lock()
+		task.collectFound = 0 // 无清单退回重新采集, 计数重新累计不双计
+		task.mu.Unlock()
+	}
 	addFound := func(found []imgItem, sub string, hasSub bool) {
 		seenMu.Lock()
-		n := 0
+		var fresh []imgItem
 		for _, it := range found {
 			if !it.HasSub && hasSub {
 				it.Sub, it.HasSub = sub, true
@@ -858,13 +988,14 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 			if !seenURLs[it.URL] {
 				seenURLs[it.URL] = true
 				images = append(images, it)
-				n++
+				fresh = append(fresh, it)
 			}
 		}
 		seenMu.Unlock()
-		if n > 0 {
+		if len(fresh) > 0 {
+			task.addCollected(fresh, false)
 			task.mu.Lock()
-			task.collectFound += n
+			task.collectFound += len(fresh)
 			task.mu.Unlock()
 		}
 	}
@@ -882,7 +1013,7 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 		}
 	}
 	setCurrent := func(s string) { task.mu.Lock(); task.current = s; task.mu.Unlock() }
-	if !resuming && opts.Keyword != "" && !task.isCancelled() {
+	if !resuming && opts.Keyword != "" && !task.isCancelled() && !task.resumeSourcesDone["keyword"] {
 		setCurrent(fmt.Sprintf("关键词「%s」正在采集中", opts.Keyword))
 		task.log(fmt.Sprintf("关键词「%s」搜索中…", opts.Keyword))
 		var first *Category
@@ -890,6 +1021,10 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 			first = &presets[0]
 		}
 		addFound(collectFromCategory(task, first, opts.Keyword, opts.Sorting, count, opts.MinSizeKB, task.log, opts.Tiers), "", false)
+		if !task.isCancelled() {
+			task.markSourceDone("keyword")
+			saveTasks()
+		}
 	}
 	if !resuming && opts.Keyword != "" && len(presets) > 0 {
 		task.log("关键词模式：所选分类仅作搜索上下文，不再逐类重复采集")
@@ -899,11 +1034,19 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 			if task.isCancelled() {
 				break
 			}
-			task.waitIfPaused()
 			preset := presets[i]
+			if task.resumeSourcesDone["cat:"+preset.Key] {
+				task.markSourceDone("cat:" + preset.Key)
+				continue // 重启前已采完的分类跳过, 图片已在清单带回
+			}
+			task.waitIfPaused()
 			setCurrent(fmt.Sprintf("分类「%s」正在采集中", preset.Name))
 			task.log(fmt.Sprintf("分类「%s」搜索中…", preset.Name))
 			addFound(collectFromCategory(task, &preset, "", opts.Sorting, count, opts.MinSizeKB, task.log, opts.Tiers), cleanTagRe.ReplaceAllString(preset.Name, "_"), true)
+			if !task.isCancelled() {
+				task.markSourceDone("cat:" + preset.Key)
+				saveTasks()
+			}
 		}
 	}
 
@@ -914,15 +1057,19 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 	task.mu.Lock()
 	task.urls = nil
 	for _, u := range pageURLs {
-		task.urls = append(task.urls, map[string]string{"url": u, "state": "pending"})
+		state := "pending"
+		if task.resumeURLsDone[u] {
+			state = "done"
+			if task.urlsDone == nil {
+				task.urlsDone = map[string]bool{}
+			}
+			task.urlsDone[u] = true
+		}
+		task.urls = append(task.urls, map[string]string{"url": u, "state": state})
 	}
 	task.mu.Unlock()
 
-	type urlResult struct {
-		host  string
-		found []imgItem
-	}
-	crawlOneURL := func(idx int, pageURL string) urlResult {
+	crawlOneURL := func(idx int, pageURL string) {
 		task.mu.Lock()
 		if idx < len(task.urls) {
 			task.urls[idx]["state"] = "active"
@@ -957,24 +1104,50 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 			found = collectFromURL(pageURL, opts.Depth, 50, task.log, task, forcedSub)
 		}
 		found = applyForcedURLSub(found, forcedSub)
+		// 每个网址采完立即合并计数并落盘断点（已采网址+已发现清单），
+		// 容器更新/重启后跳过该网址继续，不再整批采完才计数归零
+		seenMu.Lock()
+		var fresh []imgItem
+		for _, it := range found {
+			if !it.HasSub {
+				it.Sub, it.HasSub = host, true
+			}
+			if !seenURLs[it.URL] {
+				seenURLs[it.URL] = true
+				urlImages = append(urlImages, it)
+				fresh = append(fresh, it)
+			}
+		}
+		seenMu.Unlock()
+		if len(fresh) > 0 {
+			task.addCollected(fresh, true)
+			task.mu.Lock()
+			task.collectFound += len(fresh)
+			task.mu.Unlock()
+		}
 		task.mu.Lock()
 		if idx < len(task.urls) {
 			task.urls[idx]["state"] = "done"
 		}
 		task.mu.Unlock()
-		return urlResult{host, found}
+		if !task.isCancelled() {
+			task.markURLDone(pageURL)
+			task.checkpointSave()
+		}
 	}
-	results := make([]urlResult, len(pageURLs))
 	if opts.URLParallel && len(pageURLs) > 1 {
 		task.log(fmt.Sprintf("%d 个网址同时采集", len(pageURLs)))
 		sem := make(chan struct{}, 8)
 		var wg sync.WaitGroup
 		for i, u := range pageURLs {
+			if task.resumeURLsDone[u] {
+				continue
+			}
 			wg.Add(1)
 			go func(i int, u string) {
 				defer wg.Done()
 				sem <- struct{}{}
-				results[i] = crawlOneURL(i, u)
+				crawlOneURL(i, u)
 				<-sem
 			}(i, u)
 		}
@@ -984,23 +1157,12 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 			if task.isCancelled() {
 				break
 			}
-			results[i] = crawlOneURL(i, u)
+			if task.resumeURLsDone[u] {
+				continue
+			}
+			crawlOneURL(i, u)
 		}
 	}
-	var urlImages []imgItem
-	seenMu.Lock()
-	for _, r := range results {
-		for _, it := range r.found {
-			if !it.HasSub {
-				it.Sub, it.HasSub = r.host, true
-			}
-			if !seenURLs[it.URL] {
-				seenURLs[it.URL] = true
-				urlImages = append(urlImages, it)
-			}
-		}
-	}
-	seenMu.Unlock()
 	if !resuming {
 		task.mu.Lock()
 		task.collectFound = len(images) + len(urlImages)
@@ -1685,7 +1847,9 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 			}
 			remaining.Add(int64(len(added)))
 			task.total += len(added)
+			task.collectFound += len(added)
 			task.mu.Unlock()
+			task.addCollected(added, true)
 			task.setPending(added)
 			go saveTasks()
 			for _, it := range added {
@@ -1828,6 +1992,7 @@ func applyRestoreEntry(task *Task, entry map[string]any) {
 			}
 		}
 	}
+	task.paused = boolOf(entry["paused"]) || str(entry["status"]) == "paused"
 	task.mu.Unlock()
 	if raw, ok := entry["pending_items"].([]any); ok {
 		for _, r := range raw {
@@ -1842,11 +2007,48 @@ func applyRestoreEntry(task *Task, entry map[string]any) {
 		}
 	}
 	if len(task.resumeItems) == 0 {
-		// 清单过大未持久化/采集阶段中断：退回重新采集+去重，
+		// 采集阶段中断：带回已发现清单+已采网址/来源，跳过已采继续剩余；
+		// 清单过大未持久化(collected_truncated)时不跳过，重新采集+去重防丢图。
 		// done/total 清零避免计数超过总量（ok/files/上传计数保留）
 		task.mu.Lock()
 		task.done, task.total = 0, 0
 		task.mu.Unlock()
+		if !boolOf(entry["collected_truncated"]) {
+			if raw, ok := entry["collected_items"].([]any); ok {
+				for _, r := range raw {
+					m, _ := r.(map[string]any)
+					if m == nil || str(m["url"]) == "" {
+						continue
+					}
+					task.resumeCollected = append(task.resumeCollected, collectedItem{
+						imgItem: imgItem{URL: str(m["url"]), Referer: str(m["referer"]),
+							Sub: str(m["sub"]), HasSub: boolOf(m["has_sub"])},
+						isURL: boolOf(m["is_url"]),
+					})
+				}
+			}
+			task.resumeURLsDone = map[string]bool{}
+			if raw, ok := entry["urls_done"].([]any); ok {
+				for _, v := range raw {
+					if u := str(v); u != "" {
+						task.resumeURLsDone[u] = true
+					}
+				}
+			}
+			task.resumeSourcesDone = map[string]bool{}
+			if raw, ok := entry["sources_done"].([]any); ok {
+				for _, v := range raw {
+					if k := str(v); k != "" {
+						task.resumeSourcesDone[k] = true
+					}
+				}
+			}
+			if len(task.resumeCollected) > 0 {
+				task.mu.Lock()
+				task.collectFound = len(task.resumeCollected)
+				task.mu.Unlock()
+			}
+		}
 	}
 	task.restored = true
 }
@@ -1890,20 +2092,26 @@ func startTaskMode(title string, opts *crawlOpts, body map[string]any, queue, re
 					saveTasks()
 					return
 				}
-				tasksMu.Lock()
-				busy := false
-				for _, t := range tasks {
-					if t == task {
-						continue
+				task.mu.Lock()
+				selfPaused := task.paused
+				task.mu.Unlock()
+				busy := selfPaused || restoringTasks.Load()
+				if !busy {
+					tasksMu.Lock()
+					for _, t := range tasks {
+						if t == task {
+							continue
+						}
+						t.mu.Lock()
+						st, pz := t.status, t.paused
+						t.mu.Unlock()
+						// 暂停的任务不占队列名额, 后面的任务可先跑; 恢复时再排队
+						if !pz && (st == "running" || (st == "queued" && t.ID < task.ID)) {
+							busy = true
+						}
 					}
-					t.mu.Lock()
-					st := t.status
-					t.mu.Unlock()
-					if st == "running" || (st == "queued" && t.ID < task.ID) {
-						busy = true
-					}
+					tasksMu.Unlock()
 				}
-				tasksMu.Unlock()
 				if !busy {
 					break
 				}

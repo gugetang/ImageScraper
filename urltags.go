@@ -24,8 +24,8 @@ type urlTag struct {
 }
 
 const (
-	urlTagsMaxURLs = 10  // 一次测试最多网址数
-	urlTagsMaxTags = 200 // 每页最多一级标签数
+	urlTagsMaxURLs = 10   // 一次测试最多网址数
+	urlTagsMaxTags = 1000 // 每页最多返回一级标签数(超过返回总数+截断标记, 不静默丢失信息)
 )
 
 var (
@@ -108,14 +108,16 @@ func samePageURL(a, b string) bool {
 }
 
 // extractURLTags 从当前页 HTML 提取一级标签：同站子链接、去重合并、过滤导航。
-// 返回标签列表与是否因超过上限被截断。
-func extractURLTags(htmlText, pageURL string) ([]urlTag, bool) {
+// 返回标签列表(上限1000)、有效标签总数、是否因超过上限被截断。
+func extractURLTags(htmlText, pageURL string) ([]urlTag, int, bool) {
 	page, err := url.Parse(pageURL)
 	if err != nil || page.Host == "" {
-		return nil, false
+		return nil, 0, false
 	}
 	var tags []urlTag
 	indexByURL := map[string]int{}
+	seenValid := map[string]bool{}
+	total := 0
 	truncated := false
 	for _, m := range anchorRe.FindAllStringSubmatch(htmlText, -1) {
 		attrs := parseAttrs(m[1])
@@ -159,6 +161,9 @@ func extractURLTags(htmlText, pageURL string) ([]urlTag, bool) {
 			tags[i].Count++
 			continue
 		}
+		if seenValid[clean] {
+			continue // 超上限未收录的重复链接不重复计数
+		}
 		name := normalizeTagName(stripTagRe.ReplaceAllString(m[2], ""))
 		if name == "" {
 			name = normalizeTagName(attrs["title"])
@@ -172,6 +177,8 @@ func extractURLTags(htmlText, pageURL string) ([]urlTag, bool) {
 		if name == "" || isNavTagName(name) {
 			continue
 		}
+		seenValid[clean] = true
+		total++
 		if len(tags) >= urlTagsMaxTags {
 			truncated = true
 			continue
@@ -195,7 +202,7 @@ func extractURLTags(htmlText, pageURL string) ([]urlTag, bool) {
 			}
 		}
 	}
-	return tags, truncated
+	return tags, total, truncated
 }
 
 // probeURLTags 只抓当前页：数图片 + 提取一级标签，不下载图片、不跟随子链接。
@@ -203,7 +210,7 @@ func extractURLTags(htmlText, pageURL string) ([]urlTag, bool) {
 func probeURLTags(proxyStr, rawURL string) map[string]any {
 	out := map[string]any{
 		"url": rawURL, "final_url": "", "image_count": 0,
-		"tags": []urlTag{}, "truncated": false, "error": "",
+		"tags": []urlTag{}, "tag_total": 0, "truncated": false, "error": "",
 	}
 	u := strings.TrimSpace(rawURL)
 	if parsed, err := url.Parse(u); err != nil || parsed.Scheme == "" {
@@ -250,11 +257,12 @@ func probeURLTags(proxyStr, rawURL string) map[string]any {
 		}
 	}
 	out["image_count"] = count
-	tags, truncated := extractURLTags(htmlText, finalURL)
+	tags, tagTotal, truncated := extractURLTags(htmlText, finalURL)
 	if tags == nil {
 		tags = []urlTag{}
 	}
 	out["tags"] = tags
+	out["tag_total"] = tagTotal
 	out["truncated"] = truncated
 	return out
 }

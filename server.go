@@ -86,6 +86,18 @@ func parseFreq(v any) (float64, int) {
 	return window, count
 }
 
+const maxTaskURLs = 1100 // 覆盖单页1000标签全选+当前页面, 全选不被静默截断
+const maxTitleRunes = 60
+
+// truncateTitle 任务标题封顶(按字数), 旧任务长标题展示时同样截断
+func truncateTitle(title string) string {
+	r := []rune(strings.TrimSpace(title))
+	if len(r) <= maxTitleRunes {
+		return string(r)
+	}
+	return string(r[:maxTitleRunes-1]) + "…"
+}
+
 // selectedTagSub 选中一级标签对应的保存子目录：标签页及其子页面统一归 host/标签名；
 // 「当前页面」/空名只归 host，不再建子文件夹。多网址时前端名字带 "host · " 前缀，先剥掉。
 func selectedTagSub(pageURL, name string) string {
@@ -287,17 +299,14 @@ func buildCrawlOpts(body map[string]any) (*crawlOpts, string, string) {
 		} else if parsed.Scheme != "http" && parsed.Scheme != "https" {
 			return nil, "", "网址只支持 http/https：" + u
 		}
-		if !seen[u] {
+		if !seen[u] && len(opts.URLs) < maxTaskURLs {
 			seen[u] = true
 			opts.URLs = append(opts.URLs, u)
-			// 重复网址只保留首次出现的标签，与 urls 去重保持对齐；超过 50 个截断的不建映射
-			if hasSelectedTags && i < len(selectedTags) && len(opts.URLs) <= 50 {
+			// 重复网址只保留首次出现的标签，与 urls 去重保持对齐；上限内全部建映射不截断错位
+			if hasSelectedTags && i < len(selectedTags) {
 				opts.URLTagSubs[u] = selectedTagSub(u, selectedTags[i])
 			}
 		}
-	}
-	if len(opts.URLs) > 50 {
-		opts.URLs = opts.URLs[:50]
 	}
 	if keyword == "" && len(presets) == 0 && len(opts.URLs) == 0 {
 		return nil, "", "请选择分类、填关键词或填网址"
@@ -307,6 +316,10 @@ func buildCrawlOpts(body map[string]any) (*crawlOpts, string, string) {
 	}
 	var parts []string
 	if keyword != "" {
+		kw := []rune(keyword)
+		if len(kw) > 20 {
+			keyword = string(kw[:20]) + "…"
+		}
 		parts = append(parts, fmt.Sprintf("关键词「%s」", keyword))
 	}
 	if len(presets) == 1 {
@@ -327,19 +340,25 @@ func buildCrawlOpts(body map[string]any) (*crawlOpts, string, string) {
 		parts = append(parts, name)
 	}
 	if len(opts.URLs) > 0 {
+		// 标题只显示首个站点+网址数, 不把每个网址的 host 重复拼接(201个标签曾拼出超长标题)
+		hostSeen := map[string]bool{}
 		var hosts []string
 		for _, u := range opts.URLs {
-			if p, err := url.Parse(u); err == nil && p.Host != "" {
+			if p, err := url.Parse(u); err == nil && p.Host != "" && !hostSeen[p.Host] {
+				hostSeen[p.Host] = true
 				hosts = append(hosts, p.Host)
 			}
 		}
-		if len(hosts) > 0 {
-			parts = append(parts, strings.Join(hosts, " + "))
-		} else {
+		switch {
+		case len(opts.URLs) == 1 && len(hosts) == 1:
+			parts = append(parts, hosts[0])
+		case len(hosts) >= 1:
+			parts = append(parts, fmt.Sprintf("%s 等 %d 个网址", hosts[0], len(opts.URLs)))
+		default:
 			parts = append(parts, fmt.Sprintf("%d个网址", len(opts.URLs)))
 		}
 	}
-	return opts, "采集 · " + strings.Join(parts, " + "), ""
+	return opts, truncateTitle("采集 · " + strings.Join(parts, " + ")), ""
 }
 
 func str(v any) string  { s, _ := v.(string); return s }
@@ -664,11 +683,11 @@ func saveTasks() {
 		status := t.status
 		if t.cancelled {
 			status = "cancelled"
-		} else if (status == "running" || status == "queued") && t.paused {
-			status = "paused"
 		}
+		// paused 单独落盘, status 保留 running/queued: 重启时 running 自动继续,
+		// 只有用户真暂停(paused=true)才保持暂停, 不再把运行中任务误存成 paused
 		entry := map[string]any{
-			"title": t.Title, "body": t.Body, "status": status,
+			"title": truncateTitle(t.Title), "body": t.Body, "status": status, "paused": t.paused,
 			"total": t.total, "done": t.done, "ok": t.ok, "skipped": t.skipped,
 			"failed": t.failed, "uploaded": t.uploaded, "files": append([]string{}, t.files...),
 			"created_at": t.CreatedAt, "collect_found": t.collectFound,
@@ -677,8 +696,28 @@ func saveTasks() {
 			"deduped": t.deduped, "deleted": t.deleted,
 		}
 		t.mu.Unlock()
-		// 待下载清单上限 5000 张持久化；超过则不存清单，恢复时重新采集+去重
-		if pending := t.pendingSnapshot(5000); len(pending) > 0 {
+		if done := t.urlsDoneList(); len(done) > 0 {
+			entry["urls_done"] = done
+		}
+		if done := t.sourcesDoneList(); len(done) > 0 {
+			entry["sources_done"] = done
+		}
+		pending := t.pendingSnapshot(5000)
+		// 采集阶段已采图片清单: 重启后跳过已采网址/来源, 从剩余继续, collect_found 不归零。
+		// 下载阶段已有待下载清单时不重复存全量已发现清单, 避免每10张落盘都写几MB
+		if collected, ok := t.collectedSnapshot(20000); ok && len(collected) > 0 && len(pending) == 0 {
+			items := make([]map[string]any, 0, len(collected))
+			for _, ci := range collected {
+				items = append(items, map[string]any{
+					"url": ci.URL, "referer": ci.Referer, "sub": ci.Sub, "has_sub": ci.HasSub, "is_url": ci.isURL,
+				})
+			}
+			entry["collected_items"] = items
+		} else if !ok && len(pending) == 0 {
+			entry["collected_truncated"] = true // 清单过大未存: 恢复时不跳过已采网址, 重新采集+去重防丢图
+		}
+		// 待下载清单上限 5000 张持久化；超过则不存清单，恢复时用已发现清单+去重续
+		if len(pending) > 0 {
 			items := make([]map[string]any, 0, len(pending))
 			for _, it := range pending {
 				items = append(items, map[string]any{
@@ -713,8 +752,14 @@ func saveTasks() {
 	_ = os.Rename(tmpName, tasksPath())
 }
 
+// restoreQueue 恢复时是否排队: 重启前 running 且未暂停的直接继续 running(并行),
+// queued/用户暂停的才排队等待, 不再把运行中任务降级成排队/暂停。
+func restoreQueue(entry map[string]any) bool {
+	return !(str(entry["status"]) == "running" && !boolOf(entry["paused"]))
+}
+
 // restoreTasks 重启恢复：已完成/失败/取消仅恢复展示不重跑；
-// 未完成（running/queued/paused）走队列串行恢复；旧版无 status 字段视为已完成。
+// 未完成（running/queued/paused）恢复续采；旧版无 status 字段视为已完成。
 func restoreTasks() {
 	time.Sleep(3 * time.Second)
 	tasksMu.Lock()
@@ -749,6 +794,10 @@ func restoreTasks() {
 			status = "done"
 		}
 		if status == "running" || status == "queued" || status == "paused" {
+			if status == "paused" { // 旧版: paused 混在 status 里, 还原为 queued+paused 标记
+				entry["status"] = "queued"
+				entry["paused"] = true
+			}
 			unfinished = append(unfinished, entry)
 			continue
 		}
@@ -789,14 +838,12 @@ func restoreTasks() {
 		if errStr != "" {
 			continue
 		}
-		task := startTaskMode(title, opts, body, true, true, entry)
-		if str(entry["status"]) == "paused" {
-			task.pause()
-		}
+		task := startTaskMode(title, opts, body, restoreQueue(entry), true, entry)
 		task.mu.Lock()
 		doneN, totalN := task.done, task.total
 		task.mu.Unlock()
-		task.log(fmt.Sprintf("服务重启后断点续采：进度 %d/%d，已加入队列", doneN, totalN))
+		task.log(fmt.Sprintf("服务重启后断点续采：进度 %d/%d，%s", doneN, totalN,
+			map[bool]string{true: "已加入队列", false: "自动继续采集"}[restoreQueue(entry)]))
 	}
 	restoringTasks.Store(false)
 	saveTasks()

@@ -28,7 +28,7 @@ func TestExtractURLTags(t *testing.T) {
 <a href="/about">About Us</a>
 <a href="/next">Next</a>
 </body></html>`
-	tags, truncated := extractURLTags(htmlText, "https://example.com/gallery")
+	tags, _, truncated := extractURLTags(htmlText, "https://example.com/gallery")
 	if truncated {
 		t.Fatal("不应截断")
 	}
@@ -75,12 +75,21 @@ func TestExtractURLTags(t *testing.T) {
 
 func TestExtractURLTagsTruncate(t *testing.T) {
 	var sb strings.Builder
-	for i := 0; i < 250; i++ {
+	for i := 0; i < 1200; i++ {
 		fmt.Fprintf(&sb, `<a href="/t/%d">标签%d</a>`, i, i)
 	}
-	tags, truncated := extractURLTags(sb.String(), "https://example.com/")
-	if !truncated || len(tags) != urlTagsMaxTags {
-		t.Fatalf("应截断到 %d，实际 %d truncated=%v", urlTagsMaxTags, len(tags), truncated)
+	tags, total, truncated := extractURLTags(sb.String(), "https://example.com/")
+	if !truncated || len(tags) != urlTagsMaxTags || total != 1200 {
+		t.Fatalf("应返回%d个且总数1200，实际 %d total=%d truncated=%v", urlTagsMaxTags, len(tags), total, truncated)
+	}
+	// 201个标签不再截断丢失
+	sb.Reset()
+	for i := 0; i < 201; i++ {
+		fmt.Fprintf(&sb, `<a href="/t/%d">标签%d</a>`, i, i)
+	}
+	tags, total, truncated = extractURLTags(sb.String(), "https://example.com/")
+	if truncated || len(tags) != 201 || total != 201 {
+		t.Fatalf("201个标签应全部返回，实际 %d total=%d truncated=%v", len(tags), total, truncated)
 	}
 }
 
