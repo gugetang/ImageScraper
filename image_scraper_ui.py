@@ -2429,6 +2429,8 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     <button class="ghost" id="queueBtn" style="white-space:nowrap" onclick="queueCrawl()">添加任务</button>
     <button id="saveEditBtn" style="display:none;white-space:nowrap" onclick="saveEdit()">保存编辑并继续</button>
     <button class="ghost" id="pauseBtn" style="white-space:nowrap" onclick="togglePauseLatest()">暂停采集</button>
+    <button class="ghost" style="white-space:nowrap;color:#e74c3c" onclick="cancelSelected()">取消任务</button>
+    <button class="ghost" style="white-space:nowrap;color:#e74c3c" onclick="deleteSelected()">删除任务</button>
     <button class="ghost" style="white-space:nowrap" onclick="clearTraces()">清空痕迹</button>
     </div>
     <div class="sec">任务列表</div>
@@ -2795,6 +2797,10 @@ if(t&&(t.status==='running'||t.status==='paused')){await editTask(id,false)}
 else if(t){fillFormFromBody(t.body||{});editingTaskId=null;
 document.getElementById('saveEditBtn').style.display='none'}
 loadTasks()}
+async function cancelSelected(){if(!selectedTaskId){toast('没有选中任务');return}
+taskControl(selectedTaskId,'cancel')}
+async function deleteSelected(){if(!selectedTaskId){toast('没有选中任务');return}
+deleteTask(selectedTaskId)}
 async function deleteTask(id){
 const r=await api('/api/task-control',{id,action:'delete'});
 toast(r.ok?'任务已删除':'失败：'+(r.error||''));
@@ -2818,14 +2824,7 @@ t.status==='paused'?'<span class="badge">已暂停</span>':
 t.status==='queued'?'<span class="badge">排队中</span>':
 t.status==='cancelled'?'<span class="badge">已取消</span>':
 t.status==='done'?'<span class="badge done">完成</span>':'<span class="badge fail">失败</span>';
-const ctrl=(t.status==='running'?
-`<button class="ghost" style="margin:8px 0 0;padding:6px 16px" onclick="taskControl(${t.id},'pause')">暂停采集</button>`:
-t.status==='paused'?
-`<button style="margin:8px 0 0;padding:6px 16px" onclick="taskControl(${t.id},'resume')">继续采集</button>`:'')
-+((t.status==='running'||t.status==='paused')?
-` <button class="ghost" style="margin:8px 0 0;padding:6px 16px" onclick="editTask(${t.id})">编辑任务</button>
- <button class="ghost" style="margin:8px 0 0;padding:6px 16px;color:#e74c3c" onclick="taskControl(${t.id},'cancel')">取消任务</button>`:'')
-+` <button class="ghost" style="margin:8px 0 0;padding:6px 16px;color:#e74c3c" onclick="deleteTask(${t.id})">删除任务</button>`;
+const ctrl='';
 box.innerHTML=`<div class="taskTabs">${tabs}</div><div class="task" style="margin-top:0;border-radius:0 12px 12px 12px">
 <div style="display:flex;justify-content:space-between"><b>${esc(t.title)}</b>${badge}</div>
 ${t.current&&(t.status==='running'||t.status==='paused')?`<div class="hint" style="color:#2ecc71">${esc(t.current)}</div>`:''}
