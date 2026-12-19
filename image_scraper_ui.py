@@ -28,6 +28,7 @@ import os
 import re
 import secrets
 import ssl
+import queue
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -752,6 +753,9 @@ class Task:
         self.upload_done = 0
         self.upload_failed = 0
         self.upload_skipped = 0
+        self.deduped = 0
+        self.deleted = 0
+        self.retrying = 0
         self.logs = []
         self.created_at = time.strftime("%H:%M:%S")
         self.lock = threading.Lock()
@@ -790,7 +794,9 @@ class Task:
                 "uploaded": self.uploaded, "upload_total": self.upload_total,
                 "upload_done": self.upload_done,
                 "upload_failed": self.upload_failed,
-                "upload_skipped": self.upload_skipped, "logs": list(self.logs[-30:]),
+                "upload_skipped": self.upload_skipped,
+                "deduped": self.deduped, "deleted": self.deleted,
+                "retrying": self.retrying, "logs": list(self.logs[-30:]),
                 "urls": [dict(u) for u in self.urls],
                 "current": self.current,
                 "created_at": self.created_at,
@@ -801,7 +807,7 @@ TASKS = []
 TASKS_LOCK = threading.Lock()
 
 
-def _retry_upload(client, path, remote_dir, retries, log):
+def _retry_upload(client, path, remote_dir, retries, log, task=None):
     for attempt in range(retries + 1):
         try:
             client.upload_file(path, remote_dir)
@@ -809,6 +815,8 @@ def _retry_upload(client, path, remote_dir, retries, log):
         except Exception:
             if attempt >= retries:
                 raise
+            if task is not None:
+                task.retrying += 1
             log(f"上传重试 {attempt + 1}/{retries} "
                 f"{os.path.basename(path)}")
             time.sleep(min(2 * (attempt + 1), 10))
@@ -922,6 +930,7 @@ def run_crawl_task(task, opts):
         throttle_lock = threading.Lock()
         throttle_last = [0.0]
         saved_files = []
+        upload_queue = queue.Queue()
 
         def download_one(item):
             url, referer, item_subdir = item
@@ -942,6 +951,7 @@ def run_crawl_task(task, opts):
                 with state_lock:
                     task.skipped += 1
                     task.done += 1
+                task.deduped += 1
                 return f"跳过（已下载过）{url}"
             # 下载前去重：文件名已在索引里就直接跳过，不下载
             url_name = os.path.basename(urlparse(url).path)
@@ -949,6 +959,7 @@ def run_crawl_task(task, opts):
                 with state_lock:
                     task.skipped += 1
                     task.done += 1
+                task.deduped += 1
                 return f"跳过（已下载过）{url_name}"
             if allowed and url_name:
                 ext0 = os.path.splitext(url_name.lower())[1]
@@ -968,6 +979,7 @@ def run_crawl_task(task, opts):
                             task.failed += 1
                             task.done += 1
                         return f"失败 {url} ({e})"
+                    task.retrying += 1
                     task.log(f"重试 {attempt + 1}/{retries} {url}")
                     time.sleep(min(2 * (attempt + 1), 10))
             ext = os.path.splitext(urlparse(url).path.lower())[1]
@@ -1017,11 +1029,13 @@ def run_crawl_task(task, opts):
                 if digest in seen_hashes:
                     task.skipped += 1
                     task.done += 1
+                    task.deduped += 1
                     return f"跳过（内容重复）{name}"
                 if dedupe and digest in index["hashes"]:
                     index["urls"][url] = digest
                     task.skipped += 1
                     task.done += 1
+                    task.deduped += 1
                     return f"跳过（已下载过，内容相同）{name}"
                 seen_hashes.add(digest)
                 if (name in used_names
@@ -1043,6 +1057,7 @@ def run_crawl_task(task, opts):
                 task.done += 1
                 saved_files.append(path)
                 known_names.add(name)
+                upload_queue.put(path)
                 if dedupe:
                     rel = os.path.relpath(path, save_root).replace(os.sep, "/")
                     index["hashes"][digest] = {"rel": rel, "uploaded": False}
@@ -1054,66 +1069,87 @@ def run_crawl_task(task, opts):
             task.log(f"采集间隔 {interval} 秒")
         workers = max(1, min(int(cfg.get("concurrency") or 8), 64))
         task.log(f"下载并发数 {workers}")
+
+        # 上传流水线：下载完成一张就上传一张，计数实时更新
+        ol_cfg = cfg.get("openlist", {})
+        upload_enabled = bool(opts.get("upload"))
+        task.upload_total = task.total
+        uploader = None
+        if upload_enabled:
+            if not ol_cfg.get("enabled", True):
+                task.log("OpenList 已关闭，跳过上传")
+                upload_enabled = False
+            elif not (ol_cfg.get("url") and ol_cfg.get("username")):
+                task.log("未配置 OpenList，跳过上传")
+                upload_enabled = False
+        if upload_enabled:
+            base_remote = ol_cfg.get("remote_dir", "/images").rstrip("/")
+
+            def upload_worker():
+                client = OpenListClient(ol_cfg["url"], ol_cfg["username"],
+                                        ol_cfg["password"])
+                try:
+                    client.login()
+                except Exception as e:
+                    task.log(f"OpenList 连接失败 ({e})")
+                    while True:
+                        path = upload_queue.get()
+                        if path is None:
+                            return
+                        task.upload_failed += 1
+                        task.upload_done += 1
+                ensured = set()
+                while True:
+                    path = upload_queue.get()
+                    if path is None:
+                        return
+                    task.wait_if_paused()
+                    rel_dir = os.path.relpath(os.path.dirname(path),
+                                              save_root)
+                    remote_dir = base_remote
+                    if rel_dir != ".":
+                        remote_dir += "/" + rel_dir.replace(os.sep, "/")
+                    try:
+                        if remote_dir not in ensured:
+                            client.ensure_dir(remote_dir)
+                            ensured.add(remote_dir)
+                        _retry_upload(client, path, remote_dir,
+                                      opts.get("retry_count", 0),
+                                      task.log, task)
+                        task.uploaded += 1
+                        task.upload_done += 1
+                        task.log(f"已上传 {os.path.basename(path)}")
+                        if ol_cfg.get("delete_after_upload"):
+                            os.remove(path)
+                            task.deleted += 1
+                            if dedupe:
+                                rel = os.path.relpath(
+                                    path, save_root).replace(os.sep, "/")
+                                for info in index["hashes"].values():
+                                    if info.get("rel") == rel:
+                                        info["uploaded"] = True
+                            task.log(f"已删除本地 {os.path.basename(path)}")
+                    except Exception as e:
+                        task.upload_failed += 1
+                        task.upload_done += 1
+                        task.log(f"上传失败 {os.path.basename(path)} ({e})")
+
+            uploader = threading.Thread(target=upload_worker, daemon=True)
+            uploader.start()
+
         with ThreadPoolExecutor(max_workers=workers) as pool:
             for fut in as_completed([pool.submit(download_one, it)
                                      for it in images]):
                 task.log(fut.result())
         if dedupe:
             save_hash_index(save_root, index)
-
-        # 上传到 OpenList
-        ol_cfg = cfg.get("openlist", {})
-        if opts.get("upload") and saved_files:
-            task.upload_total = len(saved_files)
-            if not ol_cfg.get("enabled", True):
-                task.upload_skipped = len(saved_files)
-                task.upload_done = len(saved_files)
-                task.log("OpenList 已关闭，跳过上传")
-            elif not (ol_cfg.get("url") and ol_cfg.get("username")):
-                task.upload_skipped = len(saved_files)
-                task.upload_done = len(saved_files)
-                task.log("未配置 OpenList，跳过上传")
-            else:
-                base_remote = ol_cfg.get("remote_dir", "/images").rstrip("/")
-                client = OpenListClient(ol_cfg["url"], ol_cfg["username"],
-                                        ol_cfg["password"])
-                try:
-                    client.login()
-                    task.log(f"开始上传 {len(saved_files)} 个文件到 "
-                             f"OpenList {base_remote}")
-                    ensured = set()
-                    for path in saved_files:
-                        task.wait_if_paused()
-                        rel_dir = os.path.relpath(os.path.dirname(path),
-                                                  save_root)
-                        remote_dir = base_remote
-                        if rel_dir != ".":
-                            remote_dir += "/" + rel_dir.replace(os.sep, "/")
-                        try:
-                            if remote_dir not in ensured:
-                                client.ensure_dir(remote_dir)
-                                ensured.add(remote_dir)
-                            _retry_upload(client, path, remote_dir,
-                                          opts.get("retry_count", 0),
-                                          task.log)
-                            task.uploaded += 1
-                            task.upload_done += 1
-                            task.log(f"已上传 {os.path.basename(path)}")
-                            if ol_cfg.get("delete_after_upload"):
-                                os.remove(path)
-                                if dedupe:
-                                    rel = os.path.relpath(
-                                        path, save_root).replace(os.sep, "/")
-                                    for info in index["hashes"].values():
-                                        if info.get("rel") == rel:
-                                            info["uploaded"] = True
-                                task.log(f"已删除本地 {os.path.basename(path)}")
-                        except Exception as e:
-                            task.upload_failed += 1
-                            task.upload_done += 1
-                            task.log(f"上传失败 {os.path.basename(path)} ({e})")
-                except Exception as e:
-                    task.log(f"OpenList 连接失败 ({e})")
+        if uploader:
+            upload_queue.put(None)
+            uploader.join()
+        else:
+            task.upload_skipped = len(saved_files)
+            task.upload_done = len(saved_files)
+        task.upload_total = task.upload_done
 
         if dedupe:
             save_hash_index(save_root, index)
@@ -2492,8 +2528,9 @@ t.status==='paused'?
 return `<div class="task"><div style="display:flex;justify-content:space-between">
 <b>${esc(t.title)}</b>${badge}</div>${t.current&&(t.status==='running'||t.status==='paused')?`<div class="hint" style="color:#2ecc71">${esc(t.current)}</div>`:''}
 <div class="bar"><i style="width:${pct}%"></i></div>
-<div style="font-size:12px;color:#9aa3ad">下载图片 ${t.done}/${t.total} · <span style="color:#2ecc71">下载成功 ${t.ok}</span> · <span style="color:#f1c40f">跳过 ${t.skipped}</span> · <span style="color:#e74c3c">失败 ${t.failed}</span></div>
-<div style="font-size:12px;color:#9aa3ad">上传图片 ${t.upload_done||0}/${t.upload_total||0} · <span style="color:#2ecc71">上传成功 ${t.uploaded}</span> · <span style="color:#f1c40f">跳过 ${t.upload_skipped||0}</span> · <span style="color:#e74c3c">失败 ${t.upload_failed||0}</span> · ${t.created_at}</div>
+<div style="font-size:12px;color:#9aa3ad">采集 ${t.total} · <span style="color:#f1c40f">去重 ${t.deduped||0}</span> · 跳过 ${t.skipped}</div>
+<div style="font-size:12px;color:#9aa3ad">下载 ${t.done}/${t.total} · <span style="color:#2ecc71">成功 ${t.ok}</span> · <span style="color:#e74c3c">失败 ${t.failed}</span> · 重试 ${t.retrying||0}</div>
+<div style="font-size:12px;color:#9aa3ad">上传 ${t.upload_done||0}/${t.upload_total||0} · <span style="color:#2ecc71">成功 ${t.uploaded}</span> · <span style="color:#f1c40f">跳过 ${t.upload_skipped||0}</span> · <span style="color:#e74c3c">失败 ${t.upload_failed||0}</span> · 本地删除 ${t.deleted||0} · ${t.created_at}</div>
 <div class="logs">${esc(t.logs.join('\n'))}</div>${ctrl}</div>`}).join('')}
 async function togglePauseLatest(){
 const tasks=await api('/api/tasks');
@@ -2551,7 +2588,7 @@ try{localStorage.setItem('thumbSize',v)}catch(e){}}
 document.getElementById('thumbSize').value=v;applyThumbSize(v)})();
 document.getElementById('year').textContent=new Date().getFullYear();
 loadConfig();loadTasks();loadFiles();
-setInterval(()=>{loadTasks()},2000);
+setInterval(()=>{loadTasks()},1000);
 setInterval(()=>{loadFiles()},15000);
 </script></body></html>"""
 
