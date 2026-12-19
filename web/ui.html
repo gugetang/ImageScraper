@@ -619,7 +619,7 @@ lockCrawlSettings(!!selectedTaskId&&!editingTaskId);
 renderUrlStatus(act);
 const sel=tasks.find(t=>t.id===selectedTaskId);
 document.getElementById('pauseBtn').textContent=
-sel&&sel.status==='paused'?'继续任务':'暂停任务';
+(sel&&sel.status==='paused')||editingTaskId?'继续任务':'暂停任务';
 document.getElementById('pauseBtn').style.display=selectedTaskId?'':'none';
 document.getElementById('startBtn').style.display=selectedTaskId?'none':'';
 const test=all.find(t=>t.body&&t.body.test_only&&
