@@ -238,6 +238,8 @@ func siteName() string {
 
 var httpClient = &http.Client{}
 
+var activeProxy string
+
 func fetch(rawURL, referer string, timeout time.Duration) ([]byte, string, string, error) {
 	req, err := http.NewRequest("GET", rawURL, nil)
 	if err != nil {
@@ -258,12 +260,7 @@ func fetch(rawURL, referer string, timeout time.Duration) ([]byte, string, strin
 		req.Header.Set("Referer", referer)
 	}
 	client := &http.Client{Timeout: timeout}
-	cfgMu.RLock()
-	proxyStr := ""
-	if cfg != nil {
-		proxyStr = cfg.Proxy
-	}
-	cfgMu.RUnlock()
+	proxyStr := activeProxy
 	if proxyStr != "" {
 		if pu, err := url.Parse(proxyStr); err == nil {
 			client.Transport = &http.Transport{Proxy: http.ProxyURL(pu)}

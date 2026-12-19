@@ -41,6 +41,7 @@ type crawlOpts struct {
 	AllowedExts                                              map[string]bool
 	Orientations                                             map[string]bool
 	Interval, FreqWindow, BanWait                            float64
+	Proxy                                                    string
 	FreqLimit                                                int
 }
 
@@ -115,6 +116,12 @@ func buildCrawlOpts(body map[string]any) (*crawlOpts, string, string) {
 	opts.FreqWindow, opts.FreqLimit = parseFreq(body["freq"])
 	opts.Interval = parseInterval(body["interval"])
 	opts.BanWait = num(body["ban_wait"])
+	opts.Proxy = str(body["proxy"])
+	if opts.Proxy == "__config__" {
+		cfgMu.RLock()
+		opts.Proxy = cfg.Proxy
+		cfgMu.RUnlock()
+	}
 	if opts.BanWait <= 0 {
 		opts.BanWait = 30
 	}

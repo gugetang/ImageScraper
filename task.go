@@ -372,6 +372,7 @@ func (t *Task) toDict() map[string]any {
 // ---------------------------------------------------------------- 采集任务
 
 func runCrawlTask(task *Task, opts *crawlOpts) {
+	activeProxy = opts.Proxy
 	defer func() {
 		clearPending()
 		if opts.TestOnly {
