@@ -7,7 +7,20 @@ display:flex;align-items:center;justify-content:center;height:100vh;margin:0}
 input{width:100%;padding:10px;margin:12px 0;border:1px solid #3a3f47;border-radius:8px;
 background:#14161a;color:#e8eaed;box-sizing:border-box}
 button{width:100%;padding:10px;border:0;border-radius:8px;background:#4f8cff;
-color:#fff;font-size:15px;cursor:pointer}</style></head><body>
+color:#fff;font-size:15px;cursor:pointer}
+body.light{background:#f4f6f8;color:#1c2128}
+body.light .box{background:#fff;border:1px solid #dde2e8}
+body.light input{background:#fff;border-color:#dde2e8;color:#1c2128}
+.themeBtn{position:fixed;top:14px;right:14px;width:auto;padding:7px 14px;
+background:#2c3038;color:#e8eaed;font-size:13px}
+body.light .themeBtn{background:#e8edf2;color:#1c2128}</style></head><body>
+<button class="themeBtn" id="themeBtn" onclick="toggleTheme()">亮色</button>
+<script>function applyTheme(){const l=localStorage.getItem('theme')==='light';
+document.body.classList.toggle('light',l);
+document.getElementById('themeBtn').textContent=l?'暗色':'亮色'}
+function toggleTheme(){localStorage.setItem('theme',
+document.body.classList.contains('light')?'dark':'light');applyTheme()}
+applyTheme();</script>
 <div class="box"><h3 style="margin:0">__SITE_NAME__</h3>
 <input id="un" placeholder="用户名" autocomplete="username">
 <input type="password" id="pw" placeholder="密码" autocomplete="current-password">
