@@ -618,7 +618,7 @@ document.getElementById('pauseBtn').textContent=
 sel&&sel.status==='paused'?'继续任务':'暂停任务';
 document.getElementById('pauseBtn').style.display=selectedTaskId?'':'none';
 document.getElementById('startBtn').style.display=selectedTaskId?'none':'';
-const test=tasks.find(t=>t.body&&t.body.test_only&&
+const test=all.find(t=>t.body&&t.body.test_only&&
 (t.status==='running'||t.status==='paused'));
 document.getElementById('startBtn').textContent=
 test?'停止采集':'采集测试';
@@ -637,8 +637,8 @@ listBox.innerHTML='<div class="taskListBox">'
 +`<div class="taskItem${selectedTaskId===null?' on':''}" onclick="selectTask(null)"><span style="color:#4f8cff">●</span><span style="flex:1">默认任务</span></div>`
 +tasks.map(t=>`<div class="taskItem${t.id===selectedTaskId?' on':''}" onclick="selectTask(${t.id})"><span style="color:${dotOf(t)}">●</span><span style="flex:1">${esc(t.title)}</span>${badgeOf(t)}</div>`).join('')
 +'</div>';
-if(!tasks.length&&!testTask){box.innerHTML='<div class="hint">暂无任务</div>';return}
 const testTask=all.find(t=>t.body&&t.body.test_only);
+if(!tasks.length&&!testTask){box.innerHTML='<div class="hint">暂无任务</div>';return}
 const t=sel||(!selectedTaskId&&testTask?testTask:tasks[0]);
 const tabs=tasks.map(x=>`<button class="taskTab${x.id===t.id?' on':''}" onclick="selectTask(${x.id})"><span style="color:${dotOf(x)}">●</span> ${esc(x.title)}</button>`).join('');
 const pct=t.total?Math.round(t.done/t.total*100):0;
