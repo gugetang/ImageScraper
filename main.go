@@ -529,13 +529,22 @@ func collectVeilAPI(pageURL string, count int, log func(string), task *Task) []i
 	}
 	var out []imgItem
 	seen := map[float64]bool{}
-	for i := 0; i < count; i++ {
+	dupStreak := 0
+	for i := 0; count <= 0 || i < count; i++ {
+		if count <= 0 && dupStreak >= 100 {
+			log("veil 不限制模式：连续 100 次重复/失败，判定已抽完")
+			break
+		}
+		if task != nil && task.isCancelled() {
+			break
+		}
 		if task != nil {
 			task.waitIfPaused()
 		}
 		data, _, _, err := fetch(api, "", 30*time.Second)
 		if err != nil {
 			log(fmt.Sprintf("veil API 请求失败 (%v)", err))
+			dupStreak++
 			continue
 		}
 		var payload map[string]any
@@ -546,15 +555,21 @@ func collectVeilAPI(pageURL string, count int, log func(string), task *Task) []i
 		gid, _ := payload["id"].(float64)
 		if seen[gid] {
 			log(fmt.Sprintf("veil 抽到重复套图 %v，跳过", payload["id"]))
+			dupStreak++
 			continue
 		}
+		dupStreak = 0
 		seen[gid] = true
 		images, _ := payload["images"].([]any)
 		title := payload["title"]
 		if title == nil {
 			title = payload["id"]
 		}
-		log(fmt.Sprintf("veil 套图 %d/%d「%v」%d 张", i+1, count, title, len(images)))
+		if count > 0 {
+			log(fmt.Sprintf("veil 套图 %d/%d「%v」%d 张", i+1, count, title, len(images)))
+		} else {
+			log(fmt.Sprintf("veil 套图 第 %d 套（不限制）「%v」%d 张", len(seen), title, len(images)))
+		}
 		var tags []string
 		if raw, ok := payload["tags"].([]any); ok {
 			for _, t := range raw {

@@ -319,6 +319,12 @@ func (t *Task) waitIfPaused() {
 	}
 }
 
+func (t *Task) isCancelled() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.cancelled
+}
+
 func (t *Task) cancel() {
 	t.mu.Lock()
 	t.cancelled = true
@@ -479,9 +485,10 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 		if strings.Contains(host, "veil.ortlinde.com") {
 			n := opts.Count
 			if n == 0 {
-				n = 10
+				task.log(fmt.Sprintf("veil API 采集 %s（不限制，抽到重复为止）", pageURL))
+			} else {
+				task.log(fmt.Sprintf("veil API 采集 %s（抽 %d 套）", pageURL, n))
 			}
-			task.log(fmt.Sprintf("veil API 采集 %s（抽 %d 套）", pageURL, n))
 			found = collectVeilAPI(pageURL, n, task.log, task)
 		} else if opts.CrawlAll {
 			task.log(fmt.Sprintf("整站采集 %s（递归所有同站页面，最多 2000 页）", pageURL))
@@ -951,11 +958,7 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 			}
 			var found []imgItem
 			if strings.Contains(host, "veil.ortlinde.com") {
-				n := newOpts.Count
-				if n == 0 {
-					n = 10
-				}
-				found = collectVeilAPI(pageURL, n, task.log, task)
+				found = collectVeilAPI(pageURL, newOpts.Count, task.log, task)
 			} else {
 				maxPages := 50
 				depth := newOpts.Depth
