@@ -654,6 +654,7 @@ if(!t){box.innerHTML=`<div class="taskTabs"><button class="taskTab on" onclick="
 const tabs=`<button class="taskTab${!selectedTaskId?' on':''}" onclick="selectTask(null)"><span style="color:#4f8cff">●</span> 默认任务</button>`
 +tasks.map(x=>`<button class="taskTab${x.id===t.id&&selectedTaskId?' on':''}" onclick="selectTask(${x.id})"><span style="color:${dotOf(x)}">●</span> ${esc(x.title)}</button>`).join('');
 const pct=t.total?Math.round(t.done/t.total*100):0;
+const oldLogs=box.querySelector('.logs');const logScroll=oldLogs?oldLogs.scrollTop:null;const logAtBottom=oldLogs?(oldLogs.scrollHeight-oldLogs.scrollTop-oldLogs.clientHeight<20):true;
 box.innerHTML=`<div class="taskTabs">${tabs}</div><div class="task" style="margin-top:0;border-radius:0 12px 12px 12px">
 <div style="display:flex;justify-content:space-between"><b>${esc(t.title)}</b>${badgeOf(t)}</div>
 ${t.current&&(t.status==='running'||t.status==='paused')?`<div class="hint" style="color:#2ecc71">${esc(t.current)}</div>`:''}
@@ -661,7 +662,8 @@ ${t.current&&(t.status==='running'||t.status==='paused')?`<div class="hint" styl
 <div style="font-size:12px;color:#9aa3ad">采集 ${t.total} · <span style="color:#f1c40f">去重 ${t.deduped||0}</span> · 跳过 ${t.skipped}</div>
 <div style="font-size:12px;color:#9aa3ad">下载 ${t.done}/${t.total} · <span style="color:#2ecc71">成功 ${t.ok}</span> · <span style="color:#e74c3c">失败 ${t.failed}</span> · 重试 ${t.retrying||0}</div>
 <div style="font-size:12px;color:#9aa3ad">上传 ${t.upload_done||0}/${t.upload_total||0} · <span style="color:#2ecc71">成功 ${t.uploaded}</span> · <span style="color:#f1c40f">跳过 ${t.upload_skipped||0}</span> · <span style="color:#e74c3c">失败 ${t.upload_failed||0}</span> · 本地删除 ${t.deleted||0} · ${t.created_at}</div>
-<div class="logs">${esc(t.logs.join('\n'))}</div></div>`}
+<div class="logs">${esc(t.logs.join('\n'))}</div></div>`;
+const newLogs=box.querySelector('.logs');if(newLogs){newLogs.scrollTop=logAtBottom?newLogs.scrollHeight:(logScroll||0)}}
 
 function fillFormFromBody(b){
 curCats=new Set(b.categories||[]);renderCats();
