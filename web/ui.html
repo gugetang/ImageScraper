@@ -549,7 +549,7 @@ const r=await api('/api/crawl',body);
 toast(r.ok?'采集测试开始（不下载不上传）':'失败：'+(r.error||''));loadTasks()}
 function clearDefaultForm(){
 curCats=new Set();renderCats();
-['keyword','url','count','freq'].forEach(i=>document.getElementById(i).value='');
+['keyword','url','count'].forEach(i=>document.getElementById(i).value='');
 document.querySelectorAll('.extPick,.resPick,.orientPick')
 .forEach(x=>x.checked=false);mselLabels();savePrefs()}
 async function queueCrawl(){
