@@ -40,7 +40,7 @@ type crawlOpts struct {
 	Tiers                                                    map[int]bool
 	AllowedExts                                              map[string]bool
 	Orientations                                             map[string]bool
-	Interval, FreqWindow                                     float64
+	Interval, FreqWindow, BanWait                            float64
 	FreqLimit                                                int
 }
 
@@ -114,6 +114,10 @@ func buildCrawlOpts(body map[string]any) (*crawlOpts, string, string) {
 	}
 	opts.FreqWindow, opts.FreqLimit = parseFreq(body["freq"])
 	opts.Interval = parseInterval(body["interval"])
+	opts.BanWait = num(body["ban_wait"])
+	if opts.BanWait <= 0 {
+		opts.BanWait = 30
+	}
 	if raw, ok := body["orientations"].([]any); ok {
 		for _, o := range raw {
 			if s := str(o); s == "landscape" || s == "portrait" || s == "square" {

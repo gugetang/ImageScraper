@@ -546,6 +546,9 @@ func collectVeilAPI(pageURL string, count int, log func(string), task *Task) []i
 			wait := 5 * time.Second
 			if strings.Contains(err.Error(), "403") || strings.Contains(err.Error(), "429") {
 				wait = 30 * time.Second
+				if task != nil && task.Opts != nil && task.Opts.BanWait > 0 {
+					wait = time.Duration(task.Opts.BanWait) * time.Second
+				}
 			}
 			log(fmt.Sprintf("veil API 请求失败 (%v)，%d 秒后重试", err, int(wait.Seconds())))
 			time.Sleep(wait)

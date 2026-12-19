@@ -189,6 +189,7 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
           <option value="seq">轮流采集</option>
           <option value="par">同时采集</option></select></div>
       <div><label>失败重试次数</label><input id="retryCount" type="number" value="10" min="0" max="50"></div>
+      <div><label>封禁重试等待（秒）</label><input id="banWait" type="number" value="30" min="1" max="3600"></div>
       <div><label>采集频率（如 300s/100次）</label><input id="freq" placeholder="300s/100次，空=不限"></div>
       <div><label>采集间隔（0=不限速）</label><div style="display:flex;gap:6px">
         <input id="interval" type="number" value="0" min="0" step="any">
@@ -537,6 +538,7 @@ interval:(+document.getElementById('interval').value||0)*+document.getElementByI
 url_parallel:document.getElementById('urlMode').value==='par',
 retry_count:+document.getElementById('retryCount').value||0,
 freq:document.getElementById('freq').value.trim(),
+ban_wait:+document.getElementById('banWait').value||30,
 }}}
 async function crawl(){
 const test=lastTasks.find(t=>t.body&&t.body.test_only&&
@@ -665,7 +667,7 @@ set('count',b.count===null||b.count===undefined?'':b.count);
 set('sorting',b.sorting||'');set('depth',b.crawl_all?'all':(b.depth||0));
 set('urlMode',b.url_parallel?'par':'seq');
 set('retryCount',b.retry_count===undefined?10:b.retry_count);
-set('freq',b.freq||'');
+set('freq',b.freq||'');set('banWait',b.ban_wait||30);
 set('minsize',b.min_size_kb?Math.round(b.min_size_kb/1024*100)/100:0);set('minsizeUnit','MB');
 set('maxsize',b.max_size_kb?Math.round(b.max_size_kb/1024*100)/100:0);set('maxsizeUnit','MB');
 set('interval',b.interval||0);set('intervalUnit','1');
