@@ -641,8 +641,12 @@ listBox.innerHTML='<div class="taskTabs">'
 +'</div>';
 const testTask=all.find(t=>t.body&&t.body.test_only);
 if(!tasks.length&&!testTask){box.innerHTML='<div class="hint">暂无任务</div>';return}
-const t=sel||(!selectedTaskId&&testTask?testTask:tasks[0]);
-const tabs=tasks.map(x=>`<button class="taskTab${x.id===t.id?' on':''}" onclick="selectTask(${x.id})"><span style="color:${dotOf(x)}">●</span> ${esc(x.title)}</button>`).join('');
+const t=sel||(!selectedTaskId?testTask:tasks[0]);
+if(!t){box.innerHTML=`<div class="taskTabs"><button class="taskTab on" onclick="selectTask(null)"><span style="color:#4f8cff">●</span> 默认任务</button>`
++tasks.map(x=>`<button class="taskTab" onclick="selectTask(${x.id})"><span style="color:${dotOf(x)}">●</span> ${esc(x.title)}</button>`).join('')
++'</div><div class="hint" style="padding:12px">默认任务未在采集，点「采集测试」开始</div>';return}
+const tabs=`<button class="taskTab${!selectedTaskId?' on':''}" onclick="selectTask(null)"><span style="color:#4f8cff">●</span> 默认任务</button>`
++tasks.map(x=>`<button class="taskTab${x.id===t.id&&selectedTaskId?' on':''}" onclick="selectTask(${x.id})"><span style="color:${dotOf(x)}">●</span> ${esc(x.title)}</button>`).join('');
 const pct=t.total?Math.round(t.done/t.total*100):0;
 box.innerHTML=`<div class="taskTabs">${tabs}</div><div class="task" style="margin-top:0;border-radius:0 12px 12px 12px">
 <div style="display:flex;justify-content:space-between"><b>${esc(t.title)}</b>${badgeOf(t)}</div>
