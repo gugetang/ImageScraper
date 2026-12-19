@@ -1178,6 +1178,7 @@ func authed(r *http.Request) bool {
 func serveHTML(w http.ResponseWriter, page string) {
 	body := strings.ReplaceAll(page, "__SITE_NAME__", html.EscapeString(siteName()))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
 	_, _ = io.WriteString(w, body)
 }
 
