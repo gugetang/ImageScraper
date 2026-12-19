@@ -2,7 +2,7 @@
 
 分类爬取（美女 / 风景 / 动漫 / 动物 / 汽车 / 城市 / 太空 / 精选壁纸）、网址爬取，
 保存到本地指定目录，支持通过 OpenList 上传到云盘，带 Web UI 管理。
-纯 Python 标准库，无需安装任何依赖（Python 3.8+）。
+Go 纯标准库实现，单二进制，无第三方依赖。
 
 ## 功能
 
@@ -21,8 +21,9 @@
 ```bash
 git clone https://github.com/gugetang/ImageScraper.git
 cd ImageScraper
-python3 image_scraper_ui.py                 # 打开 http://127.0.0.1:8765
-python3 image_scraper_ui.py --host 0.0.0.0  # 局域网其他设备也能访问
+go build -o imagescraper .
+./imagescraper                 # 打开 http://127.0.0.1:8765
+./imagescraper --host 0.0.0.0  # 局域网其他设备也能访问
 ```
 
 ### 方式二：服务器常驻（systemd + 反向代理）
@@ -41,7 +42,7 @@ After=network.target
 
 [Service]
 WorkingDirectory=/opt/ImageScraper
-ExecStart=/usr/bin/python3 /opt/ImageScraper/image_scraper_ui.py --host 127.0.0.1 --port 8765
+ExecStart=/opt/ImageScraper/imagescraper --host 127.0.0.1 --port 8765
 Restart=on-failure
 
 [Install]
@@ -102,11 +103,3 @@ docker compose down              # 停止（./data 里的数据保留）
   - `IMAGE_SCRAPER_SAVE_DIR`：默认图片保存目录（UI 里改过之后以配置文件为准）
 - **安全**：公网暴露时请在 UI 设置里填访问密码，或只监听 127.0.0.1 走反向代理并加认证。
 
-## 命令行版
-
-不需要 UI 时用命令行版抓单个网页：
-
-```bash
-python3 image_scraper.py <网址> [-o 目录] [-d 深度] [--min-size KB] [--ext jpg,png,webp] [--max N]
-# 示例：python3 image_scraper.py https://example.com/gallery -o ./imgs -d 2 --min-size 20
-```

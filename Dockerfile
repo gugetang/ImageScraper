@@ -1,7 +1,14 @@
-FROM python:3.12-alpine
+FROM golang:alpine AS build
+WORKDIR /src
+COPY go.mod ./
+COPY *.go ./
+COPY web ./web
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /imagescraper .
 
+FROM alpine:latest
+RUN apk add --no-cache ca-certificates
 WORKDIR /app
-COPY image_scraper_ui.py image_scraper.py ./
+COPY --from=build /imagescraper /app/imagescraper
 
 # 配置和图片都放 /data，挂卷持久化
 ENV IMAGE_SCRAPER_CONFIG=/data/config.json \
@@ -10,4 +17,4 @@ ENV IMAGE_SCRAPER_CONFIG=/data/config.json \
 EXPOSE 8765
 VOLUME ["/data"]
 
-CMD ["python3", "image_scraper_ui.py", "--host", "0.0.0.0", "--port", "8765"]
+CMD ["/app/imagescraper", "--host", "0.0.0.0", "--port", "8765"]

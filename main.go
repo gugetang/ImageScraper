@@ -1,0 +1,935 @@
+// Alicloud采集工具 — Go 纯标准库实现
+package main
+
+import (
+	"compress/gzip"
+	"encoding/binary"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+)
+
+const userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+var imageExts = map[string]bool{".jpg": true, ".jpeg": true, ".png": true, ".gif": true, ".webp": true, ".bmp": true, ".svg": true, ".avif": true, ".ico": true, ".tiff": true, ".tif": true}
+
+var contentTypeExt = map[string]string{
+	"image/jpeg": ".jpg", "image/png": ".png", "image/gif": ".gif",
+	"image/webp": ".webp", "image/bmp": ".bmp", "image/svg+xml": ".svg",
+	"image/avif": ".avif", "image/x-icon": ".ico",
+	"image/vnd.microsoft.icon": ".ico", "image/tiff": ".tiff",
+}
+
+type Category struct {
+	Key        string `json:"key"`
+	Name       string `json:"name"`
+	Q          string `json:"q"`
+	Categories string `json:"categories"`
+	Query      string `json:"query"`
+	Sorting    string `json:"sorting,omitempty"`
+	Custom     bool   `json:"custom,omitempty"`
+}
+
+var categories = []Category{
+	{"beauty", "美女", "woman", "001", "woman portrait", "", false},
+	{"handsome", "帅哥", "man", "001", "man portrait", "", false},
+	{"scenery", "风景", "landscape nature", "100", "landscape mountains nature", "", false},
+	{"anime", "动漫", "anime", "010", "anime illustration", "", false},
+	{"games", "游戏", "video game", "110", "video game art", "", false},
+	{"movies", "电影", "movie", "100", "movie film still", "", false},
+	{"animals", "动物", "animals", "100", "wildlife animals", "", false},
+	{"cats", "猫咪", "cat", "100", "cat", "", false},
+	{"dogs", "狗狗", "dog", "100", "dog", "", false},
+	{"cars", "汽车", "car", "100", "sports car", "", false},
+	{"motorcycles", "摩托", "motorcycle", "100", "motorcycle", "", false},
+	{"aircraft", "飞机", "airplane", "100", "airplane aviation", "", false},
+	{"city", "城市", "city", "100", "city skyline night", "", false},
+	{"architecture", "建筑", "architecture", "100", "architecture building", "", false},
+	{"space", "太空", "space", "100", "nebula galaxy space", "", false},
+	{"ocean", "海洋", "ocean sea", "100", "ocean waves sea", "", false},
+	{"forest", "森林", "forest", "100", "forest trees", "", false},
+	{"flowers", "花卉", "flowers", "100", "flowers", "", false},
+	{"food", "美食", "food", "100", "food photography", "", false},
+	{"sports", "运动", "sports", "100", "sports action", "", false},
+	{"tech", "科技", "technology", "100", "technology", "", false},
+	{"abstract", "抽象", "abstract", "100", "abstract art", "", false},
+	{"minimal", "极简", "minimalism", "100", "minimal", "", false},
+	{"top", "精选壁纸", "", "111", "landscape wallpaper", "toplist", false},
+}
+
+// Config 与旧 Python 版 config.json 格式兼容（未知字段保留在 Extra）
+type Config struct {
+	SaveDir          string                 `json:"save_dir"`
+	SubdirByCategory bool                   `json:"subdir_by_category"`
+	Concurrency      int                    `json:"concurrency"`
+	Dedupe           bool                   `json:"dedupe"`
+	CustomCategories []map[string]any       `json:"custom_categories"`
+	HiddenCategories []string               `json:"hidden_categories"`
+	UIPrefs          map[string]any         `json:"ui_prefs"`
+	Schedule         map[string]any         `json:"schedule"`
+	SiteName         string                 `json:"site_name"`
+	UIUsername       string                 `json:"ui_username"`
+	UIPassword       string                 `json:"ui_password"`
+	OpenList         map[string]any         `json:"openlist"`
+	Telegram         map[string]any         `json:"telegram"`
+	LastCrawl        map[string]any         `json:"last_crawl,omitempty"`
+	Extra            map[string]json.RawMessage `json:"-"`
+}
+
+var (
+	configPath string
+	cfgMu      sync.RWMutex
+	cfg        *Config
+)
+
+func defaultSaveDir() string {
+	if v := os.Getenv("IMAGE_SCRAPER_SAVE_DIR"); v != "" {
+		return v
+	}
+	exe, _ := os.Executable()
+	return filepath.Join(filepath.Dir(exe), "images")
+}
+
+func loadConfig() *Config {
+	c := &Config{
+		SaveDir: defaultSaveDir(), SubdirByCategory: true, Concurrency: 8,
+		Dedupe: true, CustomCategories: []map[string]any{},
+		HiddenCategories: []string{}, UIPrefs: map[string]any{},
+		Schedule:   map[string]any{"freq": "", "time": "08:00", "weekday": 0, "body": nil, "last_run": ""},
+		SiteName:   "Alicloud采集工具", UIUsername: "admin",
+		OpenList:   map[string]any{"enabled": true, "url": "", "username": "", "password": "", "remote_dir": "/images", "auto_upload": false, "delete_after_upload": false},
+		Telegram:   map[string]any{"enabled": false, "bot_token": "", "chat_id": ""},
+		Extra:      map[string]json.RawMessage{},
+	}
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		return c
+	}
+	var raw map[string]json.RawMessage
+	if json.Unmarshal(data, &raw) != nil {
+		return c
+	}
+	// 先解已知字段，再保留未知字段
+	_ = json.Unmarshal(data, c)
+	known := map[string]bool{"save_dir": true, "subdir_by_category": true, "concurrency": true, "dedupe": true, "custom_categories": true, "hidden_categories": true, "ui_prefs": true, "schedule": true, "site_name": true, "ui_username": true, "ui_password": true, "openlist": true, "telegram": true, "last_crawl": true}
+	for k, v := range raw {
+		if !known[k] {
+			c.Extra[k] = v
+		}
+	}
+	// 嵌套 dict 与默认值合并（同 Python 版）
+	def := loadDefaultsOnly()
+	mergeMap(c.OpenList, def.OpenList)
+	mergeMap(c.Telegram, def.Telegram)
+	mergeMap(c.Schedule, def.Schedule)
+	if c.UIPrefs == nil {
+		c.UIPrefs = map[string]any{}
+	}
+	if c.CustomCategories == nil {
+		c.CustomCategories = []map[string]any{}
+	}
+	if c.HiddenCategories == nil {
+		c.HiddenCategories = []string{}
+	}
+	return c
+}
+
+func loadDefaultsOnly() *Config {
+	return &Config{
+		OpenList: map[string]any{"enabled": true, "url": "", "username": "", "password": "", "remote_dir": "/images", "auto_upload": false, "delete_after_upload": false},
+		Telegram: map[string]any{"enabled": false, "bot_token": "", "chat_id": ""},
+		Schedule: map[string]any{"freq": "", "time": "08:00", "weekday": 0, "body": nil, "last_run": ""},
+	}
+}
+
+func mergeMap(dst, def map[string]any) {
+	if dst == nil {
+		return
+	}
+	for k, v := range def {
+		if _, ok := dst[k]; !ok {
+			dst[k] = v
+		}
+	}
+}
+
+func (c *Config) MarshalJSON() ([]byte, error) {
+	type Alias Config
+	b, err := json.Marshal((*Alias)(c))
+	if err != nil {
+		return nil, err
+	}
+	if len(c.Extra) == 0 {
+		return b, nil
+	}
+	var m map[string]json.RawMessage
+	_ = json.Unmarshal(b, &m)
+	for k, v := range c.Extra {
+		m[k] = v
+	}
+	return json.Marshal(m)
+}
+
+func saveConfig() {
+	cfgMu.RLock()
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	cfgMu.RUnlock()
+	if err != nil {
+		return
+	}
+	if dir := filepath.Dir(configPath); dir != "" {
+		_ = os.MkdirAll(dir, 0o755)
+	}
+	if os.WriteFile(configPath, data, 0o600) == nil {
+		_ = os.Chmod(configPath, 0o600)
+	}
+}
+
+func allCategories() []Category {
+	cfgMu.RLock()
+	defer cfgMu.RUnlock()
+	hidden := map[string]bool{}
+	for _, h := range cfg.HiddenCategories {
+		hidden[h] = true
+	}
+	var out []Category
+	for _, c := range categories {
+		if !hidden[c.Key] {
+			out = append(out, c)
+		}
+	}
+	for _, c := range cfg.CustomCategories {
+		key, _ := c["key"].(string)
+		name, _ := c["name"].(string)
+		if key == "" || name == "" {
+			continue
+		}
+		q, _ := c["q"].(string)
+		if q == "" {
+			q = name
+		}
+		out = append(out, Category{Key: key, Name: name, Q: q, Categories: "111", Query: q, Custom: true})
+	}
+	return out
+}
+
+func siteName() string {
+	cfgMu.RLock()
+	defer cfgMu.RUnlock()
+	if cfg.SiteName != "" {
+		return cfg.SiteName
+	}
+	return "Alicloud采集工具"
+}
+
+// ---------------------------------------------------------------- 通用下载
+
+var httpClient = &http.Client{}
+
+func fetch(rawURL, referer string, timeout time.Duration) ([]byte, string, string, error) {
+	req, err := http.NewRequest("GET", rawURL, nil)
+	if err != nil {
+		return nil, "", "", err
+	}
+	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("Accept", "text/html,application/xhtml+xml,image/*,*/*;q=0.8")
+	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+	req.Header.Set("Accept-Encoding", "gzip")
+	if referer != "" {
+		req.Header.Set("Referer", referer)
+	}
+	client := &http.Client{Timeout: timeout}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, "", "", err
+	}
+	defer resp.Body.Close()
+	var reader io.Reader = resp.Body
+	if strings.EqualFold(resp.Header.Get("Content-Encoding"), "gzip") {
+		if gz, err := gzip.NewReader(resp.Body); err == nil {
+			defer gz.Close()
+			reader = gz
+		}
+	}
+	body, err := io.ReadAll(reader)
+	if err != nil {
+		return nil, "", "", err
+	}
+	if resp.StatusCode >= 400 {
+		return body, "", resp.Request.URL.String(), fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	ctype := strings.ToLower(strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0]))
+	return body, ctype, resp.Request.URL.String(), nil
+}
+
+var charsetRe = regexp.MustCompile(`(?i)charset=([\w\-]+)`)
+var metaCharsetRe = regexp.MustCompile(`(?i)<meta[^>]+charset=["']?([\w\-]+)`)
+
+func decodeHTML(data []byte, ctype string) string {
+	// 纯标准库无 GBK 解码：UTF-8 直接用，非 UTF-8 按字节转 string（标签/链接多为 ASCII）
+	_ = charsetRe.FindStringSubmatch(ctype)
+	if utf8.Valid(data) {
+		return string(data)
+	}
+	return strings.ToValidUTF8(string(data), "�")
+}
+
+func parseSrcset(srcset string) string {
+	best, bestW := "", -1
+	for _, part := range strings.Split(srcset, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" || strings.HasPrefix(part, "data:") {
+			continue
+		}
+		pieces := strings.Fields(part)
+		width := 0
+		if len(pieces) > 1 {
+			desc := strings.ToLower(pieces[1])
+			if strings.HasSuffix(desc, "w") {
+				width, _ = strconv.Atoi(desc[:len(desc)-1])
+			} else if strings.HasSuffix(desc, "x") {
+				f, _ := strconv.ParseFloat(desc[:len(desc)-1], 64)
+				width = int(f * 1000)
+			}
+		}
+		if width >= bestW {
+			bestW, best = width, pieces[0]
+		}
+	}
+	return best
+}
+
+var (
+	tagRe      = regexp.MustCompile(`(?is)<(img|source|a|link|meta|style)\b([^>]*)>`)
+	attrRe     = regexp.MustCompile(`(?is)([\w\-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))`)
+	styleURLRe = regexp.MustCompile(`url\(\s*['"]?([^'")]+)['"]?\s*\)`)
+	styleBlkRe = regexp.MustCompile(`(?is)<style[^>]*>(.*?)</style>`)
+	imgAttrs   = []string{"src", "data-src", "data-original", "data-lazy-src", "data-lazy", "data-url", "data-image", "data-thumb"}
+)
+
+func parseAttrs(s string) map[string]string {
+	out := map[string]string{}
+	for _, m := range attrRe.FindAllStringSubmatch(s, -1) {
+		v := m[2]
+		if v == "" {
+			v = m[3]
+		}
+		if v == "" {
+			v = m[4]
+		}
+		out[strings.ToLower(m[1])] = v
+	}
+	return out
+}
+
+// parsePageImages 用正则提取图片与链接（等价 Python HTMLParser 逻辑）
+func parsePageImages(html string) (images, links []string) {
+	for _, m := range tagRe.FindAllStringSubmatch(html, -1) {
+		tag := strings.ToLower(m[1])
+		a := parseAttrs(m[2])
+		switch tag {
+		case "img":
+			for _, attr := range imgAttrs {
+				if a[attr] != "" {
+					images = append(images, a[attr])
+					break
+				}
+			}
+			for _, attr := range []string{"srcset", "data-srcset"} {
+				if a[attr] != "" {
+					if u := parseSrcset(a[attr]); u != "" {
+						images = append(images, u)
+					}
+				}
+			}
+		case "source":
+			if a["srcset"] != "" {
+				if u := parseSrcset(a["srcset"]); u != "" {
+					images = append(images, u)
+				}
+			}
+			if a["src"] != "" {
+				images = append(images, a["src"])
+			}
+		case "a":
+			if a["href"] != "" {
+				links = append(links, a["href"])
+				if u, err := url.Parse(a["href"]); err == nil && imageExts[strings.ToLower(filepath.Ext(u.Path))] {
+					images = append(images, a["href"])
+				}
+			}
+		case "link":
+			if strings.Contains(strings.ToLower(a["rel"]), "icon") && a["href"] != "" {
+				images = append(images, a["href"])
+			}
+		case "meta":
+			prop := strings.ToLower(a["property"])
+			if prop == "" {
+				prop = strings.ToLower(a["name"])
+			}
+			if (prop == "og:image" || prop == "og:image:url" || prop == "twitter:image") && a["content"] != "" {
+				images = append(images, a["content"])
+			}
+		}
+		if strings.Contains(a["style"], "url(") {
+			for _, sm := range styleURLRe.FindAllStringSubmatch(a["style"], -1) {
+				images = append(images, sm[1])
+			}
+		}
+	}
+	for _, m := range styleBlkRe.FindAllStringSubmatch(html, -1) {
+		for _, sm := range styleURLRe.FindAllStringSubmatch(m[1], -1) {
+			images = append(images, sm[1])
+		}
+	}
+	return
+}
+
+func imageDimensions(data []byte) (int, int, bool) {
+	if len(data) >= 24 && string(data[:8]) == "\x89PNG\r\n\x1a\n" {
+		return int(binary.BigEndian.Uint32(data[16:20])), int(binary.BigEndian.Uint32(data[20:24])), true
+	}
+	if len(data) >= 10 && (string(data[:6]) == "GIF87a" || string(data[:6]) == "GIF89a") {
+		return int(binary.LittleEndian.Uint16(data[6:8])), int(binary.LittleEndian.Uint16(data[8:10])), true
+	}
+	if len(data) >= 26 && string(data[:2]) == "BM" {
+		w := int(int32(binary.LittleEndian.Uint32(data[18:22])))
+		h := int(int32(binary.LittleEndian.Uint32(data[22:26])))
+		if w < 0 {
+			w = -w
+		}
+		if h < 0 {
+			h = -h
+		}
+		return w, h, true
+	}
+	if len(data) >= 30 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP" {
+		switch string(data[12:16]) {
+		case "VP8X":
+			return int(data[24])|int(data[25])<<8|int(data[26])<<16 + 1, int(data[27])|int(data[28])<<8|int(data[29])<<16 + 1, true
+		case "VP8 ":
+			return int(binary.LittleEndian.Uint16(data[26:28]) & 0x3FFF), int(binary.LittleEndian.Uint16(data[28:30]) & 0x3FFF), true
+		case "VP8L":
+			bits := binary.LittleEndian.Uint32(data[21:25])
+			return int(bits&0x3FFF) + 1, int((bits>>14)&0x3FFF) + 1, true
+		}
+		return 0, 0, false
+	}
+	if len(data) >= 2 && data[0] == 0xFF && data[1] == 0xD8 {
+		i := 2
+		for i+9 < len(data) {
+			if data[i] != 0xFF {
+				i++
+				continue
+			}
+			marker := data[i+1]
+			if marker == 0xC0 || marker == 0xC1 || marker == 0xC2 {
+				return int(binary.BigEndian.Uint16(data[i+7 : i+9])), int(binary.BigEndian.Uint16(data[i+5 : i+7])), true
+			}
+			if marker == 0xD8 || marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7) {
+				i += 2
+				continue
+			}
+			i += 2 + int(binary.BigEndian.Uint16(data[i+2:i+4]))
+		}
+	}
+	return 0, 0, false
+}
+
+var resolutionTiers = [][2]int{{1280, 720}, {1920, 1080}, {2560, 1440}, {3840, 2160}}
+
+func resolutionTier(w, h int) int {
+	long, short := w, h
+	if h > w {
+		long, short = h, w
+	}
+	tier := -1
+	for i, t := range resolutionTiers {
+		if long >= t[0] && short >= t[1] {
+			tier = i
+		}
+	}
+	return tier
+}
+
+func resolutionOK(w, h int, known bool, tiers map[int]bool) bool {
+	if len(tiers) == 0 || !known || w == 0 || h == 0 {
+		return true
+	}
+	return tiers[resolutionTier(w, h)]
+}
+
+var cleanTagRe = regexp.MustCompile(`[\\/:*?"<>|\s]+`)
+
+func cleanTag(tag string) string {
+	s := cleanTagRe.ReplaceAllString(strings.TrimSpace(tag), "_")
+	if len([]rune(s)) > 60 {
+		s = string([]rune(s)[:60])
+	}
+	return strings.Trim(s, "_")
+}
+
+var (
+	metaTagRe = regexp.MustCompile(`(?i)<meta[^>]+(?:property|name)=["'](?:article:tag|keywords)["'][^>]+content=["']([^"']+)["']`)
+	aTagRe    = regexp.MustCompile(`(?i)<a[^>]+(?:rel=["'][^"']*\btag\b[^"']*["']|class=["'][^"']*\btags?\b[^"']*["'])[^>]*>([^<]{1,60})</a>`)
+)
+
+func extractPageTags(html string) []string {
+	var tags []string
+	for _, m := range metaTagRe.FindAllStringSubmatch(html, -1) {
+		for _, t := range strings.FieldsFunc(m[1], func(r rune) bool { return r == ',' || r == '，' }) {
+			if t = strings.TrimSpace(t); t != "" {
+				tags = append(tags, t)
+			}
+		}
+	}
+	for _, m := range aTagRe.FindAllStringSubmatch(html, -1) {
+		t := strings.TrimPrefix(strings.TrimSpace(m[1]), "#")
+		if t != "" {
+			tags = append(tags, t)
+		}
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, t := range tags {
+		if c := cleanTag(t); c != "" && !seen[c] {
+			seen[c] = true
+			out = append(out, c)
+		}
+	}
+	if len(out) > 10 {
+		out = out[:10]
+	}
+	return out
+}
+
+type imgItem struct {
+	URL, Referer, Sub string
+	HasSub            bool
+}
+
+func collectVeilAPI(pageURL string, count int, log func(string), task *Task) []imgItem {
+	base := "https://veil.ortlinde.com"
+	api := base + "/v1/gallery/random"
+	if strings.Contains(pageURL, "/v1/gallery/random") {
+		api = pageURL
+	} else if i := strings.Index(pageURL, "?"); i >= 0 {
+		api += pageURL[i:]
+	}
+	var out []imgItem
+	seen := map[float64]bool{}
+	for i := 0; i < count; i++ {
+		if task != nil {
+			task.waitIfPaused()
+		}
+		data, _, _, err := fetch(api, "", 30*time.Second)
+		if err != nil {
+			log(fmt.Sprintf("veil API 请求失败 (%v)", err))
+			continue
+		}
+		var payload map[string]any
+		if json.Unmarshal(data, &payload) != nil {
+			log("veil API 请求失败 (JSON 解析)")
+			continue
+		}
+		gid, _ := payload["id"].(float64)
+		if seen[gid] {
+			log(fmt.Sprintf("veil 抽到重复套图 %v，跳过", payload["id"]))
+			continue
+		}
+		seen[gid] = true
+		images, _ := payload["images"].([]any)
+		title := payload["title"]
+		if title == nil {
+			title = payload["id"]
+		}
+		log(fmt.Sprintf("veil 套图 %d/%d「%v」%d 张", i+1, count, title, len(images)))
+		var tags []string
+		if raw, ok := payload["tags"].([]any); ok {
+			for _, t := range raw {
+				if c := cleanTag(fmt.Sprint(t)); c != "" {
+					tags = append(tags, c)
+				}
+			}
+		}
+		sub := "veil.ortlinde.com/"
+		if len(tags) > 0 {
+			sub += tags[0]
+		} else {
+			cat, _ := payload["category"].(string)
+			if cat == "" {
+				cat = "未分类"
+			}
+			sub += cleanTag(cat)
+		}
+		tagStr := strings.Join(tags, ", ")
+		if tagStr == "" {
+			tagStr = "无"
+		}
+		log(fmt.Sprintf("veil 标签：%s → 目录 %s", tagStr, sub))
+		for _, im := range images {
+			m, _ := im.(map[string]any)
+			u, _ := m["url"].(string)
+			if u != "" {
+				out = append(out, imgItem{URL: resolveURL(base, u), Referer: pageURL, Sub: sub, HasSub: true})
+			}
+		}
+	}
+	return out
+}
+
+func resolveURL(base, ref string) string {
+	b, err1 := url.Parse(base)
+	r, err2 := url.Parse(ref)
+	if err1 != nil || err2 != nil {
+		return ref
+	}
+	return b.ResolveReference(r).String()
+}
+
+func collectFromURL(startURL string, depth, maxPages int, log func(string), task *Task) []imgItem {
+	startHost := ""
+	if u, err := url.Parse(startURL); err == nil {
+		startHost = u.Host
+	}
+	type page struct {
+		url   string
+		level int
+	}
+	seenPages := map[string]bool{}
+	seenImages := map[string]bool{}
+	queue := []page{{startURL, 0}}
+	var out []imgItem
+	for len(queue) > 0 && len(seenPages) < maxPages {
+		if task != nil {
+			task.waitIfPaused()
+		}
+		p := queue[0]
+		queue = queue[1:]
+		if seenPages[p.url] {
+			continue
+		}
+		seenPages[p.url] = true
+		data, ctype, finalURL, err := fetch(p.url, "", 20*time.Second)
+		if err != nil {
+			log(fmt.Sprintf("页面打开失败 %s (%v)", p.url, err))
+			continue
+		}
+		if ctype != "" && !strings.Contains(ctype, "html") {
+			if strings.HasPrefix(ctype, "image/") && !seenImages[finalURL] {
+				seenImages[finalURL] = true
+				out = append(out, imgItem{URL: finalURL})
+			}
+			continue
+		}
+		htmlText := decodeHTML(data, ctype)
+		imgs, links := parsePageImages(htmlText)
+		pageTags := extractPageTags(htmlText)
+		pageSub, hasSub := "", false
+		if len(pageTags) > 0 {
+			pageSub, hasSub = startHost+"/"+pageTags[0], true
+			log(fmt.Sprintf("页面标签：%s → 目录 %s", strings.Join(pageTags, ", "), pageSub))
+		}
+		found := 0
+		for _, raw := range imgs {
+			raw = strings.TrimSpace(raw)
+			if raw == "" || strings.HasPrefix(raw, "data:") || strings.HasPrefix(raw, "blob:") {
+				continue
+			}
+			abs := resolveURL(finalURL, raw)
+			if u, err := url.Parse(abs); err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+				continue
+			}
+			if !seenImages[abs] {
+				seenImages[abs] = true
+				out = append(out, imgItem{URL: abs, Referer: finalURL, Sub: pageSub, HasSub: hasSub})
+				found++
+			}
+		}
+		log(fmt.Sprintf("页面 %s 找到 %d 张新图片", finalURL, found))
+		if p.level < depth {
+			for _, href := range links {
+				abs := resolveURL(finalURL, strings.TrimSpace(href))
+				u, err := url.Parse(abs)
+				if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host != startHost {
+					continue
+				}
+				if imageExts[strings.ToLower(filepath.Ext(u.Path))] {
+					continue
+				}
+				clean := strings.Split(abs, "#")[0]
+				if !seenPages[clean] {
+					queue = append(queue, page{clean, p.level + 1})
+				}
+			}
+		}
+	}
+	return out
+}
+
+// ---------------------------------------------------------------- 分类数据源
+
+func num(v any) float64 { f, _ := v.(float64); return f }
+
+func wallhaven(preset *Category, keyword, sorting string, count, minSizeKB int, log func(string), tiers map[int]bool) ([]imgItem, error) {
+	q, cats := keyword, "111"
+	if preset != nil {
+		if q == "" {
+			q = preset.Q
+		}
+		cats = preset.Categories
+	}
+	if sorting == "" {
+		sorting = "relevance"
+	}
+	var results []imgItem
+	maxPage := 20
+	if count > 500 {
+		maxPage = 200
+	}
+	for page := 1; len(results) < count && page <= maxPage; page++ {
+		params := url.Values{"q": {q}, "categories": {cats}, "purity": {"100"}, "sorting": {sorting}, "page": {strconv.Itoa(page)}}
+		data, _, _, err := fetch("https://wallhaven.cc/api/v1/search?"+params.Encode(), "", 15*time.Second)
+		if err != nil {
+			return nil, err
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(data, &payload); err != nil {
+			return nil, err
+		}
+		items, _ := payload["data"].([]any)
+		if len(items) == 0 {
+			break
+		}
+		for _, raw := range items {
+			it, _ := raw.(map[string]any)
+			if minSizeKB > 0 && num(it["file_size"]) < float64(minSizeKB*1024) {
+				continue
+			}
+			if !resolutionOK(int(num(it["dimension_x"])), int(num(it["dimension_y"])), it["dimension_x"] != nil, tiers) {
+				continue
+			}
+			if path, _ := it["path"].(string); path != "" {
+				results = append(results, imgItem{URL: path, Referer: "https://wallhaven.cc/"})
+			}
+			if len(results) >= count {
+				break
+			}
+		}
+		meta, _ := payload["meta"].(map[string]any)
+		log(fmt.Sprintf("Wallhaven 第 %d 页，共 %v 张，已选 %d/%d", page, meta["total"], len(results), count))
+		if lp := int(num(meta["last_page"])); lp > 0 && page >= lp {
+			break
+		}
+	}
+	return results, nil
+}
+
+func openverse(preset *Category, keyword string, count, minSizeKB int, log func(string), tiers map[int]bool) ([]imgItem, error) {
+	q := keyword
+	if q == "" && preset != nil {
+		q = preset.Query
+	}
+	var results []imgItem
+	maxPage := 10
+	if count > 500 {
+		maxPage = 100
+	}
+	for page := 1; len(results) < count && page <= maxPage; page++ {
+		params := url.Values{"q": {q}, "page_size": {"50"}, "page": {strconv.Itoa(page)}, "license_type": {"all"}, "filter_dead": {"false"}}
+		data, _, _, err := fetch("https://api.openverse.org/v1/images/?"+params.Encode(), "", 15*time.Second)
+		if err != nil {
+			return nil, err
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(data, &payload); err != nil {
+			return nil, err
+		}
+		items, _ := payload["results"].([]any)
+		if len(items) == 0 {
+			break
+		}
+		for _, raw := range items {
+			it, _ := raw.(map[string]any)
+			u, _ := it["url"].(string)
+			if u == "" {
+				continue
+			}
+			if minSizeKB > 0 && num(it["filesize"]) < float64(minSizeKB*1024) {
+				continue
+			}
+			if !resolutionOK(int(num(it["width"])), int(num(it["height"])), it["width"] != nil, tiers) {
+				continue
+			}
+			results = append(results, imgItem{URL: u, Referer: "https://openverse.org/"})
+			if len(results) >= count {
+				break
+			}
+		}
+		log(fmt.Sprintf("Openverse 第 %d 页，已选 %d/%d", page, len(results), count))
+		if pc := int(num(payload["page_count"])); pc > 0 && page >= pc {
+			break
+		}
+	}
+	return results, nil
+}
+
+func commons(preset *Category, keyword string, count, minSizeKB int, log func(string), tiers map[int]bool) ([]imgItem, error) {
+	q := keyword
+	if q == "" && preset != nil {
+		q = preset.Query
+	}
+	var results []imgItem
+	maxOffset := 500
+	if count > 500 {
+		maxOffset = 5000
+	}
+	for offset := 0; len(results) < count && offset < maxOffset; {
+		params := url.Values{
+			"action": {"query"}, "format": {"json"}, "generator": {"search"},
+			"gsrsearch": {q + " filetype:bitmap"}, "gsrnamespace": {"6"},
+			"gsrlimit": {"50"}, "gsroffset": {strconv.Itoa(offset)},
+			"prop": {"imageinfo"}, "iiprop": {"url|size|mime"}, "iiurlwidth": {"1920"},
+		}
+		data, _, _, err := fetch("https://commons.wikimedia.org/w/api.php?"+params.Encode(), "", 15*time.Second)
+		if err != nil {
+			return nil, err
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(data, &payload); err != nil {
+			return nil, err
+		}
+		query, _ := payload["query"].(map[string]any)
+		pages, _ := query["pages"].(map[string]any)
+		if len(pages) == 0 {
+			break
+		}
+		for _, raw := range pages {
+			p, _ := raw.(map[string]any)
+			infos, _ := p["imageinfo"].([]any)
+			if len(infos) == 0 {
+				continue
+			}
+			ii, _ := infos[0].(map[string]any)
+			mime, _ := ii["mime"].(string)
+			if mime != "image/jpeg" && mime != "image/png" && mime != "image/webp" {
+				continue
+			}
+			if minSizeKB > 0 && num(ii["size"]) < float64(minSizeKB*1024) {
+				continue
+			}
+			if !resolutionOK(int(num(ii["width"])), int(num(ii["height"])), ii["width"] != nil, tiers) {
+				continue
+			}
+			u, _ := ii["thumburl"].(string)
+			if u == "" {
+				u, _ = ii["url"].(string)
+			}
+			if u != "" {
+				results = append(results, imgItem{URL: u, Referer: "https://commons.wikimedia.org/"})
+			}
+			if len(results) >= count {
+				break
+			}
+		}
+		log(fmt.Sprintf("Wikimedia Commons 已选 %d/%d", len(results), count))
+		cont, _ := payload["continue"].(map[string]any)
+		next, ok := cont["gsroffset"].(float64)
+		if !ok {
+			break
+		}
+		offset = int(next)
+	}
+	return results, nil
+}
+
+func collectFromCategory(preset *Category, keyword, sorting string, count, minSizeKB int, log func(string), tiers map[int]bool) []imgItem {
+	sources := []struct {
+		name string
+		fn   func() ([]imgItem, error)
+	}{
+		{"Wallhaven", func() ([]imgItem, error) { return wallhaven(preset, keyword, sorting, count, minSizeKB, log, tiers) }},
+		{"Openverse", func() ([]imgItem, error) { return openverse(preset, keyword, count, minSizeKB, log, tiers) }},
+		{"Wikimedia Commons", func() ([]imgItem, error) { return commons(preset, keyword, count, minSizeKB, log, tiers) }},
+	}
+	for _, s := range sources {
+		log(fmt.Sprintf("正在从 %s 搜索…", s.name))
+		results, err := s.fn()
+		if err != nil {
+			log(fmt.Sprintf("%s 不可用（%v），换下一个数据源", s.name, err))
+			continue
+		}
+		if len(results) > 0 {
+			log(fmt.Sprintf("使用数据源 %s，找到 %d 张", s.name, len(results)))
+			return results
+		}
+		log(fmt.Sprintf("%s 没有结果，换下一个数据源", s.name))
+	}
+	return nil
+}
+
+func safeFilename(rawURL, ctype string) string {
+	path := rawURL
+	if u, err := url.Parse(rawURL); err == nil {
+		if p, err := url.PathUnescape(u.Path); err == nil {
+			path = p
+		} else {
+			path = u.Path
+		}
+	}
+	name := filepath.Base(path)
+	if name == "." || name == "/" || name == "" {
+		name = "image"
+	}
+	name = cleanTagRe.ReplaceAllString(name, "_")
+	ext := strings.ToLower(filepath.Ext(name))
+	root := strings.TrimSuffix(name, filepath.Ext(name))
+	if !imageExts[ext] {
+		ext = contentTypeExt[ctype]
+		if ext == "" {
+			ext = ".jpg"
+		}
+		if root == "" {
+			root = "image"
+		}
+		name = root + ext
+	}
+	if len(name) > 120 {
+		name = name[:100] + ext
+	}
+	return name
+}
+
+func main() {
+	host := flag.String("host", "127.0.0.1", "监听地址")
+	port := flag.Int("port", 8765, "端口")
+	flag.Parse()
+	if v := os.Getenv("IMAGE_SCRAPER_CONFIG"); v != "" {
+		configPath = v
+	} else {
+		exe, _ := os.Executable()
+		configPath = filepath.Join(filepath.Dir(exe), "config.json")
+	}
+	cfg = loadConfig()
+	_ = os.MkdirAll(cfg.SaveDir, 0o755)
+	go schedulerLoop()
+	go resumePending()
+	go tgBotLoop()
+	addr := fmt.Sprintf("%s:%d", *host, *port)
+	fmt.Printf("Alicloud采集工具已启动: http://%s\n保存目录: %s\n", addr, cfg.SaveDir)
+	server := &http.Server{Addr: addr, Handler: http.HandlerFunc(handle)}
+	if err := server.ListenAndServe(); err != nil {
+		fmt.Println("已停止:", err)
+	}
+}

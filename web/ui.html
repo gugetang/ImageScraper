@@ -1,0 +1,750 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>__SITE_NAME__</title>
+<style>
+*{box-sizing:border-box}body{font-family:system-ui,-apple-system,sans-serif;
+background:#14161a;color:#e8eaed;margin:0;padding:20px}
+.wrap{max-width:1080px;margin:0 auto}h1{font-size:22px;margin:4px 0 16px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.sysBar{cursor:pointer;display:flex;justify-content:space-between;
+align-items:center}
+.sysBar b{font-size:15px;color:#9db4d8}
+.sysArrow{color:#9aa3ad;transition:transform .2s}
+.grid.sysOpen .sysArrow{transform:rotate(180deg)}
+.grid .sysCard{display:none}
+.grid.sysOpen .sysCard{display:block}
+@media(max-width:820px){.grid{grid-template-columns:1fr}
+body{padding:12px}h1{font-size:19px;margin-bottom:12px}
+.card{padding:12px}.card h2{font-size:14px}
+.row{flex-wrap:wrap}.row>div{flex:1 1 42%;min-width:130px}
+input,select,textarea{font-size:16px;padding:10px}
+button{padding:12px 16px;font-size:15px}
+.chip{padding:8px 12px;font-size:13px}
+.gallery{gap:8px}
+.gallery figcaption{font-size:10px;padding:5px 6px}
+.task{padding:12px}.logs{font-size:11px;max-height:110px}
+.check{font-size:14px;padding:4px 0}}
+@media(max-width:820px){.catRow{flex-wrap:nowrap;gap:6px}
+.catRow>div{flex:1 1 0;min-width:0}
+.catRow label{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
+@media(max-width:480px){.row>div{flex:1 1 100%}
+.catRow>div{flex:1 1 0;min-width:0}
+.gallery{grid-template-columns:repeat(auto-fill,minmax(min(var(--thumb-w,150px),42vw),1fr))}}
+.card{background:#1e2126;border:1px solid #2c3038;border-radius:12px;padding:16px}
+.card h2{font-size:15px;margin:0 0 12px;color:#9db4d8}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+.chip{padding:7px 14px;border:1px solid #3a3f47;border-radius:999px;cursor:pointer;
+font-size:14px;background:#14161a}
+.chip.on{background:#4f8cff;border-color:#4f8cff;color:#fff}
+#crawlCard.locked .chips{opacity:.45;pointer-events:none}
+#urlStatus{margin-top:6px;font-size:13px;line-height:1.9;word-break:break-all}
+#urlStatus .uPending{color:#8a919c}
+#urlStatus .uActive{color:#2ecc71;font-weight:600}
+#urlStatus .uDone{color:#4f8cff}
+#crawlCard.locked input:disabled,#crawlCard.locked select:disabled,#crawlCard.locked textarea:disabled,#crawlCard.locked button:disabled{opacity:.45;cursor:not-allowed}
+label{display:block;font-size:12px;color:#9aa3ad;margin:10px 0 4px}
+input,select,textarea{width:100%;padding:9px;border:1px solid #3a3f47;border-radius:8px;
+background:#14161a;color:#e8eaed;font-size:14px}
+.row{display:flex;gap:10px}.row>div{flex:1}
+button{padding:10px 18px;border:0;border-radius:8px;background:#4f8cff;color:#fff;
+font-size:14px;cursor:pointer;margin-top:14px}
+button.ghost{background:#2c3038}button:active{opacity:.85}
+.check{display:flex;align-items:center;gap:8px;font-size:13px;color:#c9d1d9;margin-top:12px}
+.check input{width:auto}
+.check input[type=checkbox]{appearance:none;-webkit-appearance:none;
+width:40px;height:22px;border-radius:999px;background:#3a3f47;
+position:relative;cursor:pointer;transition:background .2s;flex:0 0 auto;
+margin:0}
+.check input[type=checkbox]::after{content:'';position:absolute;top:3px;
+left:3px;width:16px;height:16px;border-radius:50%;background:#e8eaed;
+transition:left .2s}
+.check input[type=checkbox]:checked{background:#4f8cff}
+.check input[type=checkbox]:checked::after{left:21px}
+.check input[type=checkbox]:disabled{opacity:.45;cursor:not-allowed}
+.card .check{justify-content:space-between;flex-direction:row-reverse}
+.mselPanel .check{justify-content:flex-start;flex-direction:row}
+.task{background:#1e2126;border:1px solid #2c3038;border-radius:12px;padding:14px 16px;margin-top:12px}
+.bar{height:8px;background:#2c3038;border-radius:99px;overflow:hidden;margin:8px 0}
+.bar i{display:block;height:100%;background:#4f8cff;transition:width .4s}
+.logs{font-family:ui-monospace,monospace;font-size:12px;color:#9aa3ad;
+max-height:130px;overflow:auto;white-space:pre-wrap;margin-top:8px}
+.badge{font-size:12px;padding:2px 8px;border-radius:99px;background:#2c3038}
+.badge.run{background:#8a6d1a}.badge.done{background:#1d5c38}.badge.fail{background:#7a2b27}
+.gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(var(--thumb-w,150px),1fr));gap:10px;margin-top:12px}
+.gallery figure{margin:0;background:#1e2126;border:1px solid #2c3038;border-radius:10px;overflow:hidden;position:relative}
+.gallery figure.sel{border-color:#4f8cff;box-shadow:0 0 0 2px #4f8cff inset}
+.gallery .pick{position:absolute;top:6px;left:6px;width:18px;height:18px;z-index:2;cursor:pointer}
+.gallery img{width:100%;height:var(--thumb-h,110px);object-fit:cover;display:block;background:#0d0f12}
+.gallery figcaption{font-size:11px;color:#9aa3ad;padding:6px 8px;white-space:nowrap;
+overflow:hidden;text-overflow:ellipsis}
+.hint{font-size:12px;color:#7d8590;margin-top:8px;line-height:1.6}
+.sec{font-size:14px;font-weight:600;color:#9db4d8;margin:18px 0 10px;padding-top:14px;border-top:1px solid #2c3038}
+.sec:first-of-type{margin-top:4px;padding-top:0;border-top:0}
+.msel{position:relative}
+.mselBtn{width:100%;margin:0;padding:9px;text-align:left;background:#14161a;
+border:1px solid #3a3f47;color:#e8eaed;font-size:14px;white-space:nowrap;
+overflow:hidden;text-overflow:ellipsis}
+.mselPanel{display:none;position:absolute;z-index:30;top:calc(100% + 4px);
+left:0;right:0;background:#1c1f24;border:1px solid #3a3f47;border-radius:8px;
+padding:4px 12px 10px;box-shadow:0 8px 24px rgba(0,0,0,.5)}
+.mselPanel.open{display:flex;flex-wrap:wrap;gap:6px 14px}
+.mselPanel .check{margin:4px 0;cursor:pointer;white-space:nowrap}
+header{position:fixed;top:0;left:0;right:0;z-index:40;background:#14161a;
+border-bottom:1px solid #2c3038;padding:12px 20px}
+header h1{max-width:1080px;margin:0 auto}
+header h1{margin:0}
+footer{position:fixed;left:0;right:0;bottom:0;z-index:40;
+background:#14161a;border-top:1px solid #2c3038;text-align:center;
+color:#7d8590;font-size:12px;padding:10px 12px;line-height:1.6}
+body{padding-top:76px;padding-bottom:64px}
+
+body.light{background:#f4f6f8;color:#1c2128}
+body.light header,body.light footer{background:#fff;border-color:#dde2e8}
+body.light .card,body.light .task{background:#fff;border-color:#dde2e8}
+body.light .card h2,body.light .sec,body.light .sysBar b{color:#2f5fb3}
+body.light .sec{border-color:#e3e8ee}
+body.light input,body.light select,body.light textarea,body.light .chip,
+body.light .mselBtn{background:#fff;border-color:#c9d2dc;color:#1c2128}
+body.light .chip.on{background:#4f8cff;border-color:#4f8cff;color:#fff}
+body.light label,body.light .hint,body.light .gallery figcaption{color:#66707c}
+body.light .check{color:#333a44}
+body.light button.ghost{background:#e8edf2;color:#1c2128}
+body.light .mselPanel{background:#fff;border-color:#c9d2dc;box-shadow:0 8px 24px rgba(0,0,0,.15)}
+body.light .bar{background:#e3e8ee}
+body.light .logs{background:#f4f6f8;color:#444c56}
+body.light .gallery figure{background:#fff;border-color:#dde2e8}
+body.light .gallery img{background:#eef1f4}
+body.light #toast{background:#1c2128}
+header{display:flex;align-items:center;justify-content:space-between}
+#themeBtn{margin:0;padding:7px 14px}
+
+.taskTabs{display:flex;gap:4px;flex-wrap:nowrap;overflow-x:auto}
+.taskTab{margin:0;padding:8px 14px;background:#2c3038;color:#9aa3ad;border-radius:10px 10px 0 0;font-size:13px;max-width:220px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.taskTab.on{background:#1e2126;color:#e8eaed;border:1px solid #2c3038;border-bottom:0}
+body.light .taskTab{background:#e8edf2;color:#66707c}
+body.light .taskTab.on{background:#fff;color:#1c2128;border-color:#dde2e8}
+
+.taskListBox{background:#1e2126;border:1px solid #2c3038;border-radius:12px;overflow:hidden}
+body.light .taskListBox{background:#fff;border-color:#dde2e8}
+.taskItem{display:flex;align-items:center;gap:10px;padding:11px 14px;border-bottom:1px solid #2c3038;cursor:pointer;font-size:14px}
+body.light .taskItem{border-color:#eef1f4}
+.taskItem:last-child{border-bottom:0}
+.taskItem.on{background:#26324a}
+body.light .taskItem.on{background:#eaf1fe}
+#toast{position:fixed;bottom:64px;left:50%;transform:translateX(-50%);background:#2c3038;
+color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
+</style></head><body><div class="wrap">
+<header><h1>__SITE_NAME__</h1><button class="ghost" id="themeBtn" onclick="toggleTheme()">亮色</button></header>
+<div class="grid">
+  <div class="card" id="crawlCard" style="grid-column:1/-1">
+    <div class="sec">分类管理</div>
+    <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap">
+      <button class="ghost" style="margin:0;padding:6px 14px" onclick="selectAllCats(true)">全选</button>
+      <button class="ghost" style="margin:0;padding:6px 14px" onclick="selectAllCats(false)">清空</button>
+      <button class="ghost" style="margin:0;padding:6px 14px" id="editCatsBtn" onclick="toggleEditCats()">编辑分类</button>
+      <span class="hint" id="catHint" style="margin:0"></span>
+    </div>
+    <div class="chips" id="cats"></div>
+    <div class="row catRow">
+      <div><label>临时关键词</label>
+        <input id="keyword" placeholder="如 sunset, girl, nature"></div>
+      <div><label>每个分类数量（0=不限制）</label><input id="count" type="number" value="24" min="0" placeholder="不限制"></div>
+      <div><label>排序</label><select id="sorting">
+        <option value="">默认</option><option value="relevance">相关</option>
+        <option value="toplist">热门</option><option value="random">随机</option>
+        <option value="date_added">最新</option></select></div>
+    </div>
+    <div class="sec">图片设置</div>
+    <div class="row">
+      <div><label>最小大小（0=不限制）</label><div style="display:flex;gap:6px">
+        <input id="minsize" type="number" value="0" min="0" step="any">
+        <select id="minsizeUnit" style="width:76px;flex:0 0 auto">
+          <option value="KB">KB</option><option value="MB">MB</option>
+        </select></div></div>
+      <div><label>最大大小（0=不限制）</label><div style="display:flex;gap:6px">
+        <input id="maxsize" type="number" value="0" min="0" step="any">
+        <select id="maxsizeUnit" style="width:76px;flex:0 0 auto">
+          <option value="KB">KB</option><option value="MB" selected>MB</option>
+        </select></div></div>
+      <div class="msel"><label>图片格式</label><button type="button" class="mselBtn" onclick="toggleMsel(event,'extPanel')">不限 ▾</button><div class="mselPanel" id="extPanel"><label class="check"><input type="checkbox" class="extPick" value="jpg" onchange="mselLabel('extPanel')"> JPG</label><label class="check"><input type="checkbox" class="extPick" value="png" onchange="mselLabel('extPanel')"> PNG</label><label class="check"><input type="checkbox" class="extPick" value="webp" onchange="mselLabel('extPanel')"> WebP</label><label class="check"><input type="checkbox" class="extPick" value="gif" onchange="mselLabel('extPanel')"> GIF</label><label class="check"><input type="checkbox" class="extPick" value="avif" onchange="mselLabel('extPanel')"> AVIF</label><label class="check"><input type="checkbox" class="extPick" value="bmp" onchange="mselLabel('extPanel')"> BMP</label><label class="check"><input type="checkbox" class="extPick" value="svg" onchange="mselLabel('extPanel')"> SVG</label><label class="check"><input type="checkbox" class="extPick" value="ico" onchange="mselLabel('extPanel')"> ICO</label><label class="check"><input type="checkbox" class="extPick" value="tiff" onchange="mselLabel('extPanel')"> TIFF</label></div></div>
+      <div class="msel"><label>画质</label><button type="button" class="mselBtn" onclick="toggleMsel(event,'resPanel')">不限 ▾</button><div class="mselPanel" id="resPanel"><label class="check"><input type="checkbox" class="resPick" value="1280x720" onchange="mselLabel('resPanel')"> HD 1280×720</label><label class="check"><input type="checkbox" class="resPick" value="1920x1080" onchange="mselLabel('resPanel')"> Full HD 1920×1080</label><label class="check"><input type="checkbox" class="resPick" value="2560x1440" onchange="mselLabel('resPanel')"> 2K 2560×1440</label><label class="check"><input type="checkbox" class="resPick" value="3840x2160" onchange="mselLabel('resPanel')"> 4K 3840×2160</label></div></div>
+      <div class="msel"><label>图片方向</label><button type="button" class="mselBtn" onclick="toggleMsel(event,'orientPanel')">不限 ▾</button><div class="mselPanel" id="orientPanel"><label class="check"><input type="checkbox" class="orientPick" value="landscape" onchange="mselLabel('orientPanel')"> 横屏</label><label class="check"><input type="checkbox" class="orientPick" value="portrait" onchange="mselLabel('orientPanel')"> 竖屏</label></div></div>
+    </div>
+    <div class="sec">采集管理</div>
+    <label>网址（每行一个）</label>
+    <textarea id="url" rows="2" placeholder="https://example.com/gallery"></textarea>
+    <div id="urlStatus"></div>
+    <div class="row">
+      <div><label>采集模式</label>
+        <select id="depth">
+          <option value="0">只采集当前页面</option>
+          <option value="1">当前页面 + 子链接 1 层</option>
+          <option value="2">当前页面 + 子链接 2 层</option>
+          <option value="3">当前页面 + 子链接 3 层</option>
+          <option value="all">整站所有页面（全部图片）</option></select></div>
+      <div><label>多网址方式</label>
+        <select id="urlMode">
+          <option value="seq">轮流采集</option>
+          <option value="par">同时采集</option></select></div>
+      <div><label>失败重试次数</label><input id="retryCount" type="number" value="10" min="0" max="50"></div>
+      <div><label>采集频率（如 300s/100次）</label><input id="freq" placeholder="300s/100次，空=不限"></div>
+      <div><label>采集间隔（0=不限速）</label><div style="display:flex;gap:6px">
+        <input id="interval" type="number" value="0" min="0" step="any">
+        <select id="intervalUnit" style="width:76px;flex:0 0 auto">
+          <option value="1">秒</option><option value="3600">时</option>
+          <option value="86400">天</option>
+        </select></div></div>
+    </div>
+    <div style="display:flex;gap:8px;align-items:center;margin-top:12px;flex-wrap:wrap">
+      <label style="margin:0">定时采集</label>
+      <label class="check" style="margin:0 0 0 auto">
+        <input type="checkbox" id="schedEnabled"></label>
+      <select id="schedFreq" style="width:auto;margin:0">
+        <option value="hourly">每小时</option>
+        <option value="daily" selected>每天</option>
+        <option value="weekly">每周</option></select>
+      <select id="schedWeekday" style="width:auto;margin:0">
+        <option value="0">周一</option><option value="1">周二</option>
+        <option value="2">周三</option><option value="3">周四</option>
+        <option value="4">周五</option><option value="5">周六</option>
+        <option value="6">周日</option></select>
+      <select id="schedHour" style="width:auto;margin:0"><option value="00">00时</option><option value="01">01时</option><option value="02">02时</option><option value="03">03时</option><option value="04">04时</option><option value="05">05时</option><option value="06">06时</option><option value="07">07时</option><option value="08" selected>08时</option><option value="09">09时</option><option value="10">10时</option><option value="11">11时</option><option value="12">12时</option><option value="13">13时</option><option value="14">14时</option><option value="15">15时</option><option value="16">16时</option><option value="17">17时</option><option value="18">18时</option><option value="19">19时</option><option value="20">20时</option><option value="21">21时</option><option value="22">22时</option><option value="23">23时</option></select>
+      <select id="schedMinute" style="width:auto;margin:0"><option value="00">00分</option><option value="01">01分</option><option value="02">02分</option><option value="03">03分</option><option value="04">04分</option><option value="05">05分</option><option value="06">06分</option><option value="07">07分</option><option value="08">08分</option><option value="09">09分</option><option value="10">10分</option><option value="11">11分</option><option value="12">12分</option><option value="13">13分</option><option value="14">14分</option><option value="15">15分</option><option value="16">16分</option><option value="17">17分</option><option value="18">18分</option><option value="19">19分</option><option value="20">20分</option><option value="21">21分</option><option value="22">22分</option><option value="23">23分</option><option value="24">24分</option><option value="25">25分</option><option value="26">26分</option><option value="27">27分</option><option value="28">28分</option><option value="29">29分</option><option value="30">30分</option><option value="31">31分</option><option value="32">32分</option><option value="33">33分</option><option value="34">34分</option><option value="35">35分</option><option value="36">36分</option><option value="37">37分</option><option value="38">38分</option><option value="39">39分</option><option value="40">40分</option><option value="41">41分</option><option value="42">42分</option><option value="43">43分</option><option value="44">44分</option><option value="45">45分</option><option value="46">46分</option><option value="47">47分</option><option value="48">48分</option><option value="49">49分</option><option value="50">50分</option><option value="51">51分</option><option value="52">52分</option><option value="53">53分</option><option value="54">54分</option><option value="55">55分</option><option value="56">56分</option><option value="57">57分</option><option value="58">58分</option><option value="59">59分</option></select>
+      <button class="ghost" style="margin:0;padding:8px 16px" id="schedSave" onclick="saveSchedule()">保存定时</button>
+      <span class="hint" id="schedHint" style="margin:0"></span>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:nowrap;overflow-x:auto">
+    <button id="startBtn" style="white-space:nowrap" onclick="crawl()">测试采集</button>
+    <button class="ghost" id="queueBtn" style="white-space:nowrap" onclick="queueCrawl()">添加任务</button>
+    <button class="ghost" id="modifyBtn" style="display:none;white-space:nowrap" onclick="modifySelected()">修改任务</button>
+    <button class="ghost" id="pauseBtn" style="white-space:nowrap" onclick="togglePauseLatest()">暂停采集</button>
+    <button class="ghost" id="clearBtn" style="display:none;white-space:nowrap" onclick="clearSelected()">清空任务</button>
+    <button class="ghost" id="deleteBtn" style="display:none;white-space:nowrap;color:#e74c3c" onclick="deleteSelected()">删除任务</button>
+    </div>
+    <div class="sec">任务列表</div>
+    <div id="taskList"></div>
+    <div class="sec">采集状态</div>
+    <div id="tasks"><div class="hint">暂无任务</div></div>
+  </div>
+  <div class="card sysBar" style="grid-column:1/-1"
+    onclick="document.querySelector('.grid').classList.toggle('sysOpen')">
+    <b>系统设置</b><span class="sysArrow">▾</span></div>
+  <div class="card sysCard"><h2>保存设置</h2>
+    <label>本地保存目录</label><input id="saveDir">
+    <label class="check"><input type="checkbox" id="subdir"> 按分类 / 网站分子目录保存</label>
+    <label class="check"><input type="checkbox" id="dedupe"> 去重：跳过已下载图片（重启服务也有效）</label>
+    <label>下载并发数（1-64，越大越快，也越容易被对方限流）</label>
+    <input id="concurrency" type="number" value="8" min="1" max="64">
+    <label>站点名称</label>
+    <input id="siteName" placeholder="Alicloud采集工具">
+    <label>UI 登录用户名</label>
+    <input id="uiUsername" placeholder="admin">
+    <label>UI 登录密码（公网暴露时建议设置）</label>
+    <input id="uiPassword" type="password" placeholder="留空不修改">
+    <button class="ghost" onclick="saveSettings()">保存设置</button>
+    <button class="ghost" onclick="clearUiPassword()">清除 UI 密码</button>
+    <div class="hint" id="configPathHint"></div>
+  </div>
+  <div class="card sysCard" id="olCard"><h2>OpenList 设置
+    <label class="check" style="float:right;margin:0;font-weight:400">
+    <input type="checkbox" id="olEnabled" checked onchange="toggleOpenList()"> 启用</label></h2>
+    <label>OpenList 地址</label><input id="olUrl" placeholder="https://oplist.example.com">
+    <div class="row">
+      <div><label>账号</label><input id="olUser"></div>
+      <div><label>密码</label><input id="olPass" type="password"></div>
+    </div>
+    <label>云盘远程目录</label><input id="olDir" placeholder="/images">
+    <label class="check"><input type="checkbox" id="olDelete"> 上传成功后删除本地文件</label>
+    <button class="ghost" onclick="testOpenList()">测试连接</button>
+    <button class="ghost" onclick="saveSettings()">保存设置</button>
+    <div class="hint">密码保存在服务器本地 config.json（明文，权限 600）。</div>
+    <div class="sec">Telegram 设置
+      <label class="check" style="float:right;margin:0;font-weight:400">
+      <input type="checkbox" id="tgEnabled" onchange="toggleTelegram()"> 启用</label></div>
+    <label>Bot Token（@BotFather 创建）</label>
+    <input id="tgToken" type="password" placeholder="123456:ABC-DEF...">
+    <label>Chat ID（给机器人发消息后用 @userinfobot 查询）</label>
+    <input id="tgChatId" placeholder="123456789">
+    <button class="ghost" id="tgTestBtn" onclick="testTelegram()">测试推送</button>
+    <div class="hint">任务开始 / 暂停 / 完成 / 失败推送到 Telegram，可用按钮控制。</div>
+  </div>
+</div>
+<h2 style="font-size:15px;color:#9db4d8;margin:22px 0 4px">已下载图片
+  <button class="ghost" style="margin:0 0 0 10px;padding:5px 12px" onclick="loadFiles()">刷新</button>
+  <select id="thumbSize" onchange="applyThumbSize(this.value)"
+    style="width:auto;display:inline-block;margin-left:10px;padding:5px 8px;font-size:13px">
+    <option value="s">图标：小</option><option value="m">图标：中</option>
+    <option value="l">图标：大</option><option value="xl">图标：特大</option>
+  </select></h2>
+<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
+  <button class="ghost" style="margin:0;padding:6px 14px" onclick="selectAllFiles(true)">全选</button>
+  <button class="ghost" style="margin:0;padding:6px 14px" onclick="selectAllFiles(false)">取消选择</button>
+  <button id="uploadSelBtn" style="margin:0;padding:6px 14px" onclick="uploadSelected()">上传选中到 OpenList</button>
+  <button class="ghost" style="margin:0;padding:6px 14px;color:#ff7b72" onclick="deleteSelected()">删除选中</button>
+  <span class="hint" id="selHint" style="margin:0"></span>
+</div>
+<div class="gallery" id="gallery"></div>
+<footer>
+© <span id="year"></span> AlicloudImageScraper · <a href="https://github.com/gugetang/ImageScraper" target="_blank" title="GitHub 项目地址" style="color:#9db4d8;text-decoration:none"><svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" style="vertical-align:-3px"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg> GitHub</a>
+</footer>
+</div><div id="toast"></div>
+<div id="addCatModal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);
+z-index:50;align-items:center;justify-content:center;padding:20px">
+<div style="background:#1e2126;border:1px solid #2c313a;border-radius:12px;
+max-width:380px;width:100%;padding:22px">
+<h3 style="margin:0 0 12px;font-size:16px">添加分类</h3>
+<label>分类名称</label>
+<input id="newCatName" placeholder="如：樱花" style="margin-bottom:18px">
+<div style="display:flex;gap:10px;justify-content:flex-end">
+<button class="ghost" style="margin:0" onclick="closeAddCat()">取消</button>
+<button style="margin:0" onclick="addCategory()">添加</button>
+</div></div></div>
+<div id="modal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);
+z-index:50;align-items:center;justify-content:center;padding:20px">
+<div style="background:#1e2126;border:1px solid #2c313a;border-radius:12px;
+max-width:380px;width:100%;padding:22px">
+<h3 style="margin:0 0 10px;font-size:16px">清空痕迹</h3>
+<p style="margin:0 0 18px;font-size:14px;line-height:1.6;color:#c8cdd4">
+将清除任务记录和去重索引，之前下载过的图片可以重新采集。<br>
+图片文件和设置不受影响。</p>
+<div style="display:flex;gap:10px;justify-content:flex-end">
+<button class="ghost" style="margin:0" onclick="closeModal()">取消</button>
+<button style="margin:0;background:#ff7b72" onclick="confirmClearTraces()">确认清空</button>
+</div></div></div>
+<script>
+let curCats=new Set(['scenery']);let allCats=[];let editCats=false;let hiddenCount=0;
+function toast(m){const t=document.getElementById('toast');t.textContent=m;
+t.style.display='block';setTimeout(()=>t.style.display='none',2600)}
+async function api(path,body){const r=await fetch(path,body?{method:'POST',
+headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{});
+return r.json()}
+async function loadConfig(){const c=await api('/api/config');
+document.getElementById('saveDir').value=c.save_dir;
+document.getElementById('subdir').checked=c.subdir_by_category;
+document.getElementById('concurrency').value=c.concurrency||8;
+document.getElementById('dedupe').checked=c.dedupe!==false;
+document.getElementById('olUrl').value=c.openlist.url||'';
+document.getElementById('olUser').value=c.openlist.username||'';
+document.getElementById('olPass').value=c.openlist.password||'';
+document.getElementById('siteName').value=c.site_name||'Alicloud采集工具';
+document.getElementById('uiUsername').value=c.ui_username||'admin';
+const sc=c.schedule||{};
+document.getElementById('schedEnabled').checked=!!sc.freq;
+document.getElementById('schedFreq').value=sc.freq||'daily';
+const _t=(sc.time||'08:00').split(':');
+document.getElementById('schedHour').value=_t[0].padStart(2,'0');
+document.getElementById('schedMinute').value=(_t[1]||'00').padStart(2,'0');
+document.getElementById('schedWeekday').value=sc.weekday||0;
+document.getElementById('schedHint').textContent=sc.freq?
+'已开启：'+({hourly:'每小时',daily:'每天',weekly:'每周'}[sc.freq])+
+(sc.freq==='weekly'?'周'+'一二三四五六日'[sc.weekday||0]:'')+
+' '+sc.time+' 执行':'';
+document.getElementById('uiPassword').placeholder=c.ui_password?'已设置，留空不修改':'未设置，填了保存即生效';
+document.getElementById('olDir').value=c.openlist.remote_dir||'/images';
+document.getElementById('olDelete').checked=c.openlist.delete_after_upload;
+document.getElementById('olEnabled').checked=c.openlist.enabled!==false;
+applyOlEnabled();
+const tg=c.telegram||{};
+document.getElementById('tgEnabled').checked=!!tg.enabled;
+document.getElementById('tgToken').value=tg.bot_token||'';
+document.getElementById('tgChatId').value=tg.chat_id||'';
+applyTgEnabled();
+allCats=c.categories;hiddenCount=(c.hidden_categories||[]).length;
+applyPrefs(c.ui_prefs||{});
+document.getElementById('configPathHint').textContent=
+'配置文件：'+(c.config_path||'')+'（Docker 部署需把 /data 挂卷，更新容器才不丢设置）';
+renderCats()}
+function renderCats(){const box=document.getElementById('cats');box.innerHTML='';
+allCats.forEach(cat=>{const d=document.createElement('div');
+d.className='chip'+(curCats.has(cat.key)?' on':'');
+d.textContent=cat.name;
+if(editCats){const x=document.createElement('span');x.textContent=' ×';
+x.style.cssText='color:#ff7b72;font-weight:bold';
+x.title='删除这个分类';
+x.onclick=e=>{e.stopPropagation();deleteCategory(cat)};
+d.appendChild(x)}
+d.onclick=()=>{if(curCats.has(cat.key))curCats.delete(cat.key);
+else{curCats.add(cat.key);
+if(document.getElementById('depth').value==='all')
+document.getElementById('depth').value='0'}
+renderCats()};box.appendChild(d)});
+const add=document.createElement('div');add.className='chip';
+add.style.borderStyle='dashed';add.textContent='+ 添加分类';
+add.onclick=()=>{document.getElementById('addCatModal').style.display='flex';
+document.getElementById('newCatName').focus()};
+box.appendChild(add);
+document.getElementById('catHint').textContent='已选 '+curCats.size+' / '+allCats.length+' 个分类';
+document.getElementById('editCatsBtn').textContent=editCats?'完成编辑':'编辑分类'}
+async function clearUiPassword(){
+if(!confirm('清除 UI 登录密码？清除后打开页面不再需要密码'))return;
+const r=await api('/api/config',{ui_password_clear:true});
+toast(r.ok?'UI 密码已清除':'失败：'+(r.error||''));loadConfig()}
+function toggleEditCats(){editCats=!editCats;renderCats()}
+function selectAllCats(all){curCats=all?new Set(allCats.map(c=>c.key)):new Set();
+if(all&&document.getElementById('depth').value==='all')
+document.getElementById('depth').value='0';
+renderCats()}
+document.addEventListener('change',e=>{
+if(e.target.id==='depth'&&e.target.value==='all'){
+curCats.clear();renderCats()}});
+function closeAddCat(){
+document.getElementById('addCatModal').style.display='none'}
+document.getElementById('addCatModal').addEventListener('click',e=>{
+if(e.target.id==='addCatModal')closeAddCat()});
+document.getElementById('newCatName').addEventListener('keydown',e=>{
+if(e.key==='Enter')addCategory()});
+async function addCategory(){
+const name=document.getElementById('newCatName').value.trim();
+if(!name){toast('请填分类名称');return}
+const r=await api('/api/categories',{action:'add',name:name,q:name});
+if(r.ok){toast('分类已添加');document.getElementById('newCatName').value='';
+closeAddCat();curCats.add(r.key);loadConfig()}
+else toast('失败：'+(r.error||''))}
+async function deleteCategory(cat){
+if(!confirm('删除分类「'+cat.name+'」？已下载图片不受影响'))return;
+const r=await api('/api/categories',{action:'delete',key:cat.key});
+if(r.ok){toast('已删除');curCats.delete(cat.key);loadConfig()}
+else toast('失败：'+(r.error||''))}
+async function saveSettings(){const r=await api('/api/config',{
+save_dir:document.getElementById('saveDir').value,
+subdir_by_category:document.getElementById('subdir').checked,
+concurrency:+document.getElementById('concurrency').value||8,
+dedupe:document.getElementById('dedupe').checked,
+site_name:document.getElementById('siteName').value,
+ui_username:document.getElementById('uiUsername').value,
+ui_password:document.getElementById('uiPassword').value,
+openlist:{enabled:document.getElementById('olEnabled').checked,
+url:document.getElementById('olUrl').value,
+username:document.getElementById('olUser').value,
+password:document.getElementById('olPass').value,
+remote_dir:document.getElementById('olDir').value,
+delete_after_upload:document.getElementById('olDelete').checked},
+telegram:{enabled:document.getElementById('tgEnabled').checked,
+bot_token:document.getElementById('tgToken').value,
+chat_id:document.getElementById('tgChatId').value}});
+toast(r.ok?'设置已保存':'保存失败：'+(r.error||'未知错误'))}
+function applyOlEnabled(){const on=document.getElementById('olEnabled').checked;
+document.querySelectorAll('#olCard input,#olCard button').forEach(el=>{
+if(el.id!=='olEnabled')el.disabled=!on});
+document.getElementById('uploadSelBtn').disabled=!on;
+document.getElementById('olCard').style.opacity=on?'':'0.55'}
+async function toggleOpenList(){applyOlEnabled();
+const r=await api('/api/config',{openlist:
+{enabled:document.getElementById('olEnabled').checked}});
+toast(r.ok?(document.getElementById('olEnabled').checked?
+'OpenList 已启用':'OpenList 已关闭'):'保存失败')}
+function applyTgEnabled(){const on=document.getElementById('tgEnabled').checked;
+['tgToken','tgChatId','tgTestBtn'].forEach(id=>{
+document.getElementById(id).disabled=!on})}
+async function toggleTelegram(){applyTgEnabled();
+const r=await api('/api/config',{telegram:
+{enabled:document.getElementById('tgEnabled').checked}});
+toast(r.ok?(document.getElementById('tgEnabled').checked?
+'Telegram 推送已启用':'Telegram 推送已关闭'):'保存失败')}
+async function testTelegram(){await saveSettings();
+const r=await api('/api/telegram/test',{});
+toast(r.ok?'测试推送已发送':'推送失败：'+(r.error||''))}
+async function testOpenList(){await saveSettings();
+const r=await api('/api/openlist/test',{});
+toast(r.ok?'OpenList 连接成功':'连接失败：'+(r.error||''))}
+function applyPrefs(p){
+if(Array.isArray(p.categories))curCats=new Set(p.categories);
+const set=(id,v)=>{if(v!==undefined&&v!==null)document.getElementById(id).value=v};
+set('keyword',p.keyword);set('url',p.urls);set('count',p.count);
+set('sorting',p.sorting);set('depth',p.depth);set('urlMode',p.url_mode);set('retryCount',p.retry_count);set('freq',p.freq);
+set('minsize',p.minsize);set('interval',p.interval);set('minsizeUnit',p.minsize_unit);
+set('intervalUnit',p.interval_unit);
+set('maxsize',p.maxsize);set('maxsizeUnit',p.maxsize_unit);
+if(p.ext)document.querySelectorAll('.extPick')
+.forEach(x=>x.checked=String(p.ext).split(',').includes(x.value));
+if(Array.isArray(p.resolutions))document.querySelectorAll('.resPick')
+.forEach(x=>x.checked=p.resolutions.includes(x.value));
+if(p.crawl_all)document.getElementById('depth').value='all';
+if(Array.isArray(p.orientations))document.querySelectorAll('.orientPick')
+.forEach(x=>x.checked=p.orientations.includes(x.value));
+mselLabels()}
+function collectPrefs(){return{categories:[...curCats],
+keyword:document.getElementById('keyword').value,
+urls:document.getElementById('url').value,
+count:document.getElementById('count').value,
+sorting:document.getElementById('sorting').value,
+depth:document.getElementById('depth').value,
+url_mode:document.getElementById('urlMode').value,
+retry_count:document.getElementById('retryCount').value,
+freq:document.getElementById('freq').value,
+minsize:document.getElementById('minsize').value,
+minsize_unit:document.getElementById('minsizeUnit').value,
+maxsize:document.getElementById('maxsize').value,
+maxsize_unit:document.getElementById('maxsizeUnit').value,
+ext:pickedRes('extPick').join(','),
+interval:document.getElementById('interval').value,
+interval_unit:document.getElementById('intervalUnit').value,
+resolutions:pickedRes('resPick'),
+crawl_all:document.getElementById('depth').value==='all',
+url_parallel:document.getElementById('urlMode').value==='par',
+retry_count:+document.getElementById('retryCount').value||0,
+freq:document.getElementById('freq').value.trim(),
+orientations:pickedRes('orientPick'),
+}}
+let prefsTimer=null;
+function savePrefs(){clearTimeout(prefsTimer);
+prefsTimer=setTimeout(()=>api('/api/config',{ui_prefs:collectPrefs()}),600)}
+document.addEventListener('change',e=>{
+if(e.target.closest('.card'))savePrefs()});
+function toggleMsel(e,id){e.stopPropagation();
+document.querySelectorAll('.mselPanel').forEach(p=>{
+if(p.id!==id)p.classList.remove('open')});
+document.getElementById(id).classList.toggle('open')}
+document.addEventListener('click',e=>{
+if(!e.target.closest('.msel'))
+document.querySelectorAll('.mselPanel.open')
+.forEach(p=>p.classList.remove('open'))});
+function mselLabel(id){const p=document.getElementById(id);
+const names=[...p.querySelectorAll('input:checked')]
+.map(x=>x.parentNode.textContent.trim());
+const btn=p.previousElementSibling;
+btn.textContent=(names.length?
+names.map(n=>n.replace(/\s*\d+×\d+$/,'')).join('、'):'不限')+' ▾';
+btn.title=names.length?names.join('、'):'不限'}
+function mselLabels(){['extPanel','resPanel','orientPanel']
+.forEach(mselLabel)}
+function pickedRes(cls){return [...document.querySelectorAll('.'+cls+':checked')]
+.map(x=>x.value)}
+function minSizeKb(inputId,unitId){
+const v=parseFloat(document.getElementById(inputId).value)||0;
+return Math.round(document.getElementById(unitId).value==='MB'?v*1024:v)}
+function fmtSize(kb){return kb>=1024?(kb/1024).toFixed(1)+'MB':kb+'KB'}
+function crawlBody(){
+const keyword=document.getElementById('keyword').value.trim();
+const urls=document.getElementById('url').value.split('\n')
+.map(s=>s.trim()).filter(Boolean);
+return{keyword:keyword,urls:urls,body:{
+categories:[...curCats],keyword:keyword,urls:urls,
+count:document.getElementById('count').value===''?null:
++document.getElementById('count').value,
+depth:document.getElementById('depth').value==='all'?0:
++document.getElementById('depth').value,
+sorting:document.getElementById('sorting').value,
+min_size_kb:minSizeKb('minsize','minsizeUnit'),
+max_size_kb:minSizeKb('maxsize','maxsizeUnit'),
+resolutions:pickedRes('resPick'),
+ext:pickedRes('extPick').join(','),
+crawl_all:document.getElementById('depth').value==='all',
+orientations:pickedRes('orientPick'),
+interval:(+document.getElementById('interval').value||0)*+document.getElementById('intervalUnit').value,
+url_parallel:document.getElementById('urlMode').value==='par',
+retry_count:+document.getElementById('retryCount').value||0,
+freq:document.getElementById('freq').value.trim(),
+}}}
+async function crawl(){
+const test=lastTasks.find(t=>t.body&&t.body.test_only&&
+(t.status==='running'||t.status==='paused'));
+if(test){taskControl(test.id,test.status==='paused'?'resume':'pause');return}
+const{keyword,urls,body}=crawlBody();body.test_only=true;
+if(!curCats.size&&!keyword&&!urls.length){
+toast('请选择分类、填关键词或填网址');return}
+const r=await api('/api/crawl',body);
+toast(r.ok?'测试采集开始（不下载不上传）':'失败：'+(r.error||''));loadTasks()}
+function clearDefaultForm(){
+curCats=new Set();renderCats();
+['keyword','url','count','freq'].forEach(i=>document.getElementById(i).value='');
+document.querySelectorAll('.extPick,.resPick,.orientPick')
+.forEach(x=>x.checked=false);mselLabels();savePrefs()}
+async function queueCrawl(){
+const{keyword,urls,body}=crawlBody();
+if(!curCats.size&&!keyword&&!urls.length){
+toast('请选择分类、填关键词或填网址');return}
+const r=await api('/api/crawl',body);
+toast(r.ok?'已添加任务，立即执行':'失败：'+(r.error||''));
+if(r.ok)clearDefaultForm();loadTasks()}
+async function saveSchedule(){
+const freq=document.getElementById('schedEnabled').checked?
+document.getElementById('schedFreq').value:'';
+const{keyword,urls,body}=crawlBody();
+if(freq&&!curCats.size&&!keyword&&!urls.length){
+toast('先选分类、填关键词或网址，再保存定时');return}
+const r=await api('/api/schedule',{freq:freq,
+time:document.getElementById('schedHour').value+':'+document.getElementById('schedMinute').value,
+weekday:+document.getElementById('schedWeekday').value,crawl:body});
+toast(r.ok?(freq?'定时已保存，按当前采集设置执行':'定时已关闭')
+:'失败：'+(r.error||''));loadConfig()}
+function esc(s){return s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+
+let crawlLocked=null;
+function lockCrawlSettings(lock){
+  if(crawlLocked===lock)return;crawlLocked=lock;
+  const card=document.getElementById('crawlCard');if(!card)return;
+  card.classList.toggle('locked',lock);
+  card.querySelectorAll('input,select,textarea,button').forEach(el=>{
+    if(el.id==='pauseBtn'||el.id==='queueBtn'||el.id==='modifyBtn'||el.id.startsWith('sched'))return;
+    el.disabled=lock;});
+  if(lock)document.querySelectorAll('.mselPanel.open').forEach(p=>p.classList.remove('open'));
+}
+
+function renderUrlStatus(act){
+  const box=document.getElementById('urlStatus');if(!box)return;
+  if(!act||!act.urls||!act.urls.length){box.innerHTML='';return}
+  box.innerHTML=act.urls.map(u=>{
+    const cls=u.state==='active'?'uActive':u.state==='done'?'uDone':'uPending';
+    const tag=u.state==='active'?'● 正在采集中':u.state==='done'?'✓ 已采集':'○ 待采集';
+    return `<div class="${cls}">${tag} ${esc(u.url)}</div>`}).join('');
+}
+let lastTasks=[];let editingTaskId=null;let selectedTaskId=null;
+async function selectTask(id){selectedTaskId=id;editingTaskId=null;
+if(id!==null){const t=lastTasks.find(x=>x.id===id);
+if(t)fillFormFromBody(t.body||{})}
+loadTasks()}
+async function modifySelected(){if(!selectedTaskId)return;
+await editTask(selectedTaskId,false)}
+async function cancelSelected(){if(!selectedTaskId)return;taskControl(selectedTaskId,'cancel')}
+async function clearSelected(){if(!selectedTaskId)return;
+const r=await api('/api/task-control',{id:selectedTaskId,action:'clear'});
+toast(r.ok?'已清空任务':'失败：'+(r.error||''));loadTasks()}
+async function deleteSelected(){if(!selectedTaskId){toast('没有选中任务');return}
+deleteTask(selectedTaskId)}
+async function deleteTask(id){
+const r=await api('/api/task-control',{id,action:'delete'});
+toast(r.ok?'任务已删除':'失败：'+(r.error||''));
+if(selectedTaskId===id)selectedTaskId=null;loadTasks()}
+async function loadTasks(){const tasks=await api('/api/tasks');lastTasks=tasks;
+const box=document.getElementById('tasks');
+const listBox=document.getElementById('taskList');
+const act=tasks.find(x=>x.status==='running'||x.status==='paused');
+lockCrawlSettings(!!selectedTaskId&&!editingTaskId);
+renderUrlStatus(act);
+const sel=tasks.find(t=>t.id===selectedTaskId);
+document.getElementById('pauseBtn').textContent=
+sel&&sel.status==='paused'?'继续任务':'暂停任务';
+document.getElementById('pauseBtn').style.display=selectedTaskId?'':'none';
+document.getElementById('startBtn').style.display=selectedTaskId?'none':'';
+const test=tasks.find(t=>t.body&&t.body.test_only&&
+(t.status==='running'||t.status==='paused'));
+document.getElementById('startBtn').textContent=
+test?(test.status==='paused'?'继续测试':'暂停测试'):'测试采集';
+document.getElementById('queueBtn').style.display=selectedTaskId?'none':'';
+document.getElementById('modifyBtn').style.display=
+selectedTaskId&&!editingTaskId?'':'none';
+document.getElementById('clearBtn').style.display=selectedTaskId?'':'none';
+document.getElementById('deleteBtn').style.display=selectedTaskId?'':'none';
+const dotOf=t=>t.status==='running'?'#2ecc71':t.status==='paused'?'#f1c40f':
+t.status==='done'?'#4f8cff':t.status==='cancelled'?'#8a919c':'#e74c3c';
+const badgeOf=t=>t.status==='running'?'<span class="badge run">进行中</span>':
+t.status==='paused'?'<span class="badge">已暂停</span>':
+t.status==='cancelled'?'<span class="badge">已取消</span>':
+t.status==='done'?'<span class="badge done">完成</span>':'<span class="badge fail">失败</span>';
+listBox.innerHTML='<div class="taskListBox">'
++`<div class="taskItem${selectedTaskId===null?' on':''}" onclick="selectTask(null)"><span style="color:#4f8cff">●</span><span style="flex:1">默认任务</span></div>`
++tasks.map(t=>`<div class="taskItem${t.id===selectedTaskId?' on':''}" onclick="selectTask(${t.id})"><span style="color:${dotOf(t)}">●</span><span style="flex:1">${esc(t.title)}</span>${badgeOf(t)}</div>`).join('')
++'</div>';
+if(!tasks.length){box.innerHTML='<div class="hint">暂无任务</div>';return}
+const t=sel||tasks[0];
+const tabs=tasks.map(x=>`<button class="taskTab${x.id===t.id?' on':''}" onclick="selectTask(${x.id})"><span style="color:${dotOf(x)}">●</span> ${esc(x.title)}</button>`).join('');
+const pct=t.total?Math.round(t.done/t.total*100):0;
+box.innerHTML=`<div class="taskTabs">${tabs}</div><div class="task" style="margin-top:0;border-radius:0 12px 12px 12px">
+<div style="display:flex;justify-content:space-between"><b>${esc(t.title)}</b>${badgeOf(t)}</div>
+${t.current&&(t.status==='running'||t.status==='paused')?`<div class="hint" style="color:#2ecc71">${esc(t.current)}</div>`:''}
+<div class="bar"><i style="width:${pct}%"></i></div>
+<div style="font-size:12px;color:#9aa3ad">采集 ${t.total} · <span style="color:#f1c40f">去重 ${t.deduped||0}</span> · 跳过 ${t.skipped}</div>
+<div style="font-size:12px;color:#9aa3ad">下载 ${t.done}/${t.total} · <span style="color:#2ecc71">成功 ${t.ok}</span> · <span style="color:#e74c3c">失败 ${t.failed}</span> · 重试 ${t.retrying||0}</div>
+<div style="font-size:12px;color:#9aa3ad">上传 ${t.upload_done||0}/${t.upload_total||0} · <span style="color:#2ecc71">成功 ${t.uploaded}</span> · <span style="color:#f1c40f">跳过 ${t.upload_skipped||0}</span> · <span style="color:#e74c3c">失败 ${t.upload_failed||0}</span> · 本地删除 ${t.deleted||0} · ${t.created_at}</div>
+<div class="logs">${esc(t.logs.join('\n'))}</div></div>`}
+
+function fillFormFromBody(b){
+curCats=new Set(b.categories||[]);renderCats();
+const set=(i,v)=>{if(v!==undefined&&v!==null)document.getElementById(i).value=v};
+set('keyword',b.keyword||'');set('url',(b.urls||[]).join('\n'));
+set('count',b.count===null||b.count===undefined?'':b.count);
+set('sorting',b.sorting||'');set('depth',b.crawl_all?'all':(b.depth||0));
+set('urlMode',b.url_parallel?'par':'seq');
+set('retryCount',b.retry_count===undefined?10:b.retry_count);
+set('freq',b.freq||'');
+set('minsize',b.min_size_kb?Math.round(b.min_size_kb/1024*100)/100:0);set('minsizeUnit','MB');
+set('maxsize',b.max_size_kb?Math.round(b.max_size_kb/1024*100)/100:0);set('maxsizeUnit','MB');
+set('interval',b.interval||0);set('intervalUnit','1');
+document.querySelectorAll('.extPick').forEach(x=>x.checked=String(b.ext||'').split(',').includes(x.value));
+document.querySelectorAll('.resPick').forEach(x=>x.checked=(b.resolutions||[]).includes(x.value));
+document.querySelectorAll('.orientPick').forEach(x=>x.checked=(b.orientations||[]).includes(x.value));
+mselLabels()}
+async function editTask(id,scroll=true){
+const t=lastTasks.find(x=>x.id===id);if(!t)return;
+if(t.status==='running')await api('/api/task-control',{id,action:'pause'});
+editingTaskId=id;selectedTaskId=id;
+fillFormFromBody(t.body||{});
+lockCrawlSettings(false);
+if(scroll)window.scrollTo({top:0,behavior:'smooth'});
+toast('任务已暂停，修改后点「继续任务」');loadTasks()}
+async function saveEdit(){
+if(!editingTaskId)return;
+const{body}=crawlBody();
+const r=await api('/api/task-control',{id:editingTaskId,action:'resume',crawl:body});
+toast(r.ok?'已保存，继续采集':'失败：'+(r.error||''));
+editingTaskId=null;loadTasks()}
+async function togglePauseLatest(){
+const tasks=await api('/api/tasks');
+const t=tasks.find(x=>x.id===selectedTaskId)||
+tasks.find(x=>x.status==='running'||x.status==='paused');
+if(!t){toast('没有正在采集的任务');return}
+if(t.status==='paused'&&editingTaskId===t.id){await saveEdit();return}
+taskControl(t.id,t.status==='paused'?'resume':'pause')}
+async function taskControl(id,action){
+const payload={id,action};if(action==='resume')payload.crawl=crawlBody().body;
+const r=await api('/api/task-control',payload);
+toast(r.ok?(action==='pause'?'已暂停':action==='cancel'?'已取消':'已继续'):'失败：'+(r.error||''));
+loadTasks()}
+function clearTraces(){
+document.getElementById('modal').style.display='flex'}
+function closeModal(){
+document.getElementById('modal').style.display='none'}
+document.getElementById('modal').addEventListener('click',e=>{
+if(e.target.id==='modal')closeModal()});
+async function confirmClearTraces(){
+closeModal();
+const r=await api('/api/clear-traces',{});
+toast(r.ok?'痕迹已清空':'失败：'+(r.error||''));loadTasks()}
+let selectedFiles=new Set();let galleryFiles=[];
+function updateSelHint(){document.getElementById('selHint').textContent=
+selectedFiles.size?'已选 '+selectedFiles.size+' 张':''}
+function togglePick(rel,box){box.checked?selectedFiles.add(rel):selectedFiles.delete(rel);
+box.closest('figure').classList.toggle('sel',box.checked);updateSelHint()}
+function selectAllFiles(all){selectedFiles=all?new Set(galleryFiles.map(f=>f.rel)):new Set();
+document.querySelectorAll('#gallery figure').forEach(fig=>{
+const rel=fig.dataset.rel;const on=selectedFiles.has(rel);
+fig.classList.toggle('sel',on);fig.querySelector('.pick').checked=on});
+updateSelHint()}
+async function uploadSelected(){if(!selectedFiles.size){toast('先勾选图片');return}
+const r=await api('/api/upload',{files:[...selectedFiles],retry_count:+document.getElementById('retryCount').value||0});
+toast(r.ok?'上传任务已开始':'失败：'+(r.error||''));loadTasks()}
+async function deleteSelected(){if(!selectedFiles.size){toast('先勾选图片');return}
+if(!confirm('确定删除选中的 '+selectedFiles.size+' 张本地图片？'))return;
+const r=await api('/api/delete',{files:[...selectedFiles]});
+selectedFiles.clear();updateSelHint();loadFiles();
+toast('已删除 '+(r.deleted||0)+' 张')}
+async function loadFiles(){const files=await api('/api/files');galleryFiles=files;
+const alive=new Set(files.map(f=>f.rel));
+selectedFiles=new Set([...selectedFiles].filter(r=>alive.has(r)));
+document.getElementById('gallery').innerHTML=files.map(f=>
+`<figure data-rel="${esc(f.rel)}" class="${selectedFiles.has(f.rel)?'sel':''}">
+<input type="checkbox" class="pick" ${selectedFiles.has(f.rel)?'checked':''}
+onchange="togglePick('${esc(f.rel).replace(/'/g,"\\'")}',this)">
+<a href="/files/${encodeURIComponent(f.rel)}" target="_blank">
+<img loading="lazy" src="/files/${encodeURIComponent(f.rel)}"></a>
+<figcaption title="${esc(f.rel)}">${esc(f.rel)} · ${fmtSize(f.size_kb)}</figcaption></figure>`
+).join('')||'<div class="hint">还没有图片</div>';updateSelHint()}
+function applyThumbSize(v){const sizes={s:[100,72],m:[150,110],l:[220,160],xl:[320,230]};
+const s=sizes[v]||sizes.m;const g=document.getElementById('gallery');
+g.style.setProperty('--thumb-w',s[0]+'px');g.style.setProperty('--thumb-h',s[1]+'px');
+try{localStorage.setItem('thumbSize',v)}catch(e){}}
+(function(){let v='m';try{v=localStorage.getItem('thumbSize')||'m'}catch(e){}
+document.getElementById('thumbSize').value=v;applyThumbSize(v)})();
+document.getElementById('year').textContent=new Date().getFullYear();
+
+function applyTheme(t){document.body.classList.toggle('light',t==='light');
+document.getElementById('themeBtn').textContent=t==='light'?'暗色':'亮色';
+try{localStorage.setItem('theme',t)}catch(e){}}
+function toggleTheme(){applyTheme(document.body.classList.contains('light')?'dark':'light')}
+(function(){let t='dark';try{t=localStorage.getItem('theme')||'dark'}catch(e){}
+applyTheme(t)})();
+loadConfig();loadTasks();loadFiles();
+setInterval(()=>{loadTasks()},1000);
+setInterval(()=>{loadFiles()},15000);
+</script></body></html>

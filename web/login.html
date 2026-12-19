@@ -1,0 +1,21 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>__SITE_NAME__ · 登录</title>
+<style>body{font-family:system-ui,sans-serif;background:#14161a;color:#e8eaed;
+display:flex;align-items:center;justify-content:center;height:100vh;margin:0}
+.box{background:#1e2126;padding:32px;border-radius:12px;width:300px}
+input{width:100%;padding:10px;margin:12px 0;border:1px solid #3a3f47;border-radius:8px;
+background:#14161a;color:#e8eaed;box-sizing:border-box}
+button{width:100%;padding:10px;border:0;border-radius:8px;background:#4f8cff;
+color:#fff;font-size:15px;cursor:pointer}</style></head><body>
+<div class="box"><h3 style="margin:0">__SITE_NAME__</h3>
+<input id="un" placeholder="用户名" autocomplete="username">
+<input type="password" id="pw" placeholder="密码" autocomplete="current-password">
+<button onclick="login()">登录</button><p id="err" style="color:#ff7b72"></p></div>
+<script>async function login(){const r=await fetch('/api/login',{method:'POST',
+headers:{'Content-Type':'application/json'},
+body:JSON.stringify({username:document.getElementById('un').value.trim(),
+password:document.getElementById('pw').value})});
+if(r.ok)location.reload();else document.getElementById('err').textContent='用户名或密码错误';}
+['un','pw'].forEach(id=>document.getElementById(id).addEventListener('keydown',e=>{if(e.key==='Enter')login()}));
+</script></body></html>
