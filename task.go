@@ -482,7 +482,10 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 			host = u.Host
 		}
 		var found []imgItem
-		if strings.Contains(host, "veil.ortlinde.com") {
+		if strings.Contains(host, "konachan.net") {
+			task.log("konachan API 采集（post.json 分页）")
+			found = collectKonachan(pageURL, opts.Count, task.log, task)
+		} else if strings.Contains(host, "veil.ortlinde.com") {
 			n := opts.Count
 			if n == 0 {
 				task.log(fmt.Sprintf("veil API 采集 %s（不限制，抽到重复为止）", pageURL))
@@ -957,7 +960,9 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 				host = u.Host
 			}
 			var found []imgItem
-			if strings.Contains(host, "veil.ortlinde.com") {
+			if strings.Contains(host, "konachan.net") {
+				found = collectKonachan(pageURL, newOpts.Count, task.log, task)
+			} else if strings.Contains(host, "veil.ortlinde.com") {
 				found = collectVeilAPI(pageURL, newOpts.Count, task.log, task)
 			} else {
 				maxPages := 50

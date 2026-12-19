@@ -1029,3 +1029,54 @@ func extractJSONImages(v any) ([]string, []string) {
 	walk(v)
 	return urls, tags
 }
+
+// konachan API：post.json 分页，tags 作目录
+func collectKonachan(pageURL string, count int, log func(string), task *Task) []imgItem {
+	var out []imgItem
+	seen := map[string]bool{}
+	for page := 1; ; page++ {
+		if task != nil {
+			task.waitIfPaused()
+			if task.isCancelled() {
+				break
+			}
+		}
+		api := fmt.Sprintf("https://konachan.net/post.json?limit=100&page=%d", page)
+		data, _, _, err := fetch(api, "https://konachan.net/", 30*time.Second)
+		if err != nil {
+			wait := 5 * time.Second
+			if task != nil && task.Opts != nil && task.Opts.BanWait > 0 {
+				wait = time.Duration(task.Opts.BanWait) * time.Second
+			}
+			log(fmt.Sprintf("konachan API 请求失败 (%v)，%d 秒后重试", err, int(wait.Seconds())))
+			time.Sleep(wait)
+			page--
+			continue
+		}
+		var posts []map[string]any
+		if json.Unmarshal(data, &posts) != nil || len(posts) == 0 {
+			log("konachan 已采完")
+			break
+		}
+		for _, p := range posts {
+			u, _ := p["file_url"].(string)
+			if u == "" || seen[u] {
+				continue
+			}
+			seen[u] = true
+			tags, _ := p["tags"].(string)
+			sub := "konachan.net/未分类"
+			if f := strings.Fields(tags); len(f) > 0 {
+				sub = "konachan.net/" + cleanTag(f[0])
+			}
+			out = append(out, imgItem{URL: u, Referer: "https://konachan.net/", Sub: sub, HasSub: true})
+			if count > 0 && len(out) >= count {
+				log(fmt.Sprintf("konachan 已采 %d 张（第 %d 页）", len(out), page))
+				return out
+			}
+		}
+		log(fmt.Sprintf("konachan 第 %d 页，累计 %d 张", page, len(out)))
+		time.Sleep(500 * time.Millisecond)
+	}
+	return out
+}
