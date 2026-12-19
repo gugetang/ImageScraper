@@ -382,6 +382,39 @@ def resolution_ok(width, height, tiers):
     return tier is None or tier in tiers
 
 
+def collect_veil_api(page_url, count, log, task=None):
+    """veil.ortlinde.com 随机套图 API：抽 count 套，返回 [(url, referer)]。"""
+    base = "https://veil.ortlinde.com"
+    api = page_url if "/v1/gallery/random" in page_url else \
+        base + "/v1/gallery/random"
+    # 保留用户填的查询参数（如 category）
+    if "?" in page_url and "?" not in api:
+        api += "?" + page_url.split("?", 1)[1]
+    out, seen_galleries = [], set()
+    for i in range(count):
+        if task is not None:
+            task.wait_if_paused()
+        try:
+            data, _ct, _f = fetch(api, timeout=30)
+            payload = json.loads(data.decode("utf-8", "ignore"))
+        except Exception as e:
+            log(f"veil API 请求失败 ({e})")
+            continue
+        gid = payload.get("id")
+        if gid in seen_galleries:
+            log(f"veil 抽到重复套图 {gid}，跳过")
+            continue
+        seen_galleries.add(gid)
+        images = payload.get("images") or []
+        log(f"veil 套图 {i + 1}/{count}「{payload.get('title', gid)}」"
+            f"{len(images)} 张")
+        for img in images:
+            u = img.get("url") or ""
+            if u:
+                out.append((urljoin(base, u), page_url))
+    return out
+
+
 def collect_from_url(start_url, depth, log, max_pages=50, task=None):
     """从网页抓图片地址，返回 [(url, referer)]。"""
     start_host = urlparse(start_url).netloc
@@ -872,7 +905,11 @@ def run_crawl_task(task, opts):
             task.urls[idx]["state"] = "active"
             task.current = f"{page_url} 正在采集中"
             host = urlparse(page_url).netloc
-            if crawl_all:
+            if "veil.ortlinde.com" in host:
+                n = opts.get("count") or 10
+                task.log(f"veil API 采集 {page_url}（抽 {n} 套）")
+                found = collect_veil_api(page_url, n, task.log, task=task)
+            elif crawl_all:
                 task.log(f"整站采集 {page_url}（递归所有同站页面，"
                          f"最多 2000 页）")
                 found = collect_from_url(page_url, 999, task.log,
@@ -1189,7 +1226,10 @@ def run_crawl_task(task, opts):
                 task.urls.append({"url": page_url, "state": "active"})
                 task.current = f"{page_url} 正在采集中"
                 task.log(f"新增网址采集 {page_url}")
-                found = collect_from_url(
+                found = collect_veil_api(
+                    page_url, new_opts.get("count") or 10, task.log,
+                    task=task) if "veil.ortlinde.com" in page_url else \
+                    collect_from_url(
                     page_url,
                     999 if new_opts.get("crawl_all")
                     else new_opts.get("depth", 0),
