@@ -1138,10 +1138,105 @@ def run_crawl_task(task, opts):
             uploader = threading.Thread(target=upload_worker, daemon=True)
             uploader.start()
 
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            for fut in as_completed([pool.submit(download_one, it)
-                                     for it in images]):
-                task.log(fut.result())
+        download_queue = queue.Queue()
+        for it in images:
+            download_queue.put(it)
+        task._sources = {
+            "categories": set(opts.get("categories") or []),
+            "keyword": opts.get("keyword") or "",
+            "urls": set(opts.get("urls") or []),
+        }
+
+        def add_source(body):
+            """暂停期间新增分类/关键词/网址，继续时追加采集。"""
+            new_opts, _t, err = build_crawl_opts(body)
+            if err:
+                return
+            added = []
+            src = task._sources
+            for preset in [c for c in all_categories()
+                           if c["key"] in (new_opts.get("categories") or [])
+                           and c["key"] not in src["categories"]]:
+                src["categories"].add(preset["key"])
+                task.current = f"分类「{preset['name']}」正在采集中"
+                task.log(f"新增分类「{preset['name']}」搜索中…")
+                sub = re.sub(r'[\\/:*?"<>|\s]+', "_", preset["name"])
+                for u, ref in collect_from_category(
+                        preset, "", new_opts.get("sorting", ""),
+                        new_opts.get("count") or 10 ** 9,
+                        new_opts.get("min_size_kb", 0), task.log,
+                        new_opts.get("tiers") or set()):
+                    if u not in seen_urls:
+                        seen_urls.add(u)
+                        added.append((u, ref, sub))
+            kw = new_opts.get("keyword") or ""
+            if kw and kw != src["keyword"]:
+                src["keyword"] = kw
+                task.current = f"关键词「{kw}」正在采集中"
+                task.log(f"新增关键词「{kw}」搜索中…")
+                for u, ref in collect_from_category(
+                        None, kw, new_opts.get("sorting", ""),
+                        new_opts.get("count") or 10 ** 9,
+                        new_opts.get("min_size_kb", 0), task.log,
+                        new_opts.get("tiers") or set()):
+                    if u not in seen_urls:
+                        seen_urls.add(u)
+                        added.append((u, ref, None))
+            for page_url in new_opts.get("urls") or []:
+                if page_url in src["urls"]:
+                    continue
+                src["urls"].add(page_url)
+                task.urls.append({"url": page_url, "state": "active"})
+                task.current = f"{page_url} 正在采集中"
+                task.log(f"新增网址采集 {page_url}")
+                found = collect_from_url(
+                    page_url,
+                    999 if new_opts.get("crawl_all")
+                    else new_opts.get("depth", 0),
+                    task.log,
+                    max_pages=2000 if new_opts.get("crawl_all") else 50,
+                    task=task)
+                task.urls[-1]["state"] = "done"
+                host = urlparse(page_url).netloc
+                for u, ref in found:
+                    if u not in seen_urls:
+                        seen_urls.add(u)
+                        added.append((u, ref, host))
+            if added:
+                task.total += len(added)
+                task.upload_total = task.total
+                for it in added:
+                    download_queue.put(it)
+                task.log(f"已追加 {len(added)} 张到采集队列")
+            task.current = "正在下载图片"
+
+        task.add_source = add_source
+        task._adding = threading.Event()
+
+        def download_worker():
+            while True:
+                it = download_queue.get()
+                if it is None:
+                    return
+                try:
+                    task.log(download_one(it))
+                except Exception as e:
+                    task.log(f"失败 {it[0]} ({e})")
+
+        dl_threads = [threading.Thread(target=download_worker, daemon=True)
+                      for _ in range(workers)]
+        for t in dl_threads:
+            t.start()
+        while True:
+            if download_queue.empty() and not task._adding.is_set():
+                # 等正在下载的完成：done 达到 total 且队列空
+                if task.done >= task.total:
+                    break
+            time.sleep(0.5)
+        for _ in dl_threads:
+            download_queue.put(None)
+        for t in dl_threads:
+            t.join()
         if dedupe:
             save_hash_index(save_root, index)
         if uploader:
@@ -1628,6 +1723,16 @@ class Handler(BaseHTTPRequestHandler):
                                   "orientations"):
                             task.opts[k] = new_opts.get(k)
                         task.log("已应用暂停期间修改的参数")
+                    if getattr(task, "add_source", None):
+                        task._adding.set()
+                        def _add(body=body["crawl"]):
+                            try:
+                                task.add_source(body)
+                            except Exception as e:
+                                task.log(f"追加采集出错: {e}")
+                            finally:
+                                task._adding.clear()
+                        threading.Thread(target=_add, daemon=True).start()
                 task.resume()
                 threading.Thread(target=tg_notify,
                                  args=(f"▶ 已继续：{task.title}",),
