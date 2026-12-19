@@ -541,12 +541,17 @@ func collectVeilAPI(pageURL string, count int, log func(string), task *Task) []i
 		if task != nil {
 			task.waitIfPaused()
 		}
-		data, _, _, err := fetch(api, "", 30*time.Second)
+		data, _, _, err := fetch(api, "https://veil.ortlinde.com/", 30*time.Second)
 		if err != nil {
-			log(fmt.Sprintf("veil API 请求失败 (%v)", err))
-			dupStreak++
+			wait := 5 * time.Second
+			if strings.Contains(err.Error(), "403") || strings.Contains(err.Error(), "429") {
+				wait = 30 * time.Second
+			}
+			log(fmt.Sprintf("veil API 请求失败 (%v)，%d 秒后重试", err, int(wait.Seconds())))
+			time.Sleep(wait)
 			continue
 		}
+		time.Sleep(300 * time.Millisecond)
 		var payload map[string]any
 		if json.Unmarshal(data, &payload) != nil {
 			log("veil API 请求失败 (JSON 解析)")
