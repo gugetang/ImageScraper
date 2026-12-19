@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -97,7 +99,7 @@ func buildCrawlOpts(body map[string]any) (*crawlOpts, string, string) {
 		Upload: olEnabled && !testOnly, TestOnly: testOnly,
 		Sorting: str(body["sorting"]), CrawlAll: boolOf(body["crawl_all"]),
 		URLParallel: boolOf(body["url_parallel"]),
-		Tiers: map[int]bool{}, Orientations: map[string]bool{},
+		Tiers:       map[int]bool{}, Orientations: map[string]bool{},
 	}
 	opts.Depth = int(num(body["depth"]))
 	if opts.Depth < 0 {
@@ -262,7 +264,7 @@ func buildCrawlOpts(body map[string]any) (*crawlOpts, string, string) {
 	return opts, "采集 · " + strings.Join(parts, " + "), ""
 }
 
-func str(v any) string { s, _ := v.(string); return s }
+func str(v any) string  { s, _ := v.(string); return s }
 func boolOf(v any) bool { b, _ := v.(bool); return b }
 
 // ---------------------------------------------------------------- Telegram
@@ -480,24 +482,72 @@ func tasksPath() string {
 	return filepath.Join(dir, "tasks.json")
 }
 
+var saveTasksMu sync.Mutex
+var restoringTasks atomic.Bool
+
+// saveTasks 保存任务状态与计数/文件清单，原子写 0600（body 可能含代理凭据）
 func saveTasks() {
+	if restoringTasks.Load() {
+		return
+	}
+	saveTasksMu.Lock()
+	defer saveTasksMu.Unlock()
 	tasksMu.Lock()
-	var list []map[string]any
+	list := []map[string]any{}
 	for _, t := range tasks {
 		if t.Opts != nil && t.Opts.TestOnly {
 			continue
 		}
-		list = append(list, map[string]any{"title": t.Title, "body": t.Body})
+		t.mu.Lock()
+		status := t.status
+		if t.cancelled {
+			status = "cancelled"
+		} else if (status == "running" || status == "queued") && t.paused {
+			status = "paused"
+		}
+		entry := map[string]any{
+			"title": t.Title, "body": t.Body, "status": status,
+			"total": t.total, "done": t.done, "ok": t.ok, "skipped": t.skipped,
+			"failed": t.failed, "uploaded": t.uploaded, "files": append([]string{}, t.files...),
+			"created_at": t.CreatedAt,
+		}
+		t.mu.Unlock()
+		list = append(list, entry)
 	}
 	tasksMu.Unlock()
-	_ = os.MkdirAll(filepath.Dir(tasksPath()), 0o755)
-	if data, err := json.Marshal(list); err == nil {
-		_ = os.WriteFile(tasksPath(), data, 0o644)
+	dir := filepath.Dir(tasksPath())
+	_ = os.MkdirAll(dir, 0o755)
+	data, err := json.Marshal(list)
+	if err != nil {
+		return
 	}
+	tmp, err := os.CreateTemp(dir, ".tasks-*.tmp")
+	if err != nil {
+		return
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return
+	}
+	_ = tmp.Chmod(0o600)
+	if err := tmp.Close(); err != nil {
+		return
+	}
+	_ = os.Rename(tmpName, tasksPath())
 }
 
+// restoreTasks 重启恢复：已完成/失败/取消仅恢复展示不重跑；
+// 未完成（running/queued/paused）走队列串行恢复；旧版无 status 字段视为已完成。
 func restoreTasks() {
 	time.Sleep(3 * time.Second)
+	tasksMu.Lock()
+	existing := len(tasks)
+	tasksMu.Unlock()
+	if existing > 0 {
+		return // 启动后已有新任务，不再恢复/续采，避免重复
+	}
 	data, err := os.ReadFile(tasksPath())
 	if err != nil {
 		resumePending()
@@ -508,20 +558,89 @@ func restoreTasks() {
 		resumePending()
 		return
 	}
-	for i := len(list) - 1; i >= 0; i-- {
-		body, _ := list[i]["body"].(map[string]any)
-		title, _ := list[i]["title"].(string)
+	restoringTasks.Store(true)
+	var unfinished []map[string]any
+	legacy := 0
+	// list 为新→旧；展示任务按原顺序恢复
+	for _, entry := range list {
+		body, _ := entry["body"].(map[string]any)
+		title, _ := entry["title"].(string)
 		if body == nil {
 			continue
 		}
-		if opts, _, errStr := buildCrawlOpts(body); errStr == "" {
-			startTask(title, opts, body, false)
+		status, hasStatus := entry["status"].(string)
+		if !hasStatus || status == "" {
+			legacy++
+			status = "done"
 		}
+		if status == "running" || status == "queued" || status == "paused" {
+			unfinished = append(unfinished, entry)
+			continue
+		}
+		task := newTask(title)
+		task.Body = body
+		if opts, _, errStr := buildCrawlOpts(body); errStr == "" {
+			task.Opts = opts
+		}
+		task.mu.Lock()
+		task.status = status
+		task.total, task.done = int(num(entry["total"])), int(num(entry["done"]))
+		task.ok, task.skipped, task.failed = int(num(entry["ok"])), int(num(entry["skipped"])), int(num(entry["failed"]))
+		task.uploaded = int(num(entry["uploaded"]))
+		if ca := str(entry["created_at"]); ca != "" {
+			task.CreatedAt = ca
+		}
+		if raw, ok := entry["files"].([]any); ok {
+			for _, f := range raw {
+				if rel := str(f); rel != "" {
+					task.files = append(task.files, rel)
+				}
+			}
+		}
+		task.mu.Unlock()
+		tasksMu.Lock()
+		tasks = append(tasks, task)
+		tasksMu.Unlock()
 	}
+	if legacy > 0 {
+		log.Printf("tasks.json 有 %d 个旧版任务无状态字段，按已完成恢复展示，不重跑", legacy)
+	}
+	// 未完成按旧→新入队串行（startTaskMode 前插，逆序启动保持列表新→旧）
+	for i := len(unfinished) - 1; i >= 0; i-- {
+		entry := unfinished[i]
+		body, _ := entry["body"].(map[string]any)
+		title, _ := entry["title"].(string)
+		opts, _, errStr := buildCrawlOpts(body)
+		if errStr != "" {
+			continue
+		}
+		task := startTaskMode(title, opts, body, true, true)
+		if raw, ok := entry["files"].([]any); ok {
+			task.mu.Lock()
+			for _, f := range raw {
+				if rel := str(f); rel != "" {
+					task.files = append(task.files, rel)
+				}
+			}
+			task.mu.Unlock()
+		}
+		if str(entry["status"]) == "paused" {
+			task.pause()
+		}
+		task.log("服务重启后恢复未完成任务，已加入队列")
+	}
+	restoringTasks.Store(false)
+	saveTasks()
 }
 
 func resumePending() {
 	time.Sleep(3 * time.Second)
+	tasksMu.Lock()
+	existing := len(tasks)
+	tasksMu.Unlock()
+	if existing > 0 {
+		return
+	}
 	data, err := os.ReadFile(pendingPath())
 	if err != nil {
 		return
@@ -532,7 +651,7 @@ func resumePending() {
 	}
 	opts, title, errStr := buildCrawlOpts(body)
 	if errStr == "" {
-		startTask("续采"+title, opts, body, false)
+		startTask("续采"+title, opts, body, true)
 	}
 }
 
@@ -710,6 +829,44 @@ func handleGET(w http.ResponseWriter, r *http.Request, path string) {
 		cfgMu.RLock()
 		dir := cfg.SaveDir
 		cfgMu.RUnlock()
+		if tid := r.URL.Query().Get("task_id"); tid != "" {
+			id, _ := strconv.Atoi(tid)
+			tasksMu.Lock()
+			var task *Task
+			for _, t := range tasks {
+				if t.ID == id {
+					task = t
+				}
+			}
+			tasksMu.Unlock()
+			if task == nil {
+				sendJSON(w, []map[string]any{}, 200)
+				return
+			}
+			task.mu.Lock()
+			rels := append([]string{}, task.files...)
+			task.mu.Unlock()
+			out := []map[string]any{}
+			seen := map[string]bool{}
+			for i := len(rels) - 1; i >= 0 && len(out) < 2000; i-- {
+				rel := rels[i]
+				if seen[rel] {
+					continue
+				}
+				seen[rel] = true
+				full := filepath.Join(dir, filepath.FromSlash(rel))
+				info, err := os.Stat(full)
+				if err != nil || info.IsDir() {
+					continue
+				}
+				out = append(out, map[string]any{
+					"name": info.Name(), "rel": rel,
+					"size_kb": info.Size() / 1024, "mtime": info.ModTime().Unix(),
+				})
+			}
+			sendJSON(w, out, 200)
+			return
+		}
 		sendJSON(w, listLocalFiles(dir), 200)
 	case strings.HasPrefix(path, "/files/"):
 		rel, _ := url.PathUnescape(strings.TrimPrefix(path, "/files/"))
@@ -882,7 +1039,7 @@ func handlePOST(w http.ResponseWriter, r *http.Request, path string) {
 		cfgMu.RLock()
 		dir := cfg.SaveDir
 		cfgMu.RUnlock()
-		saveHashIndex(dir, &hashIndex{Hashes: map[string]*hashInfo{}, URLs: map[string]string{}, NoScan: true})
+		resetHashIndex(dir)
 		sendJSON(w, map[string]any{"ok": true, "cleared_tasks": cleared}, 200)
 	default:
 		sendJSON(w, map[string]any{"error": "not found"}, 404)
@@ -1062,7 +1219,8 @@ func handleDelete(w http.ResponseWriter, body map[string]any) {
 		}
 	}
 	if len(deletedRels) > 0 {
-		index := loadHashIndex(root, nil)
+		index := getHashIndex(root, nil)
+		indexMu.Lock()
 		dead := map[string]bool{}
 		for h, info := range index.Hashes {
 			if deletedRels[info.Rel] {
@@ -1075,7 +1233,8 @@ func handleDelete(w http.ResponseWriter, body map[string]any) {
 				delete(index.URLs, u)
 			}
 		}
-		saveHashIndex(root, index)
+		saveHashIndexLocked(root, index)
+		indexMu.Unlock()
 	}
 	sendJSON(w, map[string]any{"ok": true, "deleted": deleted}, 200)
 }
@@ -1121,9 +1280,7 @@ func handleUpload(w http.ResponseWriter, body map[string]any) {
 	task.mu.Unlock()
 	tasksMu.Lock()
 	tasks = append([]*Task{task}, tasks...)
-	if len(tasks) > 20 {
-		tasks = tasks[:20]
-	}
+	trimTasksLocked()
 	tasksMu.Unlock()
 	retries := int(num(body["retry_count"]))
 	if retries < 0 {
@@ -1245,8 +1402,10 @@ func handleTaskControl(w http.ResponseWriter, body map[string]any) {
 	switch action {
 	case "cancel":
 		task.cancel()
+		saveTasks()
 	case "pause":
 		task.pause()
+		saveTasks()
 		go tgNotify("⏸ 已暂停："+task.Title, true)
 	case "resume":
 		if crawl, ok := body["crawl"].(map[string]any); ok && task.Opts != nil {
@@ -1255,6 +1414,7 @@ func handleTaskControl(w http.ResponseWriter, body map[string]any) {
 				task.Opts.RetryCount = newOpts.RetryCount
 				task.Opts.BanWait = newOpts.BanWait
 				task.Opts.Proxy = newOpts.Proxy
+				task.setProxy(newOpts.Proxy)
 				task.Opts.Count, task.Opts.Depth, task.Opts.URLParallel, task.Opts.Sorting = newOpts.Count, newOpts.Depth, newOpts.URLParallel, newOpts.Sorting
 				task.Body = crawl
 				task.Opts.FreqWindow, task.Opts.FreqLimit = newOpts.FreqWindow, newOpts.FreqLimit
@@ -1276,6 +1436,7 @@ func handleTaskControl(w http.ResponseWriter, body map[string]any) {
 			}
 		}
 		task.resume()
+		saveTasks()
 		go tgNotify("▶ 已继续："+task.Title, true)
 	default:
 		sendJSON(w, map[string]any{"error": "未知操作"}, 400)

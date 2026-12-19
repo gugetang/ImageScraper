@@ -5,9 +5,11 @@ import (
 	"compress/gzip"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -70,21 +72,21 @@ var categories = []Category{
 
 // Config 与旧 Python 版 config.json 格式兼容（未知字段保留在 Extra）
 type Config struct {
-	SaveDir          string                 `json:"save_dir"`
-	SubdirByCategory bool                   `json:"subdir_by_category"`
-	Concurrency      int                    `json:"concurrency"`
-	Dedupe           bool                   `json:"dedupe"`
-	CustomCategories []map[string]any       `json:"custom_categories"`
-	HiddenCategories []string               `json:"hidden_categories"`
-	UIPrefs          map[string]any         `json:"ui_prefs"`
-	Schedule         map[string]any         `json:"schedule"`
-	SiteName         string                 `json:"site_name"`
-	Proxy            string                 `json:"proxy"`
-	UIUsername       string                 `json:"ui_username"`
-	UIPassword       string                 `json:"ui_password"`
-	OpenList         map[string]any         `json:"openlist"`
-	Telegram         map[string]any         `json:"telegram"`
-	LastCrawl        map[string]any         `json:"last_crawl,omitempty"`
+	SaveDir          string                     `json:"save_dir"`
+	SubdirByCategory bool                       `json:"subdir_by_category"`
+	Concurrency      int                        `json:"concurrency"`
+	Dedupe           bool                       `json:"dedupe"`
+	CustomCategories []map[string]any           `json:"custom_categories"`
+	HiddenCategories []string                   `json:"hidden_categories"`
+	UIPrefs          map[string]any             `json:"ui_prefs"`
+	Schedule         map[string]any             `json:"schedule"`
+	SiteName         string                     `json:"site_name"`
+	Proxy            string                     `json:"proxy"`
+	UIUsername       string                     `json:"ui_username"`
+	UIPassword       string                     `json:"ui_password"`
+	OpenList         map[string]any             `json:"openlist"`
+	Telegram         map[string]any             `json:"telegram"`
+	LastCrawl        map[string]any             `json:"last_crawl,omitempty"`
 	Extra            map[string]json.RawMessage `json:"-"`
 }
 
@@ -102,32 +104,66 @@ func defaultSaveDir() string {
 	return filepath.Join(filepath.Dir(exe), "images")
 }
 
-func loadConfig() *Config {
-	c := &Config{
+func loadDefaultsFull() *Config {
+	return &Config{
 		SaveDir: defaultSaveDir(), SubdirByCategory: true, Concurrency: 8,
 		Dedupe: true, CustomCategories: []map[string]any{},
 		HiddenCategories: []string{}, UIPrefs: map[string]any{},
-		Schedule:   map[string]any{"freq": "", "time": "08:00", "weekday": 0, "body": nil, "last_run": ""},
-		SiteName:   "Alicloud采集工具", UIUsername: "admin",
-		OpenList:   map[string]any{"enabled": true, "url": "", "username": "", "password": "", "remote_dir": "/images", "auto_upload": false, "delete_after_upload": false},
-		Telegram:   map[string]any{"enabled": false, "bot_token": "", "chat_id": ""},
-		Extra:      map[string]json.RawMessage{},
+		Schedule: map[string]any{"freq": "", "time": "08:00", "weekday": 0, "body": nil, "last_run": ""},
+		SiteName: "Alicloud采集工具", UIUsername: "admin",
+		OpenList: map[string]any{"enabled": true, "url": "", "username": "", "password": "", "remote_dir": "/images", "auto_upload": false, "delete_after_upload": false},
+		Telegram: map[string]any{"enabled": false, "bot_token": "", "chat_id": ""},
+		Extra:    map[string]json.RawMessage{},
 	}
+}
+
+func loadConfig() *Config {
+	c := loadDefaultsFull()
 	data, err := os.ReadFile(configPath)
 	if err != nil {
 		return c
 	}
 	var raw map[string]json.RawMessage
-	if json.Unmarshal(data, &raw) != nil {
+	if err := json.Unmarshal(data, &raw); err != nil {
+		backup := configPath + ".corrupt-" + time.Now().Format("20060102-150405")
+		if werr := os.WriteFile(backup, data, 0o600); werr == nil {
+			log.Printf("警告：config.json 解析失败 (%v)，损坏文件已备份到 %s，本次使用默认配置，请检查后恢复", err, backup)
+		} else {
+			log.Printf("警告：config.json 解析失败 (%v) 且备份失败 (%v)，本次使用默认配置", err, werr)
+		}
 		return c
 	}
 	// 先解已知字段，再保留未知字段
-	_ = json.Unmarshal(data, c)
+	if err := json.Unmarshal(data, c); err != nil {
+		backup := configPath + ".corrupt-" + time.Now().Format("20060102-150405")
+		if werr := os.WriteFile(backup, data, 0o600); werr == nil {
+			log.Printf("警告：config.json 字段解析失败 (%v)，损坏文件已备份到 %s，本次使用默认配置，请检查后恢复", err, backup)
+		} else {
+			log.Printf("警告：config.json 字段解析失败 (%v) 且备份失败 (%v)，本次使用默认配置", err, werr)
+		}
+		return loadDefaultsFull()
+	}
 	known := map[string]bool{"save_dir": true, "subdir_by_category": true, "concurrency": true, "dedupe": true, "custom_categories": true, "hidden_categories": true, "ui_prefs": true, "schedule": true, "site_name": true, "ui_username": true, "ui_password": true, "openlist": true, "telegram": true, "last_crawl": true, "proxy": true}
 	for k, v := range raw {
 		if !known[k] {
 			c.Extra[k] = v
 		}
+	}
+	// 嵌套 dict 为 null 时先初始化，避免后续赋值 panic
+	if c.OpenList == nil {
+		c.OpenList = map[string]any{}
+	}
+	if c.Telegram == nil {
+		c.Telegram = map[string]any{}
+	}
+	if c.Schedule == nil {
+		c.Schedule = map[string]any{}
+	}
+	if c.LastCrawl == nil {
+		c.LastCrawl = map[string]any{}
+	}
+	if c.Extra == nil {
+		c.Extra = map[string]json.RawMessage{}
 	}
 	// 嵌套 dict 与默认值合并（同 Python 版）
 	def := loadDefaultsOnly()
@@ -182,19 +218,49 @@ func (c *Config) MarshalJSON() ([]byte, error) {
 	return json.Marshal(m)
 }
 
+var saveConfigMu sync.Mutex
+
+// saveConfig 原子写：临时文件 + rename，并发保存串行化，写一半被杀不损坏原配置
 func saveConfig() {
+	saveConfigMu.Lock()
+	defer saveConfigMu.Unlock()
 	cfgMu.RLock()
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	cfgMu.RUnlock()
 	if err != nil {
+		log.Printf("警告：配置序列化失败，未保存: %v", err)
 		return
 	}
-	if dir := filepath.Dir(configPath); dir != "" {
-		_ = os.MkdirAll(dir, 0o755)
+	dir := filepath.Dir(configPath)
+	if dir == "" {
+		dir = "."
 	}
-	if os.WriteFile(configPath, data, 0o600) == nil {
-		_ = os.Chmod(configPath, 0o600)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		log.Printf("警告：配置目录创建失败，未保存: %v", err)
+		return
 	}
+	tmp, err := os.CreateTemp(dir, ".config-*.tmp")
+	if err != nil {
+		log.Printf("警告：配置临时文件创建失败，未保存: %v", err)
+		return
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		log.Printf("警告：配置写入失败，未保存: %v", err)
+		return
+	}
+	_ = tmp.Chmod(0o600)
+	if err := tmp.Close(); err != nil {
+		log.Printf("警告：配置写入失败，未保存: %v", err)
+		return
+	}
+	if err := os.Rename(tmpName, configPath); err != nil {
+		log.Printf("警告：配置保存失败: %v", err)
+		return
+	}
+	_ = os.Chmod(configPath, 0o600)
 }
 
 func allCategories() []Category {
@@ -236,11 +302,44 @@ func siteName() string {
 
 // ---------------------------------------------------------------- 通用下载
 
-var httpClient = &http.Client{}
+// 响应大小上限：页面/API 32MB，图片默认 64MB（downloadOne 按 MaxSizeKB 传更小上限）
+const (
+	pageMaxBytes  = 32 << 20
+	imageMaxBytes = 64 << 20
+)
 
-var activeProxy string
+var errTooLarge = errors.New("响应超过大小上限")
 
-func fetch(rawURL, referer string, timeout time.Duration) ([]byte, string, string, error) {
+// Transport 按 proxy 缓存复用，避免每请求新建连接池
+var transportCacheMu sync.Mutex
+var transportCache = map[string]*http.Transport{}
+
+func transportForProxy(proxyStr string) (*http.Transport, error) {
+	transportCacheMu.Lock()
+	defer transportCacheMu.Unlock()
+	if tr, ok := transportCache[proxyStr]; ok {
+		return tr, nil
+	}
+	tr := &http.Transport{
+		MaxIdleConns: 128, MaxIdleConnsPerHost: 16,
+		IdleConnTimeout: 90 * time.Second,
+	}
+	if proxyStr != "" {
+		pu, err := url.Parse(proxyStr)
+		if err != nil || pu.Host == "" || (pu.Scheme != "http" && pu.Scheme != "https" && pu.Scheme != "socks5" && pu.Scheme != "socks5h") {
+			return nil, fmt.Errorf("代理地址无效 %q（需 http/https/socks5://主机:端口）", proxyStr)
+		}
+		tr.Proxy = http.ProxyURL(pu)
+	}
+	transportCache[proxyStr] = tr
+	return tr, nil
+}
+
+// fetch 按任务代理抓取，maxBytes<=0 时用页面上限；超限返回 errTooLarge
+func fetch(proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+	if maxBytes <= 0 {
+		maxBytes = pageMaxBytes
+	}
 	req, err := http.NewRequest("GET", rawURL, nil)
 	if err != nil {
 		return nil, "", "", err
@@ -259,13 +358,11 @@ func fetch(rawURL, referer string, timeout time.Duration) ([]byte, string, strin
 	if referer != "" {
 		req.Header.Set("Referer", referer)
 	}
-	client := &http.Client{Timeout: timeout}
-	proxyStr := activeProxy
-	if proxyStr != "" {
-		if pu, err := url.Parse(proxyStr); err == nil {
-			client.Transport = &http.Transport{Proxy: http.ProxyURL(pu)}
-		}
+	tr, err := transportForProxy(proxyStr)
+	if err != nil {
+		return nil, "", "", err
 	}
+	client := &http.Client{Timeout: timeout, Transport: tr}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, "", "", err
@@ -278,9 +375,12 @@ func fetch(rawURL, referer string, timeout time.Duration) ([]byte, string, strin
 			reader = gz
 		}
 	}
-	body, err := io.ReadAll(reader)
+	body, err := io.ReadAll(io.LimitReader(reader, maxBytes+1))
 	if err != nil {
 		return nil, "", "", err
+	}
+	if int64(len(body)) > maxBytes {
+		return nil, "", resp.Request.URL.String(), fmt.Errorf("%w（上限 %dMB）", errTooLarge, maxBytes>>20)
 	}
 	if resp.StatusCode >= 400 {
 		return body, "", resp.Request.URL.String(), fmt.Errorf("HTTP %d", resp.StatusCode)
@@ -433,7 +533,7 @@ func imageDimensions(data []byte) (int, int, bool) {
 	if len(data) >= 30 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP" {
 		switch string(data[12:16]) {
 		case "VP8X":
-			return int(data[24])|int(data[25])<<8|int(data[26])<<16 + 1, int(data[27])|int(data[28])<<8|int(data[29])<<16 + 1, true
+			return int(data[24]) | int(data[25])<<8 | int(data[26])<<16 + 1, int(data[27]) | int(data[28])<<8 | int(data[29])<<16 + 1, true
 		case "VP8 ":
 			return int(binary.LittleEndian.Uint16(data[26:28]) & 0x3FFF), int(binary.LittleEndian.Uint16(data[28:30]) & 0x3FFF), true
 		case "VP8L":
@@ -546,6 +646,7 @@ func collectVeilAPI(pageURL string, count int, log func(string), task *Task) []i
 	var out []imgItem
 	seen := map[float64]bool{}
 	dupStreak := 0
+	failStreak := 0
 	for i := 0; count <= 0 || i < count; i++ {
 		if count <= 0 && dupStreak >= 100 {
 			log("veil 不限制模式：连续 100 次重复/失败，判定已抽完")
@@ -557,25 +658,40 @@ func collectVeilAPI(pageURL string, count int, log func(string), task *Task) []i
 		if task != nil {
 			task.waitIfPaused()
 		}
-		data, _, _, err := fetch(api, "https://veil.ortlinde.com/", 30*time.Second)
+		data, _, _, err := fetch(taskProxy(task), api, "https://veil.ortlinde.com/", 30*time.Second, 0)
 		if err != nil {
-			wait := 5 * time.Second
-			if strings.Contains(err.Error(), "403") || strings.Contains(err.Error(), "429") {
-				wait = 30 * time.Second
-				if task != nil && task.Opts != nil && task.Opts.BanWait > 0 {
-					wait = time.Duration(task.Opts.BanWait) * time.Second
-				}
+			failStreak++
+			if failStreak >= 10 {
+				log(fmt.Sprintf("veil API 连续失败 %d 次，放弃采集 (%v)", failStreak, err))
+				break
 			}
-			log(fmt.Sprintf("veil API 请求失败 (%v)，%d 秒后重试", err, int(wait.Seconds())))
-			time.Sleep(wait)
+			wait := retryBackoff(failStreak)
+			if isBanErr(err) {
+				wait = banWaitFor(task)
+			}
+			log(fmt.Sprintf("veil API 请求失败 (%v)，%d 秒后重试（连续失败 %d/10）", err, int(wait.Seconds()), failStreak))
+			if !sleepCancellable(task, wait, "封禁等待") {
+				break
+			}
 			continue
 		}
-		time.Sleep(300 * time.Millisecond)
+		if !sleepCancellable(task, 300*time.Millisecond, "") {
+			break
+		}
 		var payload map[string]any
 		if json.Unmarshal(data, &payload) != nil {
-			log("veil API 请求失败 (JSON 解析)")
+			failStreak++
+			if failStreak >= 10 {
+				log("veil API 连续 JSON 解析失败 10 次，放弃采集")
+				break
+			}
+			log(fmt.Sprintf("veil API 请求失败 (JSON 解析，连续失败 %d/10)", failStreak))
+			if !sleepCancellable(task, retryBackoff(failStreak), "重试等待") {
+				break
+			}
 			continue
 		}
+		failStreak = 0
 		gid, _ := payload["id"].(float64)
 		if seen[gid] {
 			log(fmt.Sprintf("veil 抽到重复套图 %v，跳过", payload["id"]))
@@ -647,12 +763,20 @@ func collectFromURL(startURL string, depth, maxPages int, log func(string), task
 		level int
 	}
 	seenPages := map[string]bool{}
+	queuedPages := map[string]bool{startURL: true}
 	seenImages := map[string]bool{}
 	queue := []page{{startURL, 0}}
 	var out []imgItem
 	for len(queue) > 0 && len(seenPages) < maxPages {
 		if task != nil {
+			if task.isCancelled() {
+				log("已取消，停止网址采集")
+				break
+			}
 			task.waitIfPaused()
+			if task.isCancelled() {
+				break
+			}
 		}
 		p := queue[0]
 		queue = queue[1:]
@@ -660,7 +784,7 @@ func collectFromURL(startURL string, depth, maxPages int, log func(string), task
 			continue
 		}
 		seenPages[p.url] = true
-		data, ctype, finalURL, err := fetch(p.url, "", 20*time.Second)
+		data, ctype, finalURL, err := fetch(taskProxy(task), p.url, "", 20*time.Second, 0)
 		if err != nil {
 			log(fmt.Sprintf("页面打开失败 %s (%v)", p.url, err))
 			continue
@@ -731,7 +855,8 @@ func collectFromURL(startURL string, depth, maxPages int, log func(string), task
 					continue
 				}
 				clean := strings.Split(abs, "#")[0]
-				if !seenPages[clean] {
+				if !seenPages[clean] && !queuedPages[clean] {
+					queuedPages[clean] = true
 					queue = append(queue, page{clean, p.level + 1})
 				}
 			}
@@ -744,7 +869,7 @@ func collectFromURL(startURL string, depth, maxPages int, log func(string), task
 
 func num(v any) float64 { f, _ := v.(float64); return f }
 
-func wallhaven(preset *Category, keyword, sorting string, count, minSizeKB int, log func(string), tiers map[int]bool) ([]imgItem, error) {
+func wallhaven(task *Task, preset *Category, keyword, sorting string, count, minSizeKB int, log func(string), tiers map[int]bool) ([]imgItem, error) {
 	q, cats := keyword, "111"
 	if preset != nil {
 		if q == "" {
@@ -761,8 +886,11 @@ func wallhaven(preset *Category, keyword, sorting string, count, minSizeKB int, 
 		maxPage = 200
 	}
 	for page := 1; len(results) < count && page <= maxPage; page++ {
+		if task != nil && task.isCancelled() {
+			return results, nil
+		}
 		params := url.Values{"q": {q}, "categories": {cats}, "purity": {"100"}, "sorting": {sorting}, "page": {strconv.Itoa(page)}}
-		data, _, _, err := fetch("https://wallhaven.cc/api/v1/search?"+params.Encode(), "", 15*time.Second)
+		data, _, _, err := fetch(taskProxy(task), "https://wallhaven.cc/api/v1/search?"+params.Encode(), "", 15*time.Second, 0)
 		if err != nil {
 			return nil, err
 		}
@@ -798,7 +926,7 @@ func wallhaven(preset *Category, keyword, sorting string, count, minSizeKB int, 
 	return results, nil
 }
 
-func openverse(preset *Category, keyword string, count, minSizeKB int, log func(string), tiers map[int]bool) ([]imgItem, error) {
+func openverse(task *Task, preset *Category, keyword string, count, minSizeKB int, log func(string), tiers map[int]bool) ([]imgItem, error) {
 	q := keyword
 	if q == "" && preset != nil {
 		q = preset.Query
@@ -809,8 +937,11 @@ func openverse(preset *Category, keyword string, count, minSizeKB int, log func(
 		maxPage = 100
 	}
 	for page := 1; len(results) < count && page <= maxPage; page++ {
+		if task != nil && task.isCancelled() {
+			return results, nil
+		}
 		params := url.Values{"q": {q}, "page_size": {"50"}, "page": {strconv.Itoa(page)}, "license_type": {"all"}, "filter_dead": {"false"}}
-		data, _, _, err := fetch("https://api.openverse.org/v1/images/?"+params.Encode(), "", 15*time.Second)
+		data, _, _, err := fetch(taskProxy(task), "https://api.openverse.org/v1/images/?"+params.Encode(), "", 15*time.Second, 0)
 		if err != nil {
 			return nil, err
 		}
@@ -847,7 +978,7 @@ func openverse(preset *Category, keyword string, count, minSizeKB int, log func(
 	return results, nil
 }
 
-func commons(preset *Category, keyword string, count, minSizeKB int, log func(string), tiers map[int]bool) ([]imgItem, error) {
+func commons(task *Task, preset *Category, keyword string, count, minSizeKB int, log func(string), tiers map[int]bool) ([]imgItem, error) {
 	q := keyword
 	if q == "" && preset != nil {
 		q = preset.Query
@@ -858,13 +989,16 @@ func commons(preset *Category, keyword string, count, minSizeKB int, log func(st
 		maxOffset = 5000
 	}
 	for offset := 0; len(results) < count && offset < maxOffset; {
+		if task != nil && task.isCancelled() {
+			return results, nil
+		}
 		params := url.Values{
 			"action": {"query"}, "format": {"json"}, "generator": {"search"},
 			"gsrsearch": {q + " filetype:bitmap"}, "gsrnamespace": {"6"},
 			"gsrlimit": {"50"}, "gsroffset": {strconv.Itoa(offset)},
 			"prop": {"imageinfo"}, "iiprop": {"url|size|mime"}, "iiurlwidth": {"1920"},
 		}
-		data, _, _, err := fetch("https://commons.wikimedia.org/w/api.php?"+params.Encode(), "", 15*time.Second)
+		data, _, _, err := fetch(taskProxy(task), "https://commons.wikimedia.org/w/api.php?"+params.Encode(), "", 15*time.Second, 0)
 		if err != nil {
 			return nil, err
 		}
@@ -916,16 +1050,27 @@ func commons(preset *Category, keyword string, count, minSizeKB int, log func(st
 	return results, nil
 }
 
-func collectFromCategory(preset *Category, keyword, sorting string, count, minSizeKB int, log func(string), tiers map[int]bool) []imgItem {
+func collectFromCategory(task *Task, preset *Category, keyword, sorting string, count, minSizeKB int, log func(string), tiers map[int]bool) []imgItem {
 	sources := []struct {
 		name string
 		fn   func() ([]imgItem, error)
 	}{
-		{"Wallhaven", func() ([]imgItem, error) { return wallhaven(preset, keyword, sorting, count, minSizeKB, log, tiers) }},
-		{"Openverse", func() ([]imgItem, error) { return openverse(preset, keyword, count, minSizeKB, log, tiers) }},
-		{"Wikimedia Commons", func() ([]imgItem, error) { return commons(preset, keyword, count, minSizeKB, log, tiers) }},
+		{"Wallhaven", func() ([]imgItem, error) {
+			return wallhaven(task, preset, keyword, sorting, count, minSizeKB, log, tiers)
+		}},
+		{"Openverse", func() ([]imgItem, error) { return openverse(task, preset, keyword, count, minSizeKB, log, tiers) }},
+		{"Wikimedia Commons", func() ([]imgItem, error) { return commons(task, preset, keyword, count, minSizeKB, log, tiers) }},
 	}
 	for _, s := range sources {
+		if task != nil {
+			if task.isCancelled() {
+				return nil
+			}
+			task.waitIfPaused()
+			if task.isCancelled() {
+				return nil
+			}
+		}
 		log(fmt.Sprintf("正在从 %s 搜索…", s.name))
 		results, err := s.fn()
 		if err != nil {
@@ -1050,6 +1195,7 @@ func extractJSONImages(v any) ([]string, []string) {
 func collectKonachan(pageURL string, count int, log func(string), task *Task) []imgItem {
 	var out []imgItem
 	seen := map[string]bool{}
+	failStreak := 0
 	for page := 1; ; page++ {
 		if task != nil {
 			task.waitIfPaused()
@@ -1058,19 +1204,38 @@ func collectKonachan(pageURL string, count int, log func(string), task *Task) []
 			}
 		}
 		api := fmt.Sprintf("https://konachan.net/post.json?limit=100&page=%d", page)
-		data, _, _, err := fetch(api, "https://konachan.net/", 30*time.Second)
+		data, _, _, err := fetch(taskProxy(task), api, "https://konachan.net/", 30*time.Second, 0)
 		if err != nil {
-			wait := 5 * time.Second
-			if task != nil && task.Opts != nil && task.Opts.BanWait > 0 {
-				wait = time.Duration(task.Opts.BanWait) * time.Second
+			failStreak++
+			if failStreak >= 10 {
+				log(fmt.Sprintf("konachan API 连续失败 %d 次，放弃采集 (%v)", failStreak, err))
+				break
 			}
-			log(fmt.Sprintf("konachan API 请求失败 (%v)，%d 秒后重试", err, int(wait.Seconds())))
-			time.Sleep(wait)
+			wait := banWaitFor(task)
+			log(fmt.Sprintf("konachan API 请求失败 (%v)，%d 秒后重试（连续失败 %d/10）", err, int(wait.Seconds()), failStreak))
+			if !sleepCancellable(task, wait, "封禁等待") {
+				break
+			}
 			page--
 			continue
 		}
 		var posts []map[string]any
-		if json.Unmarshal(data, &posts) != nil || len(posts) == 0 {
+		if json.Unmarshal(data, &posts) != nil {
+			failStreak++
+			if failStreak >= 10 {
+				log("konachan API 连续返回异常响应 10 次（可能被限流），放弃采集")
+				break
+			}
+			wait := banWaitFor(task)
+			log(fmt.Sprintf("konachan API 返回异常响应（可能被限流），%d 秒后重试（连续失败 %d/10）", int(wait.Seconds()), failStreak))
+			if !sleepCancellable(task, wait, "封禁等待") {
+				break
+			}
+			page--
+			continue
+		}
+		failStreak = 0
+		if len(posts) == 0 {
 			log("konachan 已采完")
 			break
 		}
@@ -1092,7 +1257,9 @@ func collectKonachan(pageURL string, count int, log func(string), task *Task) []
 			}
 		}
 		log(fmt.Sprintf("konachan 第 %d 页，累计 %d 张", page, len(out)))
-		time.Sleep(500 * time.Millisecond)
+		if !sleepCancellable(task, 500*time.Millisecond, "") {
+			break
+		}
 	}
 	return out
 }
@@ -1107,7 +1274,7 @@ func collectGenericAPI(pageURL string, count int, log func(string), task *Task) 
 	candidates := []string{"/post.json?limit=100&page=%d", "/api/posts?limit=100&page=%d", "/api/images?limit=100&page=%d", "/api/v1/posts?limit=100&page=%d"}
 	for _, cand := range candidates {
 		probe := base + fmt.Sprintf(cand, 1)
-		data, ctype, _, err := fetch(probe, pageURL, 15*time.Second)
+		data, ctype, _, err := fetch(taskProxy(task), probe, pageURL, 15*time.Second, 0)
 		if err != nil {
 			continue
 		}
@@ -1123,6 +1290,7 @@ func collectGenericAPI(pageURL string, count int, log func(string), task *Task) 
 		log(fmt.Sprintf("自适应 API 识别成功：%s", probe))
 		var out []imgItem
 		seen := map[string]bool{}
+		failStreak := 0
 		for page := 1; ; page++ {
 			if task != nil {
 				task.waitIfPaused()
@@ -1131,21 +1299,37 @@ func collectGenericAPI(pageURL string, count int, log func(string), task *Task) 
 				}
 			}
 			api := base + fmt.Sprintf(cand, page)
-			data, _, _, err := fetch(api, pageURL, 30*time.Second)
+			data, _, _, err := fetch(taskProxy(task), api, pageURL, 30*time.Second, 0)
 			if err != nil {
-				wait := 5 * time.Second
-				if task != nil && task.Opts != nil && task.Opts.BanWait > 0 {
-					wait = time.Duration(task.Opts.BanWait) * time.Second
+				failStreak++
+				if failStreak >= 10 {
+					log(fmt.Sprintf("API 连续失败 %d 次，放弃采集 (%v)", failStreak, err))
+					break
 				}
-				log(fmt.Sprintf("API 请求失败 (%v)，%d 秒后重试", err, int(wait.Seconds())))
-				time.Sleep(wait)
+				wait := banWaitFor(task)
+				log(fmt.Sprintf("API 请求失败 (%v)，%d 秒后重试（连续失败 %d/10）", err, int(wait.Seconds()), failStreak))
+				if !sleepCancellable(task, wait, "封禁等待") {
+					break
+				}
 				page--
 				continue
 			}
 			var payload any
 			if json.Unmarshal(data, &payload) != nil {
-				break
+				failStreak++
+				if failStreak >= 10 {
+					log("API 连续返回异常响应 10 次，放弃采集")
+					break
+				}
+				wait := banWaitFor(task)
+				log(fmt.Sprintf("API 返回异常响应，%d 秒后重试（连续失败 %d/10）", int(wait.Seconds()), failStreak))
+				if !sleepCancellable(task, wait, "封禁等待") {
+					break
+				}
+				page--
+				continue
 			}
+			failStreak = 0
 			urls, tags := extractJSONImages(payload)
 			if len(urls) == 0 {
 				log("API 已采完")
@@ -1171,7 +1355,9 @@ func collectGenericAPI(pageURL string, count int, log func(string), task *Task) 
 			if newN == 0 {
 				break
 			}
-			time.Sleep(500 * time.Millisecond)
+			if !sleepCancellable(task, 500*time.Millisecond, "") {
+				break
+			}
 		}
 		return out
 	}
