@@ -793,6 +793,7 @@ class Task:
         self.created_at = time.strftime("%H:%M:%S")
         self.lock = threading.Lock()
         self.paused = False
+        self.cancelled = False
         self.urls = []       # [{url, state: pending/active/done}]
         self.current = ""    # 当前来源提示
         self._resume = threading.Event()
@@ -811,6 +812,12 @@ class Task:
     def wait_if_paused(self):
         self._resume.wait()
 
+    def cancel(self):
+        self.cancelled = True
+        self.paused = False
+        self._resume.set()
+        self.log("已取消")
+
     def log(self, msg):
         with self.lock:
             self.logs.append(f"[{time.strftime('%H:%M:%S')}] {msg}")
@@ -820,7 +827,8 @@ class Task:
         with self.lock:
             return {
                 "id": self.id, "title": self.title,
-                "status": ("paused" if self.status == "running"
+                "status": ("cancelled" if self.cancelled else
+                           "paused" if self.status == "running"
                            and self.paused else self.status),
                 "total": self.total, "done": self.done, "ok": self.ok,
                 "skipped": self.skipped, "failed": self.failed,
@@ -981,6 +989,10 @@ def run_crawl_task(task, opts):
                 item_dir = save_root
             os.makedirs(item_dir, exist_ok=True)
             task.wait_if_paused()
+            if task.cancelled:
+                with state_lock:
+                    task.done += 1
+                return "已取消"
             if opts.get("interval"):
                 with throttle_lock:
                     wait = throttle_last[0] + opts["interval"] - time.time()
@@ -1158,6 +1170,9 @@ def run_crawl_task(task, opts):
                     if path is None:
                         return
                     task.wait_if_paused()
+                    if task.cancelled:
+                        task.upload_done += 1
+                        continue
                     rel_dir = os.path.relpath(os.path.dirname(path),
                                               save_root)
                     remote_dir = base_remote
@@ -1286,7 +1301,7 @@ def run_crawl_task(task, opts):
         while True:
             if download_queue.empty() and not task._adding.is_set():
                 # 等正在下载的完成：done 达到 total 且队列空
-                if task.done >= task.total:
+                if task.done >= task.total or task.cancelled:
                     break
             time.sleep(0.5)
         for _ in dl_threads:
@@ -1305,8 +1320,8 @@ def run_crawl_task(task, opts):
 
         if dedupe:
             save_hash_index(save_root, index)
-        task.status = "done"
-        task.log(f"任务完成：成功 {task.ok}，跳过 {task.skipped}，"
+        task.status = "cancelled" if task.cancelled else "done"
+        task.log(f"任务{'已取消' if task.cancelled else '完成'}：成功 {task.ok}，跳过 {task.skipped}，"
                  f"失败 {task.failed}，已上传 {task.uploaded}")
     except Exception as e:
         task.status = "failed"
@@ -1800,8 +1815,11 @@ class Handler(BaseHTTPRequestHandler):
             with TASKS_LOCK:
                 task = next((t for t in TASKS
                              if t.id == body.get("id")), None)
-            if not task or task.status != "running":
+            if not task or task.status not in ("running", "queued"):
                 return self.send_json({"error": "任务不存在或已结束"}, 400)
+            if body.get("action") == "cancel":
+                task.cancel()
+                return self.send_json({"ok": True})
             if body.get("action") == "pause":
                 task.pause()
                 threading.Thread(target=tg_notify,
@@ -2310,6 +2328,12 @@ body.light .gallery img{background:#eef1f4}
 body.light #toast{background:#1c2128}
 header{display:flex;align-items:center;justify-content:space-between}
 #themeBtn{margin:0;padding:7px 14px}
+
+.taskTabs{display:flex;gap:4px;flex-wrap:wrap}
+.taskTab{margin:0;padding:8px 14px;background:#2c3038;color:#9aa3ad;border-radius:10px 10px 0 0;font-size:13px;max-width:220px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.taskTab.on{background:#1e2126;color:#e8eaed;border:1px solid #2c3038;border-bottom:0}
+body.light .taskTab{background:#e8edf2;color:#66707c}
+body.light .taskTab.on{background:#fff;color:#1c2128;border-color:#dde2e8}
 #toast{position:fixed;bottom:64px;left:50%;transform:translateX(-50%);background:#2c3038;
 color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
 </style></head><body><div class="wrap">
@@ -2756,7 +2780,8 @@ function renderUrlStatus(act){
     const tag=u.state==='active'?'● 正在采集中':u.state==='done'?'✓ 已采集':'○ 待采集';
     return `<div class="${cls}">${tag} ${esc(u.url)}</div>`}).join('');
 }
-let lastTasks=[];let editingTaskId=null;
+let lastTasks=[];let editingTaskId=null;let selectedTaskId=null;
+function selectTask(id){selectedTaskId=id;loadTasks()}
 async function loadTasks(){const tasks=await api('/api/tasks');lastTasks=tasks;
 const box=document.getElementById('tasks');
 if(!tasks.length){lockCrawlSettings(false);renderUrlStatus(null);box.innerHTML='<div class="hint">暂无任务</div>';return}
@@ -2764,23 +2789,33 @@ const act=tasks.find(x=>x.status==='running'||x.status==='paused');
 lockCrawlSettings(!!act&&act.status==='running'&&!editingTaskId);
 renderUrlStatus(act);
 document.getElementById('pauseBtn').textContent=act&&act.status==='paused'?'继续采集':'暂停采集';
-box.innerHTML=tasks.map(t=>{const pct=t.total?Math.round(t.done/t.total*100):0;
+if(!tasks.find(t=>t.id===selectedTaskId))selectedTaskId=tasks[0].id;
+const tabs=tasks.map(t=>{
+const dot=t.status==='running'?'#2ecc71':t.status==='paused'?'#f1c40f':
+t.status==='done'?'#4f8cff':t.status==='cancelled'?'#8a919c':'#e74c3c';
+return `<button class="taskTab${t.id===selectedTaskId?' on':''}" onclick="selectTask(${t.id})"><span style="color:${dot}">●</span> ${esc(t.title)}</button>`}).join('');
+const t=tasks.find(x=>x.id===selectedTaskId);
+const pct=t.total?Math.round(t.done/t.total*100):0;
 const badge=t.status==='running'?'<span class="badge run">进行中</span>':
 t.status==='paused'?'<span class="badge">已暂停</span>':
-t.status==='queued'?'<span class="badge">排队中</span>':t.status==='done'?'<span class="badge done">完成</span>':'<span class="badge fail">失败</span>';
+t.status==='queued'?'<span class="badge">排队中</span>':
+t.status==='cancelled'?'<span class="badge">已取消</span>':
+t.status==='done'?'<span class="badge done">完成</span>':'<span class="badge fail">失败</span>';
 const ctrl=(t.status==='running'?
 `<button class="ghost" style="margin:8px 0 0;padding:6px 16px" onclick="taskControl(${t.id},'pause')">暂停采集</button>`:
 t.status==='paused'?
 `<button style="margin:8px 0 0;padding:6px 16px" onclick="taskControl(${t.id},'resume')">继续采集</button>`:'')
 +((t.status==='running'||t.status==='paused')?
-` <button class="ghost" style="margin:8px 0 0;padding:6px 16px" onclick="editTask(${t.id})">编辑任务</button>`:'');
-return `<div class="task"><div style="display:flex;justify-content:space-between">
-<b>${esc(t.title)}</b>${badge}</div>${t.current&&(t.status==='running'||t.status==='paused')?`<div class="hint" style="color:#2ecc71">${esc(t.current)}</div>`:''}
+` <button class="ghost" style="margin:8px 0 0;padding:6px 16px" onclick="editTask(${t.id})">编辑任务</button>
+ <button class="ghost" style="margin:8px 0 0;padding:6px 16px;color:#e74c3c" onclick="taskControl(${t.id},'cancel')">取消任务</button>`:'');
+box.innerHTML=`<div class="taskTabs">${tabs}</div><div class="task" style="margin-top:0;border-radius:0 12px 12px 12px">
+<div style="display:flex;justify-content:space-between"><b>${esc(t.title)}</b>${badge}</div>
+${t.current&&(t.status==='running'||t.status==='paused')?`<div class="hint" style="color:#2ecc71">${esc(t.current)}</div>`:''}
 <div class="bar"><i style="width:${pct}%"></i></div>
 <div style="font-size:12px;color:#9aa3ad">采集 ${t.total} · <span style="color:#f1c40f">去重 ${t.deduped||0}</span> · 跳过 ${t.skipped}</div>
 <div style="font-size:12px;color:#9aa3ad">下载 ${t.done}/${t.total} · <span style="color:#2ecc71">成功 ${t.ok}</span> · <span style="color:#e74c3c">失败 ${t.failed}</span> · 重试 ${t.retrying||0}</div>
 <div style="font-size:12px;color:#9aa3ad">上传 ${t.upload_done||0}/${t.upload_total||0} · <span style="color:#2ecc71">成功 ${t.uploaded}</span> · <span style="color:#f1c40f">跳过 ${t.upload_skipped||0}</span> · <span style="color:#e74c3c">失败 ${t.upload_failed||0}</span> · 本地删除 ${t.deleted||0} · ${t.created_at}</div>
-<div class="logs">${esc(t.logs.join('\n'))}</div>${ctrl}</div>`}).join('')}
+<div class="logs">${esc(t.logs.join('\n'))}</div>${ctrl}</div>`}
 
 async function editTask(id){
 const t=lastTasks.find(x=>x.id===id);if(!t)return;
@@ -2822,7 +2857,7 @@ taskControl(t.id,t.status==='paused'?'resume':'pause')}
 async function taskControl(id,action){
 const payload={id,action};if(action==='resume')payload.crawl=crawlBody().body;
 const r=await api('/api/task-control',payload);
-toast(r.ok?(action==='pause'?'已暂停':'已继续'):'失败：'+(r.error||''));
+toast(r.ok?(action==='pause'?'已暂停':action==='cancel'?'已取消':'已继续'):'失败：'+(r.error||''));
 loadTasks()}
 function clearTraces(){
 document.getElementById('modal').style.display='flex'}
