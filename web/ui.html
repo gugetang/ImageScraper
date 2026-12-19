@@ -16,7 +16,7 @@ align-items:center}
 @media(max-width:820px){.grid{grid-template-columns:1fr}
 body{padding:12px}h1{font-size:19px;margin-bottom:12px}
 .card{padding:12px}.card h2{font-size:14px}
-.row{flex-wrap:wrap}.row>div{flex:1 1 42%;min-width:130px}
+.row{flex-wrap:wrap}.row>div{flex:1 1 30%;min-width:100px}
 input,select,textarea{font-size:16px;padding:10px}
 button{padding:12px 16px;font-size:15px}
 .chip{padding:8px 12px;font-size:13px}
@@ -177,6 +177,7 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     <textarea id="url" rows="2" placeholder="https://example.com/gallery"></textarea>
     <div id="urlStatus"></div>
     <div class="row">
+      <div style="flex:0 0 auto;min-width:0"><label class="check" style="margin-top:22px"><input type="checkbox" id="proxyOn"> 使用代理</label></div>
       <div><label>采集模式</label>
         <select id="depth">
           <option value="0">只采集当前页面</option>
@@ -189,7 +190,6 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
           <option value="seq">轮流采集</option>
           <option value="par">同时采集</option></select></div>
       <div><label>失败重试次数</label><input id="retryCount" type="number" value="10" min="0" max="50"></div>
-      <div><label class="check" style="margin-top:22px"><input type="checkbox" id="proxyOn"> 使用代理</label></div>
       <div><label>封禁重试等待（秒）</label><input id="banWait" type="number" value="30" min="1" max="3600"></div>
       <div><label>采集频率（如 300s/100次）</label><input id="freq" placeholder="300s/100次，空=不限"></div>
       <div><label>采集间隔（0=不限速）</label><div style="display:flex;gap:6px">
