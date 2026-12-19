@@ -2150,14 +2150,54 @@ func handleTaskControl(w http.ResponseWriter, body map[string]any) {
 	action := str(body["action"])
 	switch action {
 	case "clear":
+		// 清空任务 = 删除全部数据和痕迹：停任务、删本地图片、清去重索引条目、
+		// 清断点清单、删任务记录（云盘已上传文件不在此列）
 		task.mu.Lock()
-		task.logs = nil
-		task.done, task.ok, task.skipped, task.failed, task.uploaded = 0, 0, 0, 0, 0
-		task.deduped, task.deleted, task.retrying = 0, 0, 0
-		task.uploadDone, task.uploadFailed, task.uploadSkipped = 0, 0, 0
+		st := task.status
+		files := append([]string(nil), task.files...)
 		task.mu.Unlock()
-		task.log("已清空任务记录")
-		sendJSON(w, map[string]any{"ok": true}, 200)
+		if st == "running" || st == "queued" {
+			task.cancel()
+		}
+		cfgMu.RLock()
+		dir := cfg.SaveDir
+		cfgMu.RUnlock()
+		removed := 0
+		relSet := map[string]bool{}
+		for _, rel := range files {
+			relSet[rel] = true
+			if err := os.Remove(filepath.Join(dir, filepath.FromSlash(rel))); err == nil {
+				removed++
+			}
+		}
+		index := getHashIndex(dir, nil)
+		indexMu.Lock()
+		dead := map[string]bool{}
+		for h, info := range index.Hashes {
+			if relSet[info.Rel] {
+				dead[h] = true
+				delete(index.Hashes, h)
+			}
+		}
+		for u, h := range index.URLs {
+			if dead[h] {
+				delete(index.URLs, u)
+			}
+		}
+		saveHashIndexLocked(dir, index)
+		indexMu.Unlock()
+		tasksMu.Lock()
+		var kept []*Task
+		for _, t := range tasks {
+			if t != task {
+				kept = append(kept, t)
+			}
+		}
+		tasks = kept
+		tasksMu.Unlock()
+		clearPendingFor(task.Title)
+		saveTasks()
+		sendJSON(w, map[string]any{"ok": true, "removed_files": removed}, 200)
 		return
 	case "delete":
 		task.mu.Lock()

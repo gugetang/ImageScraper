@@ -876,8 +876,10 @@ async function modifySelected(){if(!selectedTaskId)return;
 await editTask(selectedTaskId,false)}
 async function cancelSelected(){if(!selectedTaskId)return;taskControl(selectedTaskId,'cancel')}
 async function clearSelected(){if(!selectedTaskId)return;
+if(!confirm('清空任务将删除该任务全部数据和痕迹（本地图片、记录、去重索引），云盘已上传文件不删。确定？'))return;
 const r=await api('/api/task-control',{id:selectedTaskId,action:'clear'});
-toast(r.ok?'已清空任务':'失败：'+(r.error||''));loadTasks()}
+if(r.ok)selectedTaskId=null;
+toast(r.ok?'任务数据和痕迹已删除':'失败：'+(r.error||''));loadTasks();loadFiles()}
 async function deleteSelectedTask(){if(!selectedTaskId){toast('没有选中任务');return}
 deleteTask(selectedTaskId)}
 async function deleteTask(id){
