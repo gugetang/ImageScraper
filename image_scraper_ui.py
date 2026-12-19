@@ -2337,7 +2337,7 @@ body.light #toast{background:#1c2128}
 header{display:flex;align-items:center;justify-content:space-between}
 #themeBtn{margin:0;padding:7px 14px}
 
-.taskTabs{display:flex;gap:4px;flex-wrap:wrap}
+.taskTabs{display:flex;gap:4px;flex-wrap:nowrap;overflow-x:auto}
 .taskTab{margin:0;padding:8px 14px;background:#2c3038;color:#9aa3ad;border-radius:10px 10px 0 0;font-size:13px;max-width:220px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .taskTab.on{background:#1e2126;color:#e8eaed;border:1px solid #2c3038;border-bottom:0}
 body.light .taskTab{background:#e8edf2;color:#66707c}
