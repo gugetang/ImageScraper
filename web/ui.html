@@ -362,7 +362,7 @@ document.getElementById('tgToken').value=tg.bot_token||'';
 document.getElementById('tgChatId').value=tg.chat_id||'';
 applyTgEnabled();
 allCats=c.categories;hiddenCount=(c.hidden_categories||[]).length;
-applyPrefs(c.ui_prefs||{});
+window._prefs=c.ui_prefs||{};applyPrefs(window._prefs);
 document.getElementById('configPathHint').textContent=
 '配置文件：'+(c.config_path||'')+'（Docker 部署需把 /data 挂卷，更新容器才不丢设置）';
 renderCats()}
@@ -608,7 +608,7 @@ function renderUrlStatus(act){
 let lastTasks=[];let editingTaskId=null;let selectedTaskId=null;
 async function selectTask(id){selectedTaskId=id;editingTaskId=null;
 if(id!==null){const t=lastTasks.find(x=>x.id===id);
-if(t)fillFormFromBody(t.body||{})}
+if(t)fillFormFromBody(t.body||{})}else if(window._prefs)applyPrefs(window._prefs)
 loadTasks()}
 async function modifySelected(){if(!selectedTaskId)return;
 await editTask(selectedTaskId,false)}
