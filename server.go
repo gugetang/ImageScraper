@@ -1255,6 +1255,7 @@ func handleTaskControl(w http.ResponseWriter, body map[string]any) {
 				task.Opts.RetryCount = newOpts.RetryCount
 				task.Opts.BanWait = newOpts.BanWait
 				task.Opts.Proxy = newOpts.Proxy
+				task.Opts.Count, task.Opts.Depth, task.Opts.URLParallel, task.Opts.Sorting = newOpts.Count, newOpts.Depth, newOpts.URLParallel, newOpts.Sorting
 				task.Body = crawl
 				task.Opts.FreqWindow, task.Opts.FreqLimit = newOpts.FreqWindow, newOpts.FreqLimit
 				task.Opts.MinSizeKB, task.Opts.MaxSizeKB = newOpts.MinSizeKB, newOpts.MaxSizeKB
