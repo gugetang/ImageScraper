@@ -13,7 +13,13 @@ body.light .box{background:#fff;border:1px solid #dde2e8}
 body.light input{background:#fff;border-color:#dde2e8;color:#1c2128}
 .themeBtn{position:fixed;top:14px;right:14px;width:auto;padding:7px 14px;
 background:#2c3038;color:#e8eaed;font-size:13px}
-body.light .themeBtn{background:#e8edf2;color:#1c2128}</style></head><body>
+body.light .themeBtn{background:#e8edf2;color:#1c2128}/* UI重做1号浅色绿 */
+body,body.light{background:linear-gradient(180deg,#eafaf2,#f7fbf8);color:#17352a}
+.box,body.light .box{background:#fff;border:1px solid #e2f2e9;border-radius:20px;box-shadow:0 10px 30px rgba(16,120,80,.10)}
+input,body.light input{background:#f6faf7;border:1px solid #dcefe3;color:#17352a;border-radius:12px}
+button{background:linear-gradient(135deg,#19c37d,#0aa86a);border-radius:12px;font-weight:600}
+.themeBtn,body.light .themeBtn{background:#eef8f2;color:#0d7a52}
+</style></head><body>
 <button class="themeBtn" id="themeBtn" onclick="toggleTheme()">亮色</button>
 <script>function applyTheme(){const l=localStorage.getItem('theme')==='light';
 document.body.classList.toggle('light',l);
