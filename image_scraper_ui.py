@@ -829,6 +829,7 @@ class Task:
                 "upload_failed": self.upload_failed,
                 "upload_skipped": self.upload_skipped,
                 "deduped": self.deduped, "deleted": self.deleted,
+                "body": getattr(self, "body", {}),
                 "retrying": self.retrying, "logs": list(self.logs[-30:]),
                 "urls": [dict(u) for u in self.urls],
                 "current": self.current,
@@ -1459,9 +1460,11 @@ def clear_pending():
         pass
 
 
-def start_task(title, opts, body=None):
+def start_task(title, opts, body=None, queue=False):
     task = Task(title)
     task.opts = opts
+    task.queued = queue
+    task.body = body or {}
     with TASKS_LOCK:
         TASKS.insert(0, task)
         del TASKS[20:]
@@ -1474,8 +1477,28 @@ def start_task(title, opts, body=None):
             target=tg_notify,
             args=(f"▶️ {site} 开始采集：{title}",),
             daemon=True).start()
-    threading.Thread(target=run_crawl_task, args=(task, opts),
-                     daemon=True).start()
+    if queue:
+        task.status = "queued"
+        task.log("已加入队列，等待前面的任务完成")
+
+        def queued_run():
+            while True:
+                with TASKS_LOCK:
+                    others = [t for t in TASKS
+                              if t is not task and t.status == "running"]
+                    earlier = [t for t in TASKS
+                               if t is not task and t.status == "queued"
+                               and t.id < task.id]
+                if not others and not earlier:
+                    break
+                time.sleep(2)
+            task.status = "running"
+            run_crawl_task(task, opts)
+
+        threading.Thread(target=queued_run, daemon=True).start()
+    else:
+        threading.Thread(target=run_crawl_task, args=(task, opts),
+                         daemon=True).start()
     return task
 
 # ---------------------------------------------------------------- Web 服务
@@ -1889,8 +1912,10 @@ class Handler(BaseHTTPRequestHandler):
         opts, title, error = build_crawl_opts(body)
         if error:
             return self.send_json({"error": error}, 400)
-        task = start_task(title, opts, body)
-        return self.send_json({"ok": True, "task_id": task.id})
+        task = start_task(title, opts, body,
+                          queue=bool(body.get("queue")))
+        return self.send_json({"ok": True, "task_id": task.id,
+                               "queued": task.status == "queued"})
 
 
     def handle_openlist_test(self, body):
@@ -2350,6 +2375,8 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
         </select></div></div>
     </div>
     <button onclick="crawl()">开始采集</button>
+    <button class="ghost" id="queueBtn" onclick="queueCrawl()">添加任务</button>
+    <button id="saveEditBtn" style="display:none" onclick="saveEdit()">保存编辑并继续</button>
     <button class="ghost" id="pauseBtn" onclick="togglePauseLatest()">暂停采集</button>
     <button class="ghost" onclick="clearTraces()">清空痕迹</button>
     <div style="display:flex;gap:8px;align-items:center;margin-top:12px;flex-wrap:wrap">
@@ -2679,6 +2706,9 @@ ext:pickedRes('extPick').join(','),
 crawl_all:document.getElementById('depth').value==='all',
 orientations:pickedRes('orientPick'),
 interval:(+document.getElementById('interval').value||0)*+document.getElementById('intervalUnit').value,
+url_parallel:document.getElementById('urlMode').value==='par',
+retry_count:+document.getElementById('retryCount').value||0,
+freq:document.getElementById('freq').value.trim(),
 }}}
 async function crawl(){
 const{keyword,urls,body}=crawlBody();
@@ -2686,6 +2716,12 @@ if(!curCats.size&&!keyword&&!urls.length){
 toast('请选择分类、填关键词或填网址');return}
 const r=await api('/api/crawl',body);
 toast(r.ok?'任务已开始':'失败：'+(r.error||''));loadTasks()}
+async function queueCrawl(){
+const{keyword,urls,body}=crawlBody();
+if(!curCats.size&&!keyword&&!urls.length){
+toast('请选择分类、填关键词或填网址');return}
+const r=await api('/api/crawl',body);
+toast(r.ok?'已添加任务，立即执行':'失败：'+(r.error||''));loadTasks()}
 async function saveSchedule(){
 const freq=document.getElementById('schedEnabled').checked?
 document.getElementById('schedFreq').value:'';
@@ -2705,7 +2741,7 @@ function lockCrawlSettings(lock){
   const card=document.getElementById('crawlCard');if(!card)return;
   card.classList.toggle('locked',lock);
   card.querySelectorAll('input,select,textarea,button').forEach(el=>{
-    if(el.id==='pauseBtn'||el.id.startsWith('sched'))return;
+    if(el.id==='pauseBtn'||el.id==='queueBtn'||el.id==='saveEditBtn'||el.id.startsWith('sched'))return;
     el.disabled=lock;});
   if(lock)document.querySelectorAll('.mselPanel.open').forEach(p=>p.classList.remove('open'));
 }
@@ -2718,21 +2754,24 @@ function renderUrlStatus(act){
     const tag=u.state==='active'?'● 正在采集中':u.state==='done'?'✓ 已采集':'○ 待采集';
     return `<div class="${cls}">${tag} ${esc(u.url)}</div>`}).join('');
 }
-async function loadTasks(){const tasks=await api('/api/tasks');
+let lastTasks=[];let editingTaskId=null;
+async function loadTasks(){const tasks=await api('/api/tasks');lastTasks=tasks;
 const box=document.getElementById('tasks');
 if(!tasks.length){lockCrawlSettings(false);renderUrlStatus(null);box.innerHTML='<div class="hint">暂无任务</div>';return}
 const act=tasks.find(x=>x.status==='running'||x.status==='paused');
-lockCrawlSettings(!!act&&act.status==='running');
+lockCrawlSettings(!!act&&act.status==='running'&&!editingTaskId);
 renderUrlStatus(act);
 document.getElementById('pauseBtn').textContent=act&&act.status==='paused'?'继续采集':'暂停采集';
 box.innerHTML=tasks.map(t=>{const pct=t.total?Math.round(t.done/t.total*100):0;
 const badge=t.status==='running'?'<span class="badge run">进行中</span>':
 t.status==='paused'?'<span class="badge">已暂停</span>':
-t.status==='done'?'<span class="badge done">完成</span>':'<span class="badge fail">失败</span>';
-const ctrl=t.status==='running'?
+t.status==='queued'?'<span class="badge">排队中</span>':t.status==='done'?'<span class="badge done">完成</span>':'<span class="badge fail">失败</span>';
+const ctrl=(t.status==='running'?
 `<button class="ghost" style="margin:8px 0 0;padding:6px 16px" onclick="taskControl(${t.id},'pause')">暂停采集</button>`:
 t.status==='paused'?
-`<button style="margin:8px 0 0;padding:6px 16px" onclick="taskControl(${t.id},'resume')">继续采集</button>`:'';
+`<button style="margin:8px 0 0;padding:6px 16px" onclick="taskControl(${t.id},'resume')">继续采集</button>`:'')
++((t.status==='running'||t.status==='paused')?
+` <button class="ghost" style="margin:8px 0 0;padding:6px 16px" onclick="editTask(${t.id})">编辑任务</button>`:'');
 return `<div class="task"><div style="display:flex;justify-content:space-between">
 <b>${esc(t.title)}</b>${badge}</div>${t.current&&(t.status==='running'||t.status==='paused')?`<div class="hint" style="color:#2ecc71">${esc(t.current)}</div>`:''}
 <div class="bar"><i style="width:${pct}%"></i></div>
@@ -2740,6 +2779,39 @@ return `<div class="task"><div style="display:flex;justify-content:space-between
 <div style="font-size:12px;color:#9aa3ad">下载 ${t.done}/${t.total} · <span style="color:#2ecc71">成功 ${t.ok}</span> · <span style="color:#e74c3c">失败 ${t.failed}</span> · 重试 ${t.retrying||0}</div>
 <div style="font-size:12px;color:#9aa3ad">上传 ${t.upload_done||0}/${t.upload_total||0} · <span style="color:#2ecc71">成功 ${t.uploaded}</span> · <span style="color:#f1c40f">跳过 ${t.upload_skipped||0}</span> · <span style="color:#e74c3c">失败 ${t.upload_failed||0}</span> · 本地删除 ${t.deleted||0} · ${t.created_at}</div>
 <div class="logs">${esc(t.logs.join('\n'))}</div>${ctrl}</div>`}).join('')}
+
+async function editTask(id){
+const t=lastTasks.find(x=>x.id===id);if(!t)return;
+if(t.status==='running')await api('/api/task-control',{id,action:'pause'});
+editingTaskId=id;
+const b=t.body||{};
+curCats=new Set(b.categories||[]);renderCats();
+const set=(i,v)=>{if(v!==undefined&&v!==null)document.getElementById(i).value=v};
+set('keyword',b.keyword||'');set('url',(b.urls||[]).join('\n'));
+set('count',b.count===null||b.count===undefined?'':b.count);
+set('sorting',b.sorting||'');set('depth',b.crawl_all?'all':(b.depth||0));
+set('urlMode',b.url_parallel?'par':'seq');
+set('retryCount',b.retry_count===undefined?10:b.retry_count);
+set('freq',b.freq||'');
+set('minsize',b.min_size_kb?Math.round(b.min_size_kb/1024*100)/100:0);set('minsizeUnit','MB');
+set('maxsize',b.max_size_kb?Math.round(b.max_size_kb/1024*100)/100:0);set('maxsizeUnit','MB');
+set('interval',b.interval||0);set('intervalUnit','1');
+document.querySelectorAll('.extPick').forEach(x=>x.checked=String(b.ext||'').split(',').includes(x.value));
+document.querySelectorAll('.resPick').forEach(x=>x.checked=(b.resolutions||[]).includes(x.value));
+document.querySelectorAll('.orientPick').forEach(x=>x.checked=(b.orientations||[]).includes(x.value));
+mselLabels();
+document.getElementById('saveEditBtn').style.display='';
+lockCrawlSettings(false);
+window.scrollTo({top:0,behavior:'smooth'});
+toast('任务已暂停，编辑后点「保存编辑并继续」');loadTasks()}
+async function saveEdit(){
+if(!editingTaskId)return;
+const{body}=crawlBody();
+const r=await api('/api/task-control',{id:editingTaskId,action:'resume',crawl:body});
+toast(r.ok?'已保存，继续采集':'失败：'+(r.error||''));
+editingTaskId=null;
+document.getElementById('saveEditBtn').style.display='none';
+loadTasks()}
 async function togglePauseLatest(){
 const tasks=await api('/api/tasks');
 const t=tasks.find(x=>x.status==='running'||x.status==='paused');
