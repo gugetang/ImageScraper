@@ -79,6 +79,7 @@ type Config struct {
 	UIPrefs          map[string]any         `json:"ui_prefs"`
 	Schedule         map[string]any         `json:"schedule"`
 	SiteName         string                 `json:"site_name"`
+	Proxy            string                 `json:"proxy"`
 	UIUsername       string                 `json:"ui_username"`
 	UIPassword       string                 `json:"ui_password"`
 	OpenList         map[string]any         `json:"openlist"`
@@ -122,7 +123,7 @@ func loadConfig() *Config {
 	}
 	// 先解已知字段，再保留未知字段
 	_ = json.Unmarshal(data, c)
-	known := map[string]bool{"save_dir": true, "subdir_by_category": true, "concurrency": true, "dedupe": true, "custom_categories": true, "hidden_categories": true, "ui_prefs": true, "schedule": true, "site_name": true, "ui_username": true, "ui_password": true, "openlist": true, "telegram": true, "last_crawl": true}
+	known := map[string]bool{"save_dir": true, "subdir_by_category": true, "concurrency": true, "dedupe": true, "custom_categories": true, "hidden_categories": true, "ui_prefs": true, "schedule": true, "site_name": true, "ui_username": true, "ui_password": true, "openlist": true, "telegram": true, "last_crawl": true, "proxy": true}
 	for k, v := range raw {
 		if !known[k] {
 			c.Extra[k] = v
@@ -257,6 +258,17 @@ func fetch(rawURL, referer string, timeout time.Duration) ([]byte, string, strin
 		req.Header.Set("Referer", referer)
 	}
 	client := &http.Client{Timeout: timeout}
+	cfgMu.RLock()
+	proxyStr := ""
+	if cfg != nil {
+		proxyStr = cfg.Proxy
+	}
+	cfgMu.RUnlock()
+	if proxyStr != "" {
+		if pu, err := url.Parse(proxyStr); err == nil {
+			client.Transport = &http.Transport{Proxy: http.ProxyURL(pu)}
+		}
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, "", "", err

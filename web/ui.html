@@ -238,6 +238,7 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     <label class="check"><input type="checkbox" id="dedupe"> 去重：跳过已下载图片（重启服务也有效）</label>
     <label>下载并发数（1-64，越大越快，也越容易被对方限流）</label>
     <input id="concurrency" type="number" value="8" min="1" max="64">
+    <label>代理出口（http://或socks5://，空=直连，解决403封禁）</label><input id="proxy" placeholder="socks5://127.0.0.1:1080">
     <label>站点名称</label>
     <input id="siteName" placeholder="Alicloud采集工具">
     <label>UI 登录用户名</label>
@@ -325,6 +326,7 @@ async function loadConfig(){const c=await api('/api/config');
 document.getElementById('saveDir').value=c.save_dir;
 document.getElementById('subdir').checked=c.subdir_by_category;
 document.getElementById('concurrency').value=c.concurrency||8;
+document.getElementById('proxy').value=c.proxy||'';
 document.getElementById('dedupe').checked=c.dedupe!==false;
 document.getElementById('olUrl').value=c.openlist.url||'';
 document.getElementById('olUser').value=c.openlist.username||'';
@@ -412,6 +414,7 @@ async function saveSettings(){const r=await api('/api/config',{
 save_dir:document.getElementById('saveDir').value,
 subdir_by_category:document.getElementById('subdir').checked,
 concurrency:+document.getElementById('concurrency').value||8,
+proxy:document.getElementById('proxy').value.trim(),
 dedupe:document.getElementById('dedupe').checked,
 site_name:document.getElementById('siteName').value,
 ui_username:document.getElementById('uiUsername').value,

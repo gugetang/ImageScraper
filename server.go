@@ -887,6 +887,9 @@ func updateConfig(body map[string]any) {
 	if v := str(body["save_dir"]); v != "" {
 		cfg.SaveDir = v
 	}
+	if v, ok := body["proxy"].(string); ok {
+		cfg.Proxy = v
+	}
 	if v, ok := body["subdir_by_category"].(bool); ok {
 		cfg.SubdirByCategory = v
 	}
