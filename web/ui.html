@@ -563,8 +563,11 @@ orientations:pickedRes('orientPick'),
 proxy_on:document.getElementById('proxyOn').checked,
 }}
 let prefsTimer=null;
-function savePrefs(){if(selectedTaskId)return;clearTimeout(prefsTimer);
-prefsTimer=setTimeout(()=>api('/api/config',{ui_prefs:collectPrefs()}),600)}
+function savePrefs(){if(selectedTaskId&&!editingTaskId)return;clearTimeout(prefsTimer);
+window._prefs=collectPrefs();
+prefsTimer=setTimeout(()=>api('/api/config',{ui_prefs:window._prefs}),300)}
+window.addEventListener('beforeunload',()=>{if(!window._prefs)return;
+try{navigator.sendBeacon('/api/config',new Blob([JSON.stringify({ui_prefs:window._prefs})],{type:'application/json'}))}catch(e){}})
 document.addEventListener('change',e=>{
 if(e.target.closest('.card'))savePrefs()});
 function toggleMsel(e,id){e.stopPropagation();
@@ -787,6 +790,7 @@ async function saveEdit(){
 if(!editingTaskId)return;
 const{body}=crawlBody();
 const r=await api('/api/task-control',{id:editingTaskId,action:'resume',editing:true,crawl:body});
+if(r.ok){window._prefs=collectPrefs();await api('/api/config',{ui_prefs:window._prefs})}
 toast(r.ok?'已保存，继续采集':'失败：'+(r.error||''));
 editingTaskId=null;loadTasks()}
 async function togglePauseLatest(){
