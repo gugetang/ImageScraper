@@ -2381,6 +2381,8 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     <button class="ghost" id="pauseBtn" style="white-space:nowrap" onclick="togglePauseLatest()">暂停采集</button>
     <button class="ghost" style="white-space:nowrap" onclick="clearTraces()">清空痕迹</button>
     </div>
+    <div class="sec">任务列表</div>
+    <div id="tasks"><div class="hint">暂无任务</div></div>
     <div style="display:flex;gap:8px;align-items:center;margin-top:12px;flex-wrap:wrap">
       <label style="margin:0">定时采集</label>
       <label class="check" style="margin:0 0 0 auto">
@@ -2443,8 +2445,6 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     <div class="hint">任务开始 / 暂停 / 完成 / 失败推送到 Telegram，可用按钮控制。</div>
   </div>
 </div>
-<h2 style="font-size:15px;color:#9db4d8;margin:22px 0 4px">任务</h2>
-<div id="tasks"><div class="hint">暂无任务</div></div>
 <h2 style="font-size:15px;color:#9db4d8;margin:22px 0 4px">已下载图片
   <button class="ghost" style="margin:0 0 0 10px;padding:5px 12px" onclick="loadFiles()">刷新</button>
   <select id="thumbSize" onchange="applyThumbSize(this.value)"
