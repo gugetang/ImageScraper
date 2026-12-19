@@ -246,6 +246,13 @@ func fetch(rawURL, referer string, timeout time.Duration) ([]byte, string, strin
 	req.Header.Set("Accept", "text/html,application/xhtml+xml,image/*,*/*;q=0.8")
 	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
 	req.Header.Set("Accept-Encoding", "gzip")
+	req.Header.Set("Sec-CH-UA", `"Chromium";v="120", "Google Chrome";v="120"`)
+	req.Header.Set("Sec-CH-UA-Mobile", "?0")
+	req.Header.Set("Sec-CH-UA-Platform", `"Windows"`)
+	req.Header.Set("Sec-Fetch-Dest", "document")
+	req.Header.Set("Sec-Fetch-Mode", "navigate")
+	req.Header.Set("Sec-Fetch-Site", "none")
+	req.Header.Set("Upgrade-Insecure-Requests", "1")
 	if referer != "" {
 		req.Header.Set("Referer", referer)
 	}
