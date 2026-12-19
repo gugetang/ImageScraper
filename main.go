@@ -641,6 +641,29 @@ func collectFromURL(startURL string, depth, maxPages int, log func(string), task
 			log(fmt.Sprintf("页面打开失败 %s (%v)", p.url, err))
 			continue
 		}
+		trimmed := strings.TrimSpace(string(data))
+		if strings.Contains(ctype, "json") || strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
+			var payload any
+			if json.Unmarshal(data, &payload) == nil {
+				urls, tags := extractJSONImages(payload)
+				sub, hasSub := "", false
+				if len(tags) > 0 {
+					sub, hasSub = startHost+"/"+tags[0], true
+					log(fmt.Sprintf("JSON API 自动识别：标签 %s → 目录 %s", strings.Join(tags, ", "), sub))
+				}
+				found := 0
+				for _, raw := range urls {
+					abs := resolveURL(finalURL, raw)
+					if !seenImages[abs] {
+						seenImages[abs] = true
+						out = append(out, imgItem{URL: abs, Referer: finalURL, Sub: sub, HasSub: hasSub})
+						found++
+					}
+				}
+				log(fmt.Sprintf("JSON API 自动识别 %s 找到 %d 张图片", finalURL, found))
+				continue
+			}
+		}
 		if ctype != "" && !strings.Contains(ctype, "html") {
 			if strings.HasPrefix(ctype, "image/") && !seenImages[finalURL] {
 				seenImages[finalURL] = true
@@ -947,4 +970,54 @@ func main() {
 	if err := server.ListenAndServe(); err != nil {
 		fmt.Println("已停止:", err)
 	}
+}
+
+// extractJSONImages 递归提取 JSON 里的图片 URL 和标签（通用 API 自动识别）
+func extractJSONImages(v any) ([]string, []string) {
+	var urls, tags []string
+	seen := map[string]bool{}
+	var walk func(any)
+	walk = func(x any) {
+		switch t := x.(type) {
+		case map[string]any:
+			for k, val := range t {
+				lk := strings.ToLower(k)
+				if lk == "tags" || lk == "tag" || lk == "category" || lk == "categories" {
+					switch tv := val.(type) {
+					case string:
+						for _, p := range strings.FieldsFunc(tv, func(r rune) bool { return r == ',' || r == ' ' }) {
+							if c := cleanTag(p); c != "" && len(tags) < 5 {
+								tags = append(tags, c)
+							}
+						}
+					case []any:
+						for _, e := range tv {
+							if str, ok := e.(string); ok {
+								if c := cleanTag(str); c != "" && len(tags) < 5 {
+									tags = append(tags, c)
+								}
+							}
+						}
+					}
+					continue
+				}
+				walk(val)
+			}
+		case []any:
+			for _, e := range t {
+				walk(e)
+			}
+		case string:
+			u := strings.TrimSpace(t)
+			if (strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://") || strings.HasPrefix(u, "/")) && !seen[u] {
+				ext := strings.ToLower(filepath.Ext(strings.Split(u, "?")[0]))
+				if imageExts[ext] || strings.Contains(u, "/image/") || strings.Contains(u, "/images/") {
+					seen[u] = true
+					urls = append(urls, u)
+				}
+			}
+		}
+	}
+	walk(v)
+	return urls, tags
 }
