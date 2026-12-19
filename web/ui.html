@@ -219,7 +219,7 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     <button class="ghost" id="modifyBtn" style="display:none;white-space:nowrap" onclick="modifySelected()">修改任务</button>
     <button class="ghost" id="pauseBtn" style="white-space:nowrap" onclick="togglePauseLatest()">暂停采集</button>
     <button class="ghost" id="clearBtn" style="display:none;white-space:nowrap" onclick="clearSelected()">清空任务</button>
-    <button class="ghost" id="deleteBtn" style="display:none;white-space:nowrap;color:#e74c3c" onclick="deleteSelected()">删除任务</button>
+    <button class="ghost" id="deleteBtn" style="display:none;white-space:nowrap;color:#e74c3c" onclick="deleteSelectedTask()">删除任务</button>
     </div>
     <div class="sec">任务列表</div>
     <div id="taskList"></div>
@@ -600,7 +600,7 @@ async function cancelSelected(){if(!selectedTaskId)return;taskControl(selectedTa
 async function clearSelected(){if(!selectedTaskId)return;
 const r=await api('/api/task-control',{id:selectedTaskId,action:'clear'});
 toast(r.ok?'已清空任务':'失败：'+(r.error||''));loadTasks()}
-async function deleteSelected(){if(!selectedTaskId){toast('没有选中任务');return}
+async function deleteSelectedTask(){if(!selectedTaskId){toast('没有选中任务');return}
 deleteTask(selectedTaskId)}
 async function deleteTask(id){
 const r=await api('/api/task-control',{id,action:'delete'});
