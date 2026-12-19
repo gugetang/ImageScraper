@@ -2374,11 +2374,13 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
           <option value="86400">天</option>
         </select></div></div>
     </div>
-    <button onclick="crawl()">开始采集</button>
-    <button class="ghost" id="queueBtn" onclick="queueCrawl()">添加任务</button>
-    <button id="saveEditBtn" style="display:none" onclick="saveEdit()">保存编辑并继续</button>
-    <button class="ghost" id="pauseBtn" onclick="togglePauseLatest()">暂停采集</button>
-    <button class="ghost" onclick="clearTraces()">清空痕迹</button>
+    <div style="display:flex;gap:8px;flex-wrap:nowrap;overflow-x:auto">
+    <button style="white-space:nowrap" onclick="crawl()">开始采集</button>
+    <button class="ghost" id="queueBtn" style="white-space:nowrap" onclick="queueCrawl()">添加任务</button>
+    <button id="saveEditBtn" style="display:none;white-space:nowrap" onclick="saveEdit()">保存编辑并继续</button>
+    <button class="ghost" id="pauseBtn" style="white-space:nowrap" onclick="togglePauseLatest()">暂停采集</button>
+    <button class="ghost" style="white-space:nowrap" onclick="clearTraces()">清空痕迹</button>
+    </div>
     <div style="display:flex;gap:8px;align-items:center;margin-top:12px;flex-wrap:wrap">
       <label style="margin:0">定时采集</label>
       <label class="check" style="margin:0 0 0 auto">
