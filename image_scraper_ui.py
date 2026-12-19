@@ -2448,7 +2448,7 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
       <span class="hint" id="schedHint" style="margin:0"></span>
     </div>
     <div style="display:flex;gap:8px;flex-wrap:nowrap;overflow-x:auto">
-    <button id="startBtn" style="white-space:nowrap" onclick="crawl()">开始采集</button>
+    <button id="startBtn" style="white-space:nowrap" onclick="crawl()">测试采集</button>
     <button class="ghost" id="queueBtn" style="white-space:nowrap" onclick="queueCrawl()">添加任务</button>
     <button id="saveEditBtn" style="display:none;white-space:nowrap" onclick="saveEdit()">保存编辑并继续</button>
     <button class="ghost" id="pauseBtn" style="white-space:nowrap" onclick="togglePauseLatest()">暂停采集</button>
@@ -2856,7 +2856,7 @@ document.getElementById('startBtn').style.display=selectedTaskId?'none':'';
 const test=tasks.find(t=>t.body&&t.body.test_only&&
 (t.status==='running'||t.status==='paused'));
 document.getElementById('startBtn').textContent=
-test?(test.status==='paused'?'继续采集':'暂停采集'):'开始采集';
+test?(test.status==='paused'?'继续测试':'暂停测试'):'测试采集';
 document.getElementById('queueBtn').style.display=selectedTaskId?'none':'';
 document.getElementById('clearBtn').style.display=selectedTaskId?'':'none';
 document.getElementById('deleteBtn').style.display=selectedTaskId?'':'none';
