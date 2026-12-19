@@ -36,6 +36,17 @@ font-size:14px;background:#14161a}
 #urlStatus .uPending{color:#8a919c}
 #urlStatus .uActive{color:#2ecc71;font-weight:600}
 #urlStatus .uDone{color:#4f8cff}
+#urlTags{margin-top:10px;border:1px dashed #3a3f47;border-radius:10px;padding:10px 12px}
+#urlTags.stale{opacity:.55}
+.tagBar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
+.tagBar .tagHint{font-size:12px;color:#9aa3ad;flex:1 1 100%}
+#tagAllBtn{margin:0;padding:10px 22px;font-size:15px;font-weight:700;background:#2ecc71;color:#fff;border-radius:8px;min-height:42px}
+#tagNoneBtn{margin:0;padding:10px 16px;min-height:42px}
+.tagChips{display:flex;flex-wrap:wrap;gap:8px}
+.tagChips .chip small{opacity:.75;font-size:11px}
+.tagErr{font-size:12px;color:#e74c3c;margin-top:6px;word-break:break-all}
+body.light #urlTags{border-color:#c9d2dc}
+body.light .tagBar .tagHint{color:#66707c}
 #crawlCard.locked input:disabled,#crawlCard.locked select:disabled,#crawlCard.locked textarea:disabled,#crawlCard.locked button:disabled{opacity:.45;cursor:not-allowed}
 label{display:block;font-size:12px;color:#9aa3ad;margin:10px 0 4px}
 input,select,textarea{width:100%;padding:9px;border:1px solid #3a3f47;border-radius:8px;
@@ -183,6 +194,15 @@ color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
     <label>网址</label>
     <textarea id="url" rows="2" placeholder="https://example.com/gallery"></textarea>
     <div id="urlStatus"></div>
+    <div id="urlTags" style="display:none">
+      <div class="tagBar">
+        <button type="button" id="tagAllBtn" onclick="selectAllUrlTags(true)">✓ 全选</button>
+        <button type="button" class="ghost" id="tagNoneBtn" onclick="selectAllUrlTags(false)">全不选</button>
+        <span class="tagHint" id="tagHint"></span>
+      </div>
+      <div class="tagChips" id="tagChips"></div>
+      <div id="tagErrors"></div>
+    </div>
     <div class="row">
       <div style="flex:0 0 auto;min-width:0"><label class="check" style="margin-top:22px"><input type="checkbox" id="proxyOn"> 使用代理</label></div>
       <div><label>采集模式</label>
@@ -615,12 +635,78 @@ freq:document.getElementById('freq').value.trim(),
 ban_wait:+document.getElementById('banWait').value||30,
 proxy:document.getElementById('proxyOn').checked?'__config__':'',
 }}}
+
+// ---- 网址一级标签选择：采集测试只抓当前页列标签，勾选后添加任务只采选中 ----
+let urlTagState=null; // {source:[网址],items:[{name,url,isPage,imgCount,linkCount,on}],errors:[],stale:bool}
+function typedUrls(){return document.getElementById('url').value.split('\n').map(x=>x.trim()).filter(Boolean)}
+function sameUrlList(a,b){return a.length===b.length&&a.every((v,i)=>v===b[i])}
+async function probeUrlTags(urls){
+const btn=document.getElementById('startBtn');const old=btn.textContent;
+btn.disabled=true;btn.textContent='抓取标签中…';
+const r=await api('/api/url-tags',{urls:urls,
+proxy:document.getElementById('proxyOn').checked?'__config__':''});
+btn.disabled=false;btn.textContent=old;
+if(!r||r.error||!Array.isArray(r.results)){toast('标签抓取失败：'+((r&&r.error)||'未知错误'));return}
+const items=[],errors=[];
+r.results.forEach(res=>{
+if(res.error){errors.push(res.url+'：'+res.error);return}
+let host='';try{host=new URL(res.final_url||res.url).host}catch(e){}
+const multi=r.results.length>1;
+items.push({name:(multi?host+' · ':'')+'当前页面',url:res.final_url||res.url,
+isPage:true,imgCount:res.image_count||0,linkCount:1,on:true});
+(res.tags||[]).forEach(t=>items.push({name:(multi?host+' · ':'')+t.name,url:t.url,
+isPage:false,imgCount:0,linkCount:t.count||1,on:false}));
+if(res.truncated)errors.push(res.url+'：一级标签超过 200 个，已截断');
+});
+if(r.truncated_urls)errors.push('网址超过 10 个，只测试了前 10 个');
+urlTagState={source:urls.slice(),items:items,errors:errors,stale:false};
+renderUrlTags();
+const tagN=items.filter(i=>!i.isPage).length;
+toast(errors.length&&!items.length?'标签抓取失败，看下方提示':
+'测试完成：发现一级标签 '+tagN+' 个，勾选后点「添加任务」')}
+function renderUrlTags(){
+const box=document.getElementById('urlTags');if(!box)return;
+if(!urlTagState){box.style.display='none';return}
+box.style.display='';box.classList.toggle('stale',!!urlTagState.stale);
+const sel=urlTagState.items.filter(i=>i.on).length;
+document.getElementById('tagHint').textContent=urlTagState.stale
+?'网址已改，标签已失效，请重新点「采集测试」'
+:'已选 '+sel+' / '+urlTagState.items.length+'（当前页面默认选，标签勾选后才采集；一个都不选=只采当前页面）';
+document.getElementById('tagChips').innerHTML=urlTagState.items.map((it,i)=>
+'<span class="chip'+(it.on?' on':'')+'" onclick="toggleUrlTag('+i+')" title="'+esc(it.url)+'">'
++(it.on?'✓ ':'')+esc(it.name)
++(it.isPage?' <small>'+it.imgCount+'张图</small>':(it.linkCount>1?' <small>×'+it.linkCount+'</small>':''))
++'</span>').join('');
+document.getElementById('tagErrors').innerHTML=urlTagState.errors.map(e=>
+'<div class="tagErr">'+esc(e)+'</div>').join('')}
+function toggleUrlTag(i){if(!urlTagState||urlTagState.stale||crawlLocked)return;
+urlTagState.items[i].on=!urlTagState.items[i].on;renderUrlTags()}
+function selectAllUrlTags(all){if(!urlTagState||urlTagState.stale||crawlLocked)return;
+urlTagState.items.forEach(it=>it.on=all);renderUrlTags()}
+// 添加任务/保存编辑时套用标签选择：选中才进 urls，未选中不访问；失效或未测试则按原网址
+function applyTagSelection(body,urls){
+if(urlTagState&&!urlTagState.stale&&sameUrlList(typedUrls(),urlTagState.source)){
+const sel=urlTagState.items.filter(i=>i.on);
+if(sel.length){
+body.urls=[...new Set(sel.map(i=>i.url))];
+body.selected_tags=sel.map(i=>i.name);
+}else{
+body.urls=urlTagState.source.slice();
+body.selected_tags=['当前页面'];
+}
+return body.urls}
+return urls}
+document.getElementById('url').addEventListener('input',()=>{
+if(urlTagState&&!sameUrlList(typedUrls(),urlTagState.source)){
+urlTagState.stale=true;renderUrlTags()}});
+
 async function crawl(){
 const test=lastTasks.find(t=>t.body&&t.body.test_only&&
 (t.status==='running'||t.status==='paused'));
 if(test){await api('/api/task-control',{id:test.id,action:'delete'});toast('已停止采集，测试数据已删除');loadTasks();return}
 const{keyword,urls,body}=crawlBody();body.test_only=true;
-if(!curCats.size&&!keyword&&!urls.length){
+if(urls.length){await probeUrlTags(urls);return}
+if(!curCats.size&&!keyword){
 toast('请选择分类、填关键词或填网址');return}
 const r=await api('/api/crawl',body);
 toast(r.ok?'采集测试开始（不下载不上传）':'失败：'+(r.error||''));loadTasks()}
@@ -631,7 +717,8 @@ document.querySelectorAll('.extPick,.resPick,.orientPick')
 .forEach(x=>x.checked=false);mselLabels();savePrefs()}
 async function queueCrawl(){
 const{keyword,urls,body}=crawlBody();
-if(!curCats.size&&!keyword&&!urls.length){
+const finalUrls=applyTagSelection(body,urls);
+if(!curCats.size&&!keyword&&!finalUrls.length){
 toast('请选择分类、填关键词或填网址');return}
 const r=await api('/api/crawl',body);
 toast(r.ok?'已添加任务，立即执行':'失败：'+(r.error||''));
@@ -671,7 +758,7 @@ function renderUrlStatus(act){
 let lastTasks=[];let editingTaskId=null;let selectedTaskId=null;
 async function selectTask(id){selectedTaskId=id;editingTaskId=null;
 if(id!==null){const t=lastTasks.find(x=>x.id===id);
-if(t)fillFormFromBody(t.body||{})}else if(window._prefs)applyPrefs(window._prefs)
+if(t)fillFormFromBody(t.body||{})}else{if(window._prefs)applyPrefs(window._prefs);urlTagState=null;renderUrlTags()}
 loadTasks();loadFiles()}
 async function modifySelected(){if(!selectedTaskId)return;
 await editTask(selectedTaskId,false)}
@@ -775,7 +862,13 @@ document.querySelectorAll('.extPick').forEach(x=>x.checked=String(b.ext||'').spl
 document.querySelectorAll('.resPick').forEach(x=>x.checked=(b.resolutions||[]).includes(x.value));
 document.querySelectorAll('.orientPick').forEach(x=>x.checked=(b.orientations||[]).includes(x.value));
 document.getElementById('proxyOn').checked=!!b.proxy;
-mselLabels()}
+mselLabels();
+if(Array.isArray(b.selected_tags)&&b.selected_tags.length){
+urlTagState={source:(b.urls||[]).slice(),stale:true,errors:[],
+items:b.selected_tags.map((n,i)=>({name:n,url:(b.urls||[])[i]||'',isPage:n==='当前页面'||/当前页面$/.test(n),imgCount:0,linkCount:1,on:true}))};
+renderUrlTags();
+document.getElementById('tagHint').textContent='该任务已选标签（网址框为实际采集清单）；改网址后重新点「采集测试」可重选';
+}else{urlTagState=null;renderUrlTags()}}
 async function editTask(id,scroll=true){
 const t=lastTasks.find(x=>x.id===id);if(!t)return;
 if(t.status==='running')await api('/api/task-control',{id,action:'pause'});
@@ -786,7 +879,7 @@ if(scroll)window.scrollTo({top:0,behavior:'smooth'});
 toast('任务已暂停，修改后点「继续任务」');loadTasks()}
 async function saveEdit(){
 if(!editingTaskId)return;
-const{body}=crawlBody();
+const{urls,body}=crawlBody();applyTagSelection(body,urls);
 const r=await api('/api/task-control',{id:editingTaskId,action:'resume',editing:true,crawl:body});
 if(r.ok){window._prefs=collectPrefs();await api('/api/config',{ui_prefs:window._prefs})}
 toast(r.ok?'已保存，继续采集':'失败：'+(r.error||''));

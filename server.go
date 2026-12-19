@@ -1456,6 +1456,8 @@ func handlePOST(w http.ResponseWriter, r *http.Request, path string) {
 		} else {
 			sendJSON(w, map[string]any{"ok": true, "relogin": relogin}, 200)
 		}
+	case "/api/url-tags":
+		handleURLTags(w, body)
 	case "/api/crawl":
 		opts, title, errStr := buildCrawlOpts(body)
 		if errStr != "" {
