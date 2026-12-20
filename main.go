@@ -49,6 +49,9 @@ type Category struct {
 var categories = []Category{
 	{"beauty", "美女", "woman", "001", "woman portrait", "", false},
 	{"handsome", "帅哥", "man", "001", "man portrait", "", false},
+	{"cosplay", "cosplay", "cosplay", "011", "cosplay portrait", "", false},
+	{"hanfu", "汉服", "hanfu", "001", "hanfu traditional chinese clothing portrait", "", false},
+	{"swimwear", "泳装", "swimsuit", "001", "swimsuit beach portrait", "", false},
 	{"scenery", "风景", "landscape nature", "100", "landscape mountains nature", "", false},
 	{"anime", "动漫", "anime", "010", "anime illustration", "", false},
 	{"games", "游戏", "video game", "110", "video game art", "", false},
@@ -60,8 +63,10 @@ var categories = []Category{
 	{"motorcycles", "摩托", "motorcycle", "100", "motorcycle", "", false},
 	{"aircraft", "飞机", "airplane", "100", "airplane aviation", "", false},
 	{"city", "城市", "city", "100", "city skyline night", "", false},
+	{"night", "夜景", "night scenery", "100", "night city lights landscape", "", false},
 	{"architecture", "建筑", "architecture", "100", "architecture building", "", false},
 	{"space", "太空", "space", "100", "nebula galaxy space", "", false},
+	{"starry-sky", "星空", "starry sky", "100", "starry sky milky way", "", false},
 	{"ocean", "海洋", "ocean sea", "100", "ocean waves sea", "", false},
 	{"forest", "森林", "forest", "100", "forest trees", "", false},
 	{"flowers", "花卉", "flowers", "100", "flowers", "", false},
@@ -70,6 +75,7 @@ var categories = []Category{
 	{"tech", "科技", "technology", "100", "technology", "", false},
 	{"abstract", "抽象", "abstract", "100", "abstract art", "", false},
 	{"minimal", "极简", "minimalism", "100", "minimal", "", false},
+	{"phone-wallpaper", "手机壁纸", "phone wallpaper", "111", "vertical phone wallpaper", "", false},
 	{"top", "精选壁纸", "", "111", "landscape wallpaper", "toplist", false},
 }
 

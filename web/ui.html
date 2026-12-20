@@ -263,13 +263,13 @@ label{margin:6px 0 2px}
   <div style="grid-column:1/-1">
     <div id="taskList"></div>
     <div class="card" id="crawlCard" style="margin-top:0;border-radius:0 12px 12px 12px">
-    <div class="sec" id="tagAreaTitle">默认标签</div>
+    <div class="sec" id="tagAreaTitle">默认关键词</div>
     <div id="tagArea">
     <div id="defaultTags">
     <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap">
       <button class="ghost" style="margin:0;padding:6px 14px" onclick="selectAllCats(true)">全选</button>
       <button class="ghost" style="margin:0;padding:6px 14px" onclick="selectAllCats(false)">清空</button>
-      <button class="ghost" style="margin:0;padding:6px 14px" id="editCatsBtn" onclick="toggleEditCats()">编辑分类</button>
+      <button class="ghost" style="margin:0;padding:6px 14px" id="editCatsBtn" onclick="toggleEditCats()">编辑关键词</button>
       <span class="hint" id="catHint" style="margin:0"></span>
     </div>
     <div class="chips" id="cats"></div>
@@ -277,7 +277,7 @@ label{margin:6px 0 2px}
     <div id="urlTags" style="display:none">
       <div class="tagBar">
         <span class="tagHint" id="tagHint"></span>
-        <button type="button" class="ghost" id="tagBackBtn" onclick="backToDefaultTags()">返回默认标签</button>
+        <button type="button" class="ghost" id="tagBackBtn" onclick="backToDefaultTags()">返回默认关键词</button>
         <button type="button" id="tagAllBtn" onclick="selectAllUrlTags(true)">✓ 全选</button>
         <button type="button" class="ghost" id="tagNoneBtn" onclick="selectAllUrlTags(false)">全不选</button>
       </div>
@@ -288,15 +288,15 @@ label{margin:6px 0 2px}
     </div>
     <div class="row catRow">
       <div><label>关键词</label>
-        <input id="keyword" placeholder="如 sunset, girl, nature"><div class="hint" style="margin:4px 0 0">填关键词时所选分类仅作搜索上下文，不逐类重复采集</div></div>
-      <div><label>每类数量</label><input id="count" type="number" value="24" min="0" max="20000" placeholder="0/空=不限制"></div>
+        <input id="keyword" placeholder="如 sunset, girl, nature"><div class="hint" style="margin:4px 0 0">填自定义关键词时所选默认关键词仅作搜索上下文，不逐词重复采集</div></div>
+      <div><label>每词数量</label><input id="count" type="number" value="24" min="0" max="20000" placeholder="0/空=不限制"></div>
       <div><label>排序</label><select id="sorting">
         <option value="">默认</option><option value="relevance">相关</option>
         <option value="toplist">热门</option><option value="random">随机</option>
         <option value="date_added">最新</option></select></div>
     </div>
     <div class="row" style="margin-top:2px">
-      <div><label>数据源（关键词/分类搜索，按顺序兜底）</label>
+      <div><label>数据源（关键词搜索，按顺序兜底）</label>
         <div class="chips" id="srcChips" style="margin-bottom:0"></div></div>
     </div>
     <div class="sec">网址</div>
@@ -304,7 +304,7 @@ label{margin:6px 0 2px}
       <textarea id="url" rows="2" placeholder="https://example.com/gallery（每行一个，可多个）"></textarea>
       <button type="button" id="extractBtn" onclick="extractTags()">提取标签</button>
     </div>
-    <div class="hint" style="margin:4px 0 0">点「提取标签」抓网址一级标签后只采选中的；不提取则按默认标签采集</div>
+    <div class="hint" style="margin:4px 0 0">点「提取标签」抓网址一级标签后只采选中的；不提取则按默认关键词采集</div>
     <div id="urlStatus"></div>
     <div class="sec">图片设置</div>
     <div class="row">
@@ -476,11 +476,11 @@ label{margin:6px 0 2px}
 z-index:50;align-items:center;justify-content:center;padding:20px">
 <div style="background:#1e2126;border:1px solid #2c313a;border-radius:12px;
 max-width:380px;width:100%;padding:22px">
-<h3 style="margin:0 0 12px;font-size:16px">添加分类</h3>
-<label>分类名</label>
+<h3 style="margin:0 0 12px;font-size:16px">添加关键词</h3>
+<label>关键词名</label>
 <input id="newCatName" placeholder="如：樱花">
 <label>英文搜索词</label>
-<input id="newCatQ" placeholder="如：sakura cherry blossom（留空用分类名）" style="margin-bottom:18px">
+<input id="newCatQ" placeholder="如：sakura cherry blossom（留空用关键词名）" style="margin-bottom:18px">
 <div style="display:flex;gap:10px;justify-content:flex-end">
 <button class="ghost" style="margin:0" onclick="closeAddCat()">取消</button>
 <button style="margin:0" onclick="addCategory()">添加</button>
@@ -594,7 +594,7 @@ d.className='chip'+(curCats.has(cat.key)?' on':'');
 d.textContent=cat.name;
 if(editCats){const x=document.createElement('span');x.textContent=' ×';
 x.style.cssText='color:#ff7b72;font-weight:bold';
-x.title='删除这个分类';
+x.title='删除这个关键词';
 x.onclick=e=>{e.stopPropagation();deleteCategory(cat)};
 d.appendChild(x)}
 d.onclick=()=>{if(crawlLocked)return;if(curCats.has(cat.key))curCats.delete(cat.key);
@@ -603,12 +603,12 @@ if(document.getElementById('depth').value==='all')
 document.getElementById('depth').value='0'}
 renderCats();savePrefs()};box.appendChild(d)});
 const add=document.createElement('div');add.className='chip';
-add.style.borderStyle='dashed';add.textContent='+ 添加分类';
+add.style.borderStyle='dashed';add.textContent='+ 添加关键词';
 add.onclick=()=>{document.getElementById('addCatModal').style.display='flex';
 document.getElementById('newCatName').focus()};
 box.appendChild(add);
-document.getElementById('catHint').textContent='已选 '+curCats.size+' / '+allCats.length+' 个默认标签';
-document.getElementById('editCatsBtn').textContent=editCats?'完成编辑':'编辑分类';
+document.getElementById('catHint').textContent='已选 '+curCats.size+' / '+allCats.length+' 个默认关键词';
+document.getElementById('editCatsBtn').textContent=editCats?'完成编辑':'编辑关键词';
 }
 async function clearUiPassword(){
 if(!confirm('清除 UI 登录密码？清除后进入待注册状态，任何人打开页面都可重新注册为管理员'))return;
@@ -641,14 +641,14 @@ document.getElementById('newCatName').addEventListener('keydown',e=>{
 if(e.key==='Enter')addCategory()});
 async function addCategory(){
 const name=document.getElementById('newCatName').value.trim();
-if(!name){toast('请填分类名');return}
+if(!name){toast('请填关键词名');return}
 const q=document.getElementById('newCatQ').value.trim()||name;
 const r=await api('/api/categories',{action:'add',name:name,q:q});
-if(r.ok){toast('分类已添加');document.getElementById('newCatName').value='';document.getElementById('newCatQ').value='';
+if(r.ok){toast('关键词已添加');document.getElementById('newCatName').value='';document.getElementById('newCatQ').value='';
 closeAddCat();curCats.add(r.key);loadConfig()}
 else toast('失败：'+(r.error||''))}
 async function deleteCategory(cat){
-if(!confirm('删除分类「'+cat.name+'」？已下载图片不受影响'))return;
+if(!confirm('删除关键词「'+cat.name+'」？已下载图片不受影响'))return;
 const r=await api('/api/categories',{action:'delete',key:cat.key});
 if(r.ok){toast('已删除');curCats.delete(cat.key);loadConfig()}
 else toast('失败：'+(r.error||''))}
@@ -822,19 +822,19 @@ ban_wait:+document.getElementById('banWait').value||30,
 proxy:document.getElementById('proxyOn').checked?'__config__':'',
 }}}
 
-// ---- 标签区双态：默认标签(内置分类) / 网址一级标签(提取后切换显示同一区域) ----
-// 路径1 添加网址→提取标签→采集: 只采选中标签链接; 路径2 不提取: 网址+默认标签照常采集
+// ---- 标签区双态：默认关键词(内置预设) / 网址一级标签(提取后切换显示同一区域) ----
+// 路径1 添加网址→提取标签→采集: 只采选中标签链接; 路径2 不提取: 网址+默认关键词照常采集
 let tagMode='default'; // 'default' | 'url'
 let urlTagState=null; // {source:[网址],items:[{name,url,isPage,imgCount,linkCount,on}],errors:[],stale:bool}
 function renderTagArea(){
 const urlMode=tagMode==='url'&&!!urlTagState;
-document.getElementById('tagAreaTitle').textContent=urlMode?'网址一级标签':'默认标签';
+document.getElementById('tagAreaTitle').textContent=urlMode?'网址一级标签':'默认关键词';
 document.getElementById('defaultTags').style.display=urlMode?'none':'';
 document.getElementById('urlTags').style.display=urlMode?'':'none';
 const eb=document.getElementById('extractBtn');
 if(eb&&!eb.disabled)eb.textContent=urlMode?(urlTagState.stale?'重新提取':'提取标签'):'提取标签'}
 function backToDefaultTags(){tagMode='default';if(tagModalOpen)closeTagModal();renderTagArea();
-toast('已切回默认标签，采集按默认标签+网址进行')}
+toast('已切回默认关键词，采集按默认关键词+网址进行')}
 async function extractTags(){
 if(crawlLocked)return;
 const urls=typedUrls();
@@ -916,8 +916,8 @@ function toggleUrlTag(i){if(!urlTagState||urlTagState.stale||crawlLocked)return;
 urlTagState.items[i].on=!urlTagState.items[i].on;renderUrlTags()}
 function selectAllUrlTags(all){if(!urlTagState||urlTagState.stale||crawlLocked)return;
 urlTagState.items.forEach(it=>it.on=all);renderUrlTags()}
-// 添加任务/测试/定时/保存编辑时套用：提取态只采选中标签(清默认分类与关键词)；
-// 默认态/失效/未提取则按原网址+默认标签照常采集
+// 添加任务/测试/定时/保存编辑时套用：提取态只采选中标签(清默认关键词与自定义关键词)；
+// 默认态/失效/未提取则按原网址+默认关键词照常采集
 function applyTagSelection(body,urls){
 if(tagMode==='url'&&urlTagState&&!urlTagState.stale&&sameUrlList(typedUrls(),urlTagState.source)){
 body.categories=[];body.keyword='';
@@ -949,7 +949,7 @@ if(test){await api('/api/task-control',{id:test.id,action:'delete'});toast('已�
 const{keyword,urls,body}=crawlBody();body.test_only=true;
 const finalUrls=applyTagSelection(body,urls);
 if(!finalUrls.length&&!curCats.size&&!keyword){
-toast('请选择默认标签、填关键词或填网址');return}
+toast('请选择默认关键词、填自定义关键词或填网址');return}
 const r=await api('/api/crawl',body);
 toast(r.ok?'采集测试开始（不下载不上传）':'失败：'+(r.error||''));loadTasks()}
 function clearDefaultForm(){
@@ -971,7 +971,7 @@ async function queueCrawl(){
 const{keyword,urls,body}=crawlBody();
 const finalUrls=applyTagSelection(body,urls);
 if(!curCats.size&&!keyword&&!finalUrls.length){
-toast('请选择默认标签、填关键词或填网址');return}
+toast('请选择默认关键词、填自定义关键词或填网址');return}
 const r=await api('/api/crawl',body);
 if(r.ok){
 // 添加成功：当前页面变成任务页，参数保留显示；点 + 再开默认页
@@ -988,7 +988,7 @@ document.getElementById('schedFreq').value:'';
 const{keyword,urls,body}=crawlBody();
 const finalUrls=applyTagSelection(body,urls);
 if(freq&&!finalUrls.length&&!curCats.size&&!keyword){
-toast('先选默认标签、填关键词或网址，再保存定时');return}
+toast('先选默认关键词、填自定义关键词或网址，再保存定时');return}
 const r=await api('/api/schedule',{freq:freq,
 time:document.getElementById('schedHour').value+':'+document.getElementById('schedMinute').value,
 weekday:+document.getElementById('schedWeekday').value,crawl:body});
