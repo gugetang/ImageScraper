@@ -159,7 +159,6 @@ header{padding:10px 12px}}
 .tabClose{margin:0;padding:6px 8px;border-radius:0 12px 0 0;background:#e9f6ef;color:#5b7d6c;box-shadow:none;font-size:12px;flex:0 0 auto}
 .taskTabWrap.on .tabClose{background:#fff;color:#0d7a52;border:1px solid #e2f2e9;border-left:0;border-bottom:0}
 .addTabBtn{margin:0;padding:8px 18px;min-width:48px;min-height:38px;touch-action:manipulation;border-radius:12px 12px 0 0;background:#10b981;color:#fff;flex:0 0 auto;font-size:16px;line-height:1}
-.restoreTabsBtn{margin:0;padding:6px 10px;border-radius:12px 12px 0 0;background:#eef8f2;color:#0d7a52;box-shadow:none;border:1px solid #d8efe2;font-size:12px;flex:0 0 auto;white-space:nowrap}
 .taskTab{margin:0;padding:6px 10px;background:#2c3038;color:#9aa3ad;border-radius:10px 10px 0 0;font-size:12px;max-width:170px;flex:0 0 auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .taskTitle{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .taskTab.on{background:#1e2126;color:#e8eaed;border:1px solid #2c3038;border-bottom:0}
@@ -955,7 +954,6 @@ function closeTab(id,ev){ev.stopPropagation();closedTabs.add(id);saveClosedTabs(
 if(selectedTaskId===id){selectedTaskId=null;editingTaskId=null;
 ensureDefaultPage();const pg=defaultPages.find(x=>x.id===activePageId);if(pg&&pg.snap)applySnapshot(pg.snap);else clearDefaultForm();loadFiles()}
 loadTasks()}
-function restoreClosedTabs(){closedTabs.clear();saveClosedTabs();loadTasks()}
 // 多个默认页（浏览器标签式）：每页独立参数，localStorage 持久化
 let defaultPages=[];let activePageId=null;let pageSeq=0;
 try{const saved=JSON.parse(localStorage.getItem('defaultPagesV1')||'null');
@@ -1025,12 +1023,10 @@ if(pg&&pg.snap){window._pagesRestored=true;
 document.addEventListener('DOMContentLoaded',()=>applySnapshot(pg.snap))}})();
 function tabBarHtml(tasks,dotOf){
 const vis=tasks.filter(t=>!closedTabs.has(t.id));
-const hidden=tasks.length-vis.length;
 return '<div class="taskTabs">'
 +defaultPages.map((pg,i)=>{const on=selectedTaskId===null&&pg.id===activePageId;
 return `<span class="taskTabWrap${on?' on':''}"><button type="button" class="taskTab${on?' on':''}" onclick="selectDefaultPage(${pg.id})"><span style="color:#4f8cff">●</span> 默认页${defaultPages.length>1?(i+1):''}</button><button type="button" class="tabClose" title="关闭这个默认页" onclick="closeDefaultPage(${pg.id},event)">×</button></span>`}).join('')
 +vis.map(t=>`<span class="taskTabWrap${t.id===selectedTaskId?' on':''}"><button class="taskTab${t.id===selectedTaskId?' on':''}" onclick="selectTask(${t.id})"><span style="color:${dotOf(t)}">●</span> ${esc(t.title)}</button><button class="tabClose" title="关闭标签（任务继续运行）" onclick="closeTab(${t.id},event)">×</button></span>`).join('')
-+(hidden?`<button class="restoreTabsBtn" onclick="restoreClosedTabs()">已关闭 ${hidden} 个，恢复</button>`:'')
 +'<button type="button" class="addTabBtn" title="新增默认页" aria-label="新增默认页" onclick="newDefaultPage()">+</button></div>'}
 async function selectTask(id){if(id===null){ensureDefaultPage();
 await selectDefaultPage(activePageId);return}
