@@ -1489,8 +1489,26 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 		remoteDirOverride := ""
 		if filterCfg.ClassifyEnabled {
 			w, h, known := imageDimensions(data)
-			category, source := classifyImage(task.ctx, filterCfg, data, w, h, known, task.log)
+			category, source := "", ""
 			tag := tagForItem(item, sub, hasSub)
+			// 按关键词分类：预设关键词用其 Key 作分类、中文名作标签；自由关键词用关键词作分类
+			if hasSub && sub != "" {
+				for _, preset := range allCategories() {
+					if sub == cleanTagRe.ReplaceAllString(preset.Name, "_") {
+						category, source, tag = preset.Key, "keyword", preset.Name
+						break
+					}
+				}
+				if category == "" && opts.Keyword != "" && sub == cleanTagRe.ReplaceAllString(opts.Keyword, "_") {
+					category, source = sub, "keyword"
+					if u, err := url.Parse(item.URL); err == nil && u.Host != "" {
+						tag = displayHostMain(u.Host)
+					}
+				}
+			}
+			if category == "" {
+				category, source = classifyImage(task.ctx, filterCfg, data, w, h, known, task.log)
+			}
 			task.mu.Lock()
 			if task.categoryCounts == nil {
 				task.categoryCounts = map[string]int{}
@@ -1816,10 +1834,12 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 			srcKeyword = newOpts.Keyword
 			setCurrent(fmt.Sprintf("关键词「%s」正在采集中", newOpts.Keyword))
 			task.log(fmt.Sprintf("新增关键词「%s」搜索中…", newOpts.Keyword))
-			for _, it := range collectFromCategory(task, nil, newOpts.Keyword, newOpts.Sorting, count, newOpts.MinSizeKB, task.log, newOpts.Tiers, task.foundCallback(false, nil, ""), newOpts.Sources) {
+			kwSub := cleanTagRe.ReplaceAllString(newOpts.Keyword, "_")
+			for _, it := range collectFromCategory(task, nil, newOpts.Keyword, newOpts.Sorting, count, newOpts.MinSizeKB, task.log, newOpts.Tiers, task.foundCallback(false, nil, kwSub), newOpts.Sources) {
 				seenMu.Lock()
 				if !seenURLs[it.URL] {
 					seenURLs[it.URL] = true
+					it.Sub, it.HasSub = kwSub, true
 					added = append(added, it)
 				}
 				seenMu.Unlock()
@@ -1913,7 +1933,8 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 		if len(presets) > 0 {
 			first = &presets[0]
 		}
-		addFound(collectFromCategory(task, first, opts.Keyword, opts.Sorting, count, opts.MinSizeKB, task.log, opts.Tiers, task.foundCallback(false, nil, ""), opts.Sources), "", false)
+		kwSub := cleanTagRe.ReplaceAllString(opts.Keyword, "_")
+		addFound(collectFromCategory(task, first, opts.Keyword, opts.Sorting, count, opts.MinSizeKB, task.log, opts.Tiers, task.foundCallback(false, nil, kwSub), opts.Sources), kwSub, true)
 		if !task.isCancelled() {
 			task.markSourceDone("keyword")
 			saveTasks()
