@@ -1027,7 +1027,7 @@ return '<div class="taskTabs">'
 +defaultPages.map((pg,i)=>{const on=selectedTaskId===null&&pg.id===activePageId;
 return `<span class="taskTabWrap${on?' on':''}"><button type="button" class="taskTab${on?' on':''}" onclick="selectDefaultPage(${pg.id})"><span style="color:#4f8cff">●</span> 默认页${defaultPages.length>1?(i+1):''}</button><button type="button" class="tabClose" title="关闭这个默认页" onclick="closeDefaultPage(${pg.id},event)">×</button></span>`}).join('')
 +vis.map(t=>`<span class="taskTabWrap${t.id===selectedTaskId?' on':''}"><button class="taskTab${t.id===selectedTaskId?' on':''}" onclick="selectTask(${t.id})"><span style="color:${dotOf(t)}">●</span> ${esc(t.title)}</button><button class="tabClose" title="关闭标签（任务继续运行）" onclick="closeTab(${t.id},event)">×</button></span>`).join('')
-+'<button type="button" class="addTabBtn" title="新增默认页" aria-label="新增默认页" onclick="newDefaultPage()">+</button></div>'}
++'<button type="button" class="addTabBtn" title="新采集" aria-label="新采集" onclick="newDefaultPage()">+新采集</button></div>'}
 async function selectTask(id){if(id===null){ensureDefaultPage();
 await selectDefaultPage(activePageId);return}
 saveActivePage();selectedTaskId=id;editingTaskId=null;
@@ -1097,7 +1097,7 @@ if(window._tabSig!==tabSig){window._tabSig=tabSig;listBox.innerHTML=tabBarHtml(t
 const testTask=all.find(t=>t.body&&t.body.test_only);
 if(!tasks.length&&!testTask){box.innerHTML='<div class="hint">暂无任务</div>';return}
 const t=sel;
-if(!t){box.innerHTML='<div class="hint" style="padding:12px">默认页未在采集，点「开始采集」添加任务，或点上方 + 新增默认页</div>';return}
+if(!t){box.innerHTML='<div class="hint">暂无任务</div>';return}
 const pct=t.total?Math.round(t.done/t.total*100):0;
 const finished=['done','failed','cancelled'].includes(t.status);
 const cFound=t.collect_found||t.total||0,cTarget=t.collect_target||0;
