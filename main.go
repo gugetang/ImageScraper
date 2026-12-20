@@ -76,6 +76,14 @@ var categories = []Category{
 	{"abstract", "抽象", "abstract", "100", "abstract art", "", false},
 	{"minimal", "极简", "minimalism", "100", "minimal", "", false},
 	{"phone-wallpaper", "手机壁纸", "phone wallpaper", "111", "vertical phone wallpaper", "", false},
+	{"qipao", "旗袍", "qipao cheongsam", "001", "qipao cheongsam portrait", "", false},
+	{"japanese-portrait", "日系写真", "japanese girl portrait", "001", "japanese portrait photography", "", false},
+	{"korean-portrait", "韩系写真", "korean girl portrait", "001", "korean portrait photography", "", false},
+	{"pc-wallpaper", "电脑壁纸", "desktop wallpaper", "111", "desktop wallpaper landscape", "", false},
+	{"sunset", "日落", "sunset", "100", "sunset sky landscape", "", false},
+	{"sakura", "樱花", "sakura cherry blossom", "100", "cherry blossom sakura", "", false},
+	{"ink-painting", "水墨", "chinese ink painting", "110", "chinese ink wash painting", "", false},
+	{"oil-painting", "油画", "oil painting", "110", "oil painting art", "", false},
 	{"top", "精选壁纸", "", "111", "landscape wallpaper", "toplist", false},
 }
 
