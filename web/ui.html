@@ -1049,12 +1049,15 @@ ensureDefaultPage();
 (function(){const pg=defaultPages.find(x=>x.id===activePageId);
 if(pg&&pg.snap){window._pagesRestored=true;
 document.addEventListener('DOMContentLoaded',()=>applySnapshot(pg.snap))}})();
+function pageTabName(pg,i){const u=pg.snap&&pg.snap.fields?String(pg.snap.fields.url||'').split('\n').map(x=>x.trim()).filter(Boolean)[0]:'';
+if(u){try{return mainHostName(new URL(/^https?:\/\//i.test(u)?u:'https://'+u).host)}catch(e){return mainHostName(u)}}
+return '默认页'+(defaultPages.length>1?(i+1):'')}
 function tabBarHtml(tasks,dotOf){
 const vis=tasks.filter(t=>!closedTabs.has(t.id));
 return '<div class="taskTabs">'
 +defaultPages.map((pg,i)=>{const on=selectedTaskId===null&&pg.id===activePageId;
-return `<span class="taskTabWrap${on?' on':''}"><button type="button" class="taskTab${on?' on':''}" onclick="selectDefaultPage(${pg.id})"><span style="color:#4f8cff">●</span> 默认页${defaultPages.length>1?(i+1):''}</button><button type="button" class="tabClose" title="关闭这个默认页" onclick="closeDefaultPage(${pg.id},event)">×</button></span>`}).join('')
-+vis.map(t=>`<span class="taskTabWrap${t.id===selectedTaskId?' on':''}"><button class="taskTab${t.id===selectedTaskId?' on':''}" onclick="selectTask(${t.id})"><span style="color:${dotOf(t)}">●</span> ${esc(t.title)}</button><button class="tabClose" title="关闭标签（任务继续运行）" onclick="closeTab(${t.id},event)">×</button></span>`).join('')
+return `<span class="taskTabWrap${on?' on':''}"><button type="button" class="taskTab${on?' on':''}" onclick="selectDefaultPage(${pg.id})"><span style="color:#4f8cff">●</span> ${esc(pageTabName(pg,i))}</button><button type="button" class="tabClose" title="关闭这个默认页" onclick="closeDefaultPage(${pg.id},event)">×</button></span>`}).join('')
++vis.map(t=>`<span class="taskTabWrap${t.id===selectedTaskId?' on':''}"><button class="taskTab${t.id===selectedTaskId?' on':''}" title="${esc(t.title)}" onclick="selectTask(${t.id})"><span style="color:${dotOf(t)}">●</span> #${t.id}</button><button class="tabClose" title="关闭标签（任务继续运行）" onclick="closeTab(${t.id},event)">×</button></span>`).join('')
 +'<button type="button" class="addTabBtn" title="新采集" aria-label="新采集" onclick="newDefaultPage()">+新采集</button></div>'}
 async function selectTask(id){if(id===null){ensureDefaultPage();
 await selectDefaultPage(activePageId);return}
@@ -1120,7 +1123,7 @@ t.status==='paused'?'<span class="badge">已暂停</span>':
 t.status==='cancelled'?'<span class="badge">已取消</span>':
 t.status==='done'?'<span class="badge done">完成</span>':
 t.status==='cleared'?'<span class="badge">已清空</span>':'<span class="badge fail">失败</span>';
-const tabSig=selectedTaskId+'|'+activePageId+'|'+defaultPages.map(x=>x.id).join(',')+'|'+[...closedTabs].join(',')+'|'+tasks.map(t=>t.id+':'+t.title+':'+t.status).join('|');
+const tabSig=selectedTaskId+'|'+activePageId+'|'+defaultPages.map(x=>x.id+':'+pageTabName(x,0)).join(',')+'|'+[...closedTabs].join(',')+'|'+tasks.map(t=>t.id+':'+t.title+':'+t.status).join('|');
 if(window._tabSig!==tabSig){window._tabSig=tabSig;listBox.innerHTML=tabBarHtml(tasks,dotOf)}
 const testTask=all.find(t=>t.body&&t.body.test_only);
 if(!tasks.length&&!testTask){box.innerHTML='<div class="hint">暂无任务</div>';return}
