@@ -43,7 +43,7 @@ type crawlOpts struct {
 	Count, URLCount, Depth, MinSizeKB, MaxSizeKB, RetryCount int
 	Upload, TestOnly, CrawlAll, URLParallel                  bool
 	Sorting, Keyword, Subdir, SaveDir                        string
-	Categories, URLs                                         []string
+	Categories, URLs, Sources                                []string
 	URLTagSubs                                               map[string]string // 选中一级标签: 网址 -> 强制保存子目录(host/标签名, 当前页面为 host)
 	Tiers                                                    map[int]bool
 	AllowedExts                                              map[string]bool
@@ -267,6 +267,13 @@ func buildCrawlOpts(body map[string]any) (*crawlOpts, string, string) {
 				opts.Categories = append(opts.Categories, c.Key)
 			}
 		}
+	}
+	if raw, ok := body["sources"].([]any); ok {
+		var picked []string
+		for _, s := range raw {
+			picked = append(picked, str(s))
+		}
+		opts.Sources = normalizeSources(picked)
 	}
 	opts.Keyword = keyword
 	if opts.CrawlAll {
@@ -2345,6 +2352,7 @@ func handleTaskControl(w http.ResponseWriter, body map[string]any) {
 					merged.MinSizeKB, merged.MaxSizeKB = newOpts.MinSizeKB, newOpts.MaxSizeKB
 					merged.AllowedExts, merged.Tiers, merged.Orientations = newOpts.AllowedExts, newOpts.Tiers, newOpts.Orientations
 					merged.URLTagSubs = newOpts.URLTagSubs
+					merged.Sources = newOpts.Sources
 					task.setOpts(&merged)
 					task.setProxy(newOpts.Proxy)
 				}

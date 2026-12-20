@@ -1802,7 +1802,7 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 			task.log(fmt.Sprintf("新增分类「%s」搜索中…", preset.Name))
 			p := preset
 			sub := cleanTagRe.ReplaceAllString(preset.Name, "_")
-			for _, it := range collectFromCategory(task, &p, "", newOpts.Sorting, count, newOpts.MinSizeKB, task.log, newOpts.Tiers, task.foundCallback(false, nil, sub)) {
+			for _, it := range collectFromCategory(task, &p, "", newOpts.Sorting, count, newOpts.MinSizeKB, task.log, newOpts.Tiers, task.foundCallback(false, nil, sub), newOpts.Sources) {
 				seenMu.Lock()
 				if !seenURLs[it.URL] {
 					seenURLs[it.URL] = true
@@ -1816,7 +1816,7 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 			srcKeyword = newOpts.Keyword
 			setCurrent(fmt.Sprintf("关键词「%s」正在采集中", newOpts.Keyword))
 			task.log(fmt.Sprintf("新增关键词「%s」搜索中…", newOpts.Keyword))
-			for _, it := range collectFromCategory(task, nil, newOpts.Keyword, newOpts.Sorting, count, newOpts.MinSizeKB, task.log, newOpts.Tiers, task.foundCallback(false, nil, "")) {
+			for _, it := range collectFromCategory(task, nil, newOpts.Keyword, newOpts.Sorting, count, newOpts.MinSizeKB, task.log, newOpts.Tiers, task.foundCallback(false, nil, ""), newOpts.Sources) {
 				seenMu.Lock()
 				if !seenURLs[it.URL] {
 					seenURLs[it.URL] = true
@@ -1913,7 +1913,7 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 		if len(presets) > 0 {
 			first = &presets[0]
 		}
-		addFound(collectFromCategory(task, first, opts.Keyword, opts.Sorting, count, opts.MinSizeKB, task.log, opts.Tiers, task.foundCallback(false, nil, "")), "", false)
+		addFound(collectFromCategory(task, first, opts.Keyword, opts.Sorting, count, opts.MinSizeKB, task.log, opts.Tiers, task.foundCallback(false, nil, ""), opts.Sources), "", false)
 		if !task.isCancelled() {
 			task.markSourceDone("keyword")
 			saveTasks()
@@ -1935,7 +1935,7 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 			task.waitIfPaused()
 			setCurrent(fmt.Sprintf("分类「%s」正在采集中", preset.Name))
 			task.log(fmt.Sprintf("分类「%s」搜索中…", preset.Name))
-			addFound(collectFromCategory(task, &preset, "", opts.Sorting, count, opts.MinSizeKB, task.log, opts.Tiers, task.foundCallback(false, nil, cleanTagRe.ReplaceAllString(preset.Name, "_"))), cleanTagRe.ReplaceAllString(preset.Name, "_"), true)
+			addFound(collectFromCategory(task, &preset, "", opts.Sorting, count, opts.MinSizeKB, task.log, opts.Tiers, task.foundCallback(false, nil, cleanTagRe.ReplaceAllString(preset.Name, "_")), opts.Sources), cleanTagRe.ReplaceAllString(preset.Name, "_"), true)
 			if !task.isCancelled() {
 				task.markSourceDone("cat:" + preset.Key)
 				saveTasks()

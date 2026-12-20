@@ -295,6 +295,10 @@ label{margin:6px 0 2px}
         <option value="toplist">热门</option><option value="random">随机</option>
         <option value="date_added">最新</option></select></div>
     </div>
+    <div class="row" style="margin-top:2px">
+      <div><label>数据源（关键词/分类搜索，按顺序兜底）</label>
+        <div class="chips" id="srcChips" style="margin-bottom:0"></div></div>
+    </div>
     <div class="sec">网址</div>
     <div class="urlRow">
       <textarea id="url" rows="2" placeholder="https://example.com/gallery（每行一个，可多个）"></textarea>
@@ -509,6 +513,15 @@ max-width:380px;width:100%;padding:22px">
 </div></div>
 <script>
 let curCats=new Set(['scenery']);let allCats=[];let editCats=false;let hiddenCount=0;
+const SRC_DEFS=[['bing','Bing'],['google','Google'],['wallhaven','Wallhaven'],['openverse','Openverse'],['wikimedia','Wikimedia']];
+let curSources=new Set(SRC_DEFS.map(s=>s[0]));
+function renderSources(){const box=document.getElementById('srcChips');if(!box)return;box.innerHTML='';
+SRC_DEFS.forEach(([key,name])=>{const d=document.createElement('span');
+d.className='chip'+(curSources.has(key)?' on':'');
+d.textContent=(curSources.has(key)?'✓ ':'')+name;
+d.onclick=()=>{if(crawlLocked)return;
+if(curSources.has(key))curSources.delete(key);else curSources.add(key);
+renderSources();savePrefs()};box.appendChild(d)})}
 function catText(t){const c=t.category_counts||{};const ks=Object.keys(c).filter(k=>c[k]>0);
 return ks.length?' · 分类 '+ks.map(k=>k+' '+c[k]).join(' / '):''}
 function toast(m){const t=document.getElementById('toast');t.textContent=m;
@@ -574,7 +587,7 @@ allCats=c.categories;hiddenCount=(c.hidden_categories||[]).length;
 window._prefs=c.ui_prefs||{};if(!window._pagesRestored)applyPrefs(window._prefs);
 document.getElementById('configPathHint').textContent=
 '配置文件：'+(c.config_path||'')+'（Docker 部署需把 /data 挂卷，更新容器才不丢设置）';
-renderCats();renderTagArea()}
+renderCats();renderSources();renderTagArea()}
 function renderCats(){const box=document.getElementById('cats');box.innerHTML='';
 allCats.forEach(cat=>{const d=document.createElement('div');
 d.className='chip'+(curCats.has(cat.key)?' on':'');
@@ -713,6 +726,8 @@ const r=await api('/api/openlist/test',{});
 toast(r.ok?'OpenList 连接成功':'连接失败：'+(r.error||''))}
 function applyPrefs(p){
 if(Array.isArray(p.categories))curCats=new Set(p.categories);
+if(Array.isArray(p.sources))curSources=new Set(p.sources.filter(k=>SRC_DEFS.some(s=>s[0]===k)));
+renderSources();
 const set=(id,v)=>{if(v!==undefined&&v!==null)document.getElementById(id).value=v};
 set('keyword',p.keyword);set('url',p.urls);set('count',p.count);
 set('sorting',p.sorting);set('depth',p.depth);set('urlMode',p.url_mode);set('retryCount',p.retry_count);set('freq',p.freq);set('banWait',p.ban_wait);
@@ -728,7 +743,7 @@ if(p.crawl_all)document.getElementById('depth').value='all';
 if(Array.isArray(p.orientations))document.querySelectorAll('.orientPick')
 .forEach(x=>x.checked=p.orientations.includes(x.value));
 mselLabels()}
-function collectPrefs(){return{categories:[...curCats],
+function collectPrefs(){return{categories:[...curCats],sources:[...curSources],
 keyword:document.getElementById('keyword').value,
 urls:document.getElementById('url').value,
 count:document.getElementById('count').value,
@@ -787,7 +802,7 @@ const keyword=document.getElementById('keyword').value.trim();
 const urls=document.getElementById('url').value.split('\n')
 .map(s=>s.trim()).filter(Boolean);
 return{keyword:keyword,urls:urls,body:{
-categories:[...curCats],keyword:keyword,urls:urls,source_urls:urls,
+categories:[...curCats],sources:[...curSources],keyword:keyword,urls:urls,source_urls:urls,
 count:document.getElementById('count').value===''?null:
 +document.getElementById('count').value,
 depth:document.getElementById('depth').value==='all'?0:
@@ -938,7 +953,7 @@ toast('请选择默认标签、填关键词或填网址');return}
 const r=await api('/api/crawl',body);
 toast(r.ok?'采集测试开始（不下载不上传）':'失败：'+(r.error||''));loadTasks()}
 function clearDefaultForm(){
-curCats=new Set();editCats=false;renderCats();
+curCats=new Set();editCats=false;renderCats();curSources=new Set(SRC_DEFS.map(s=>s[0]));renderSources();
 const set=(i,v)=>{document.getElementById(i).value=v};
 set('keyword','');set('url','');set('count','24');set('sorting','');
 set('minsize','0');set('minsizeUnit','KB');
@@ -1039,7 +1054,7 @@ document.querySelectorAll('#crawlCard input,#crawlCard select,#crawlCard textare
 fields[el.id]=el.type==='checkbox'?el.checked:el.value});
 const picks={};['extPick','resPick','orientPick'].forEach(c=>
 picks[c]=[...document.querySelectorAll('.'+c+':checked')].map(x=>x.value));
-return{fields,picks,cats:[...curCats],tagMode,
+return{fields,picks,cats:[...curCats],sources:[...curSources],tagMode,
 urlTagState:urlTagState?JSON.parse(JSON.stringify(urlTagState)):null}}
 function saveActivePage(){if(selectedTaskId||!activePageId)return;
 const pg=defaultPages.find(x=>x.id===activePageId);if(!pg)return;
@@ -1049,11 +1064,13 @@ Object.entries(snap.fields||{}).forEach(([id,v])=>{const el=document.getElementB
 if(!el)return;if(el.type==='checkbox')el.checked=!!v;else el.value=v});
 ['extPick','resPick','orientPick'].forEach(c=>
 document.querySelectorAll('.'+c).forEach(x=>x.checked=((snap.picks||{})[c]||[]).includes(x.value)));
-curCats=new Set(snap.cats||[]);tagMode=snap.tagMode||'default';
+curCats=new Set(snap.cats||[]);
+curSources=Array.isArray(snap.sources)?new Set(snap.sources.filter(k=>SRC_DEFS.some(s=>s[0]===k))):new Set(SRC_DEFS.map(s=>s[0]));
+tagMode=snap.tagMode||'default';
 urlTagState=snap.urlTagState||null;urlTagQuery='';
 const ts=document.getElementById('tagSearch');if(ts)ts.value='';
 if(tagModalOpen)closeTagModal();
-renderCats();renderUrlTags();mselLabels()}
+renderCats();renderSources();renderUrlTags();mselLabels()}
 function ensureDefaultPage(){if(!defaultPages.length){
 defaultPages=[{id:++pageSeq,snap:null}];activePageId=defaultPages[0].id;persistPages()}
 if(!defaultPages.find(x=>x.id===activePageId))activePageId=defaultPages[0].id}
@@ -1202,6 +1219,8 @@ window._galleryKey=gkey}
 
 function fillFormFromBody(b){
 curCats=new Set(b.categories||[]);renderCats();
+curSources=Array.isArray(b.sources)?new Set(b.sources.filter(k=>SRC_DEFS.some(s=>s[0]===k))):new Set(SRC_DEFS.map(s=>s[0]));
+renderSources();
 const set=(i,v)=>{if(v!==undefined&&v!==null)document.getElementById(i).value=v};
 set('keyword',b.keyword||'');set('url',(b.urls||[]).join('\n'));
 set('count',b.count===null||b.count===undefined?'':b.count);

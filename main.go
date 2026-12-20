@@ -1356,28 +1356,39 @@ func commons(task *Task, preset *Category, keyword string, count, minSizeKB int,
 	return results, nil
 }
 
-func collectFromCategory(task *Task, preset *Category, keyword, sorting string, count, minSizeKB int, log func(string), tiers map[int]bool, onFound foundFunc) []imgItem {
+func collectFromCategory(task *Task, preset *Category, keyword, sorting string, count, minSizeKB int, log func(string), tiers map[int]bool, onFound foundFunc, sources []string) []imgItem {
 	newTotal := 0
 	counting := func(items []imgItem) int {
 		n := notifyFound(onFound, items)
 		newTotal += n
 		return n
 	}
-	sources := []struct {
-		name string
-		fn   func() ([]imgItem, error)
+	// 固定兜底顺序 Bing→Google→Wallhaven→Openverse→Wikimedia，按所选源过滤；
+	// sources 为空=全部（旧任务兼容）。预设分类时 Bing/Google 用 preset 搜索词。
+	chain := []struct {
+		key, name string
+		fn        func() ([]imgItem, error)
 	}{
-		{"Wallhaven", func() ([]imgItem, error) {
+		{"bing", "Bing", func() ([]imgItem, error) {
+			return bingImages(task, preset, keyword, count, minSizeKB, log, tiers, counting)
+		}},
+		{"google", "Google", func() ([]imgItem, error) {
+			return googleImages(task, preset, keyword, count, minSizeKB, log, tiers, counting)
+		}},
+		{"wallhaven", "Wallhaven", func() ([]imgItem, error) {
 			return wallhaven(task, preset, keyword, sorting, count, minSizeKB, log, tiers, counting)
 		}},
-		{"Openverse", func() ([]imgItem, error) {
+		{"openverse", "Openverse", func() ([]imgItem, error) {
 			return openverse(task, preset, keyword, count, minSizeKB, log, tiers, counting)
 		}},
-		{"Wikimedia Commons", func() ([]imgItem, error) {
+		{"wikimedia", "Wikimedia Commons", func() ([]imgItem, error) {
 			return commons(task, preset, keyword, count, minSizeKB, log, tiers, counting)
 		}},
 	}
-	for _, s := range sources {
+	for _, s := range chain {
+		if !sourceEnabled(sources, s.key) {
+			continue
+		}
 		if task != nil {
 			if task.isCancelled() {
 				return nil
