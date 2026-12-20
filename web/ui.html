@@ -743,7 +743,7 @@ const keyword=document.getElementById('keyword').value.trim();
 const urls=document.getElementById('url').value.split('\n')
 .map(s=>s.trim()).filter(Boolean);
 return{keyword:keyword,urls:urls,body:{
-categories:[...curCats],keyword:keyword,urls:urls,
+categories:[...curCats],keyword:keyword,urls:urls,source_urls:urls,
 count:document.getElementById('count').value===''?null:
 +document.getElementById('count').value,
 depth:document.getElementById('depth').value==='all'?0:
@@ -949,7 +949,7 @@ function renderUrlStatus(act){
   const box=document.getElementById('urlStatus');if(!box)return;
   if(!act){box.innerHTML='';return}
   // 只显示填写的网址，子页面不显示；状态取同网址记录，子页采集中算该网址进行中
-  const entered=(act.body&&Array.isArray(act.body.urls))?act.body.urls:[];
+  const entered=(act.body&&Array.isArray(act.body.source_urls)&&act.body.source_urls.length)?act.body.source_urls:((act.body&&Array.isArray(act.body.urls))?act.body.urls:[]);
   if(!entered.length){box.innerHTML='';return}
   const stateOf={};(act.urls||[]).forEach(u=>{stateOf[u.url]=u.state});
   const anyActive=(act.urls||[]).some(u=>u.state==='active');
