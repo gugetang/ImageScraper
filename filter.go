@@ -1,7 +1,7 @@
 package main
 
-// 鉴黄（NSFW 过滤）、自动识别分类上传、随机 ID 文件名。
-// 三组功能默认全关，配置在 config.json 的 filter 段，系统设置里可改。
+// 鉴黄（NSFW 过滤）、OCR 带字删除、自动识别分类上传、随机 ID 文件名。
+// 四组功能默认全关，配置在 config.json 的 filter 段，系统设置里可改。
 
 import (
 	"bytes"
@@ -10,14 +10,21 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
+	_ "image/png"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
 	"net/url"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // classifyCategories 自动分类的固定分类（与 picapi 九分类一致）
@@ -30,6 +37,8 @@ type filterSettings struct {
 	NSFWEnabled        bool
 	NSFWAPIURL         string
 	NSFWThreshold      float64
+	OCREnabled         bool
+	OCRMinChars        int
 	ClassifyEnabled    bool
 	UploadPathTemplate string
 	AIAPIURL           string
@@ -43,6 +52,8 @@ func defaultFilterMap() map[string]any {
 		"nsfw_enabled":         false,
 		"nsfw_api_url":         "",
 		"nsfw_threshold":       0.7,
+		"ocr_enabled":          false,
+		"ocr_min_chars":        8,
 		"classify_enabled":     false,
 		"upload_path_template": "",
 		"ai_api_url":           "",
@@ -53,7 +64,7 @@ func defaultFilterMap() map[string]any {
 }
 
 func parseFilterSettings(m map[string]any) filterSettings {
-	fs := filterSettings{NSFWThreshold: 0.7}
+	fs := filterSettings{NSFWThreshold: 0.7, OCRMinChars: 8}
 	if m == nil {
 		return fs
 	}
@@ -62,6 +73,12 @@ func parseFilterSettings(m map[string]any) filterSettings {
 	if v, ok := m["nsfw_threshold"]; ok {
 		if t := num(v); t > 0 && t <= 1 {
 			fs.NSFWThreshold = t
+		}
+	}
+	fs.OCREnabled = boolOf(m["ocr_enabled"])
+	if v, ok := m["ocr_min_chars"]; ok {
+		if n := int(num(v)); n >= 1 && n <= 1000 {
+			fs.OCRMinChars = n
 		}
 	}
 	fs.ClassifyEnabled = boolOf(m["classify_enabled"])
@@ -161,6 +178,100 @@ func checkNSFW(ctx context.Context, apiURL string, data []byte, filename string)
 		return nil, fmt.Errorf("鉴黄服务 HTTP %d", resp.StatusCode)
 	}
 	return parseNSFWScores(body)
+}
+
+// ---------------------------------------------------------------- OCR 带字删除
+
+// OCR 限并发 2（tesseract 吃 CPU）；超时/失败/无 tesseract 由调用方放行
+var ocrSem = make(chan struct{}, 2)
+
+// countOCRChars 统计识别文本里字母/数字字符数（汉字/假名/谚文都是 Letter），标点空格不计
+func countOCRChars(text string) int {
+	n := 0
+	for _, r := range text {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			n++
+		}
+	}
+	return n
+}
+
+// ocrBlocked 识别字数 >= 最小字数判定带字/水印
+func ocrBlocked(count, minChars int) bool {
+	if minChars < 1 || minChars > 1000 {
+		minChars = 8
+	}
+	return count >= minChars
+}
+
+// prepareOCRImage jpg/png 先缩到最长边 800 再喂 tesseract（省算力，与原流水线一致）；
+// webp/avif/gif 等标准库解不了的原样返回，tesseract 识别不了时调用方放行
+func prepareOCRImage(data []byte) []byte {
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return data
+	}
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= 0 || h <= 0 || int64(w)*int64(h) > 64<<20 {
+		return data
+	}
+	longest := w
+	if h > longest {
+		longest = h
+	}
+	if longest <= 800 {
+		return data
+	}
+	nw, nh := w*800/longest, h*800/longest
+	if nw < 1 {
+		nw = 1
+	}
+	if nh < 1 {
+		nh = 1
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, nw, nh))
+	for y := 0; y < nh; y++ {
+		sy := b.Min.Y + y*h/nh
+		for x := 0; x < nw; x++ {
+			dst.Set(x, y, color.RGBAModel.Convert(img.At(b.Min.X+x*w/nw, sy)))
+		}
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: 80}); err != nil {
+		return data
+	}
+	return buf.Bytes()
+}
+
+// ocrCharCount 跑 tesseract 识别并返回有效字数；无 tesseract/超时/失败返回 error（调用方放行）
+func ocrCharCount(ctx context.Context, data []byte) (int, error) {
+	select {
+	case ocrSem <- struct{}{}:
+		defer func() { <-ocrSem }()
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+	bin, err := exec.LookPath("tesseract")
+	if err != nil {
+		return 0, fmt.Errorf("未找到 tesseract: %w", err)
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(reqCtx, bin, "stdin", "stdout", "-l", "eng+chi_sim", "--psm", "11")
+	cmd.Stdin = bytes.NewReader(prepareOCRImage(data))
+	cmd.Env = append(os.Environ(), "OMP_THREAD_LIMIT=1")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if len(msg) > 200 {
+			msg = msg[:200]
+		}
+		return 0, fmt.Errorf("tesseract 失败: %v %s", err, msg)
+	}
+	return countOCRChars(string(out)), nil
 }
 
 // ---------------------------------------------------------------- 分类

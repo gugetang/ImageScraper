@@ -427,11 +427,14 @@ label{margin:6px 0 2px}
     <button class="ghost" id="tgTestBtn" onclick="testTelegram()">测试推送</button>
     <div class="hint">任务开始 / 暂停 / 完成 / 失败推送到 Telegram，可用按钮控制。</div>
   </div>
-  <div class="card sysCard"><h2>鉴黄 / 分类 / 随机 ID</h2>
+  <div class="card sysCard"><h2>鉴黄 / 带字删除 / 分类 / 随机 ID</h2>
     <label class="check"><input type="checkbox" id="nsfwEnabled"> 鉴黄过滤（露点图不保存不上传）</label>
     <label>鉴黄服务地址</label><input id="nsfwUrl" placeholder="http://127.0.0.1:13333/classify">
     <label>鉴黄阈值（porn+hentai ≥ 阈值删除，泳装不删）</label>
     <input id="nsfwThreshold" type="number" value="0.7" min="0.01" max="1" step="0.05">
+    <label class="check"><input type="checkbox" id="ocrEnabled"> 识别字体删除（带字/水印图不保存不上传）</label>
+    <label>最小字数（识别字数 ≥ 该值删除）</label>
+    <input id="ocrMinChars" type="number" value="8" min="1" max="1000" step="1">
     <label class="check"><input type="checkbox" id="classifyEnabled"> 自动识别分类上传到标签（云盘目录/分类/标签/）</label>
     <label>AI 接口地址（OpenAI 兼容，未填或识别失败归 other）</label>
     <input id="aiUrl" placeholder="https://api.example.com/v1">
@@ -443,7 +446,7 @@ label{margin:6px 0 2px}
     <input id="uploadTemplate" placeholder="留空 = 云盘目录/{category}/{tag}">
     <label class="check"><input type="checkbox" id="randomIdEnabled"> 随机 ID 文件名（6 位字母数字）</label>
     <button class="ghost" onclick="saveSettings()">保存设置</button>
-    <div class="hint">三组功能默认关。鉴黄服务需接受 multipart 字段 image 并返回 porn/hentai/sexy 等分数；服务超时/失败时放行不卡任务。AI Key 保存在服务器本地 config.json（明文，权限 600）。</div>
+    <div class="hint">四组功能默认关。鉴黄服务需接受 multipart 字段 image 并返回 porn/hentai/sexy 等分数；带字删除用镜像内置 tesseract（英文+简体中文）识别；服务/识别超时或失败时放行不卡任务。AI Key 保存在服务器本地 config.json（明文，权限 600）。</div>
   </div>
 </div>
 <h2 style="font-size:15px;color:#9db4d8;margin:22px 0 4px">已下载图片 <span class="hint" id="galleryScope" style="font-size:12px">（全部）</span>
@@ -559,6 +562,8 @@ applyTgEnabled();
 document.getElementById('nsfwEnabled').checked=!!c.filter.nsfw_enabled;
 document.getElementById('nsfwUrl').value=c.filter.nsfw_api_url||'';
 document.getElementById('nsfwThreshold').value=c.filter.nsfw_threshold||0.7;
+document.getElementById('ocrEnabled').checked=!!c.filter.ocr_enabled;
+document.getElementById('ocrMinChars').value=c.filter.ocr_min_chars||8;
 document.getElementById('classifyEnabled').checked=!!c.filter.classify_enabled;
 document.getElementById('aiUrl').value=c.filter.ai_api_url||'';
 document.getElementById('aiKey').value=c.filter.ai_api_key||'';
@@ -658,6 +663,8 @@ allowed_user_ids:document.getElementById('tgAllowedUsers').value},
 filter:{nsfw_enabled:document.getElementById('nsfwEnabled').checked,
 nsfw_api_url:document.getElementById('nsfwUrl').value,
 nsfw_threshold:+document.getElementById('nsfwThreshold').value||0.7,
+ocr_enabled:document.getElementById('ocrEnabled').checked,
+ocr_min_chars:+document.getElementById('ocrMinChars').value||8,
 classify_enabled:document.getElementById('classifyEnabled').checked,
 upload_path_template:document.getElementById('uploadTemplate').value,
 ai_api_url:document.getElementById('aiUrl').value,
@@ -1184,7 +1191,7 @@ box.innerHTML=`<div class="task" style="margin-top:0;border-radius:12px">
 ${t.current&&(t.status==='running'||t.status==='paused')?`<div class="hint" style="color:#2ecc71">${esc(t.current)}</div>`:''}
 ${t.wait_remaining_sec>0&&(t.status==='running'||t.status==='paused')?`<div class="hint" style="color:#f1c40f">⏳ ${esc(t.wait_label||'重试等待')}：${fmtWait(t.wait_remaining_sec)} 后重试${t.status==='paused'?'（已暂停，倒计时冻结）':''}</div>`:''}
 ${collectBar}${downloadBar}${uploadBar}
-<div style="font-size:12px;color:#9aa3ad;margin-top:6px">去重 ${t.deduped||0} · 跳过 ${t.skipped} · 鉴黄删除 ${t.nsfw_deleted||0}${catText(t)} · ${t.created_at}</div>
+<div style="font-size:12px;color:#9aa3ad;margin-top:6px">去重 ${t.deduped||0} · 跳过 ${t.skipped} · 鉴黄删除 ${t.nsfw_deleted||0} · 带字删除 ${t.ocr_deleted||0}${catText(t)} · ${t.created_at}</div>
 <div class="logs">${esc(t.logs.join('\n'))}</div></div>`;
 const newLogs=box.querySelector('.logs');if(newLogs){newLogs.scrollTop=logAtBottom?newLogs.scrollHeight:(logScroll||0)}
 // 画廊跟随采集状态：选中任务已下载数/状态变化时才刷新，避免每秒全量拉

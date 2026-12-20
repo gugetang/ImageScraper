@@ -1,11 +1,17 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/jpeg"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -81,7 +87,6 @@ func TestCheckNSFWMocksServer(t *testing.T) {
 		t.Error("HTTP 500 应报错")
 	}
 }
-
 
 func TestParseAIResponse(t *testing.T) {
 	cat, err := parseAIResponse([]byte(`{"choices":[{"message":{"content":"anime"}}]}`))
@@ -206,11 +211,143 @@ func TestClassifyRemoteDirAndTag(t *testing.T) {
 
 func TestParseFilterSettingsDefaults(t *testing.T) {
 	fs := parseFilterSettings(nil)
-	if fs.NSFWEnabled || fs.ClassifyEnabled || fs.RandomIDEnabled || fs.NSFWThreshold != 0.7 {
+	if fs.NSFWEnabled || fs.OCREnabled || fs.ClassifyEnabled || fs.RandomIDEnabled || fs.NSFWThreshold != 0.7 || fs.OCRMinChars != 8 {
 		t.Fatalf("默认应全关、阈值 0.7: %+v", fs)
 	}
 	fs = parseFilterSettings(map[string]any{"nsfw_enabled": true, "nsfw_threshold": 1.5})
 	if !fs.NSFWEnabled || fs.NSFWThreshold != 0.7 {
 		t.Fatalf("非法阈值应回默认: %+v", fs)
+	}
+	fs = parseFilterSettings(map[string]any{"ocr_enabled": true, "ocr_min_chars": float64(12)})
+	if !fs.OCREnabled || fs.OCRMinChars != 12 {
+		t.Fatalf("OCR 设置解析: %+v", fs)
+	}
+	fs = parseFilterSettings(map[string]any{"ocr_min_chars": float64(0)})
+	if fs.OCRMinChars != 8 {
+		t.Fatalf("非法最小字数应回默认 8: %+v", fs)
+	}
+}
+
+func TestCountOCRChars(t *testing.T) {
+	cases := []struct {
+		text string
+		want int
+	}{
+		{"Hello 世界 123!", 10},      // 英文5+汉字2+数字3，空格感叹号不计
+		{"こんにちは", 5},               // 平假名
+		{"カタカナテスト", 7},             // 片假名
+		{"안녕하세요", 5},               // 谚文
+		{"，。！？·—…、；：「」『』", 0},      // 纯标点不计
+		{"  \n\t\r ", 0},           // 纯空白不计
+		{"www.example.com 水印", 15}, // 域名13字母+汉字2，点不计
+		{"第3页 共12页", 7},            // 汉字4+数字3
+		{"", 0},
+	}
+	for i, c := range cases {
+		if got := countOCRChars(c.text); got != c.want {
+			t.Errorf("case %d: countOCRChars(%q)=%d want %d", i, c.text, got, c.want)
+		}
+	}
+}
+
+func TestOCRBlocked(t *testing.T) {
+	if !ocrBlocked(8, 8) {
+		t.Error("等于最小字数应删")
+	}
+	if ocrBlocked(7, 8) {
+		t.Error("低于最小字数应放行")
+	}
+	if !ocrBlocked(3, 3) || ocrBlocked(2, 3) {
+		t.Error("自定义最小字数边界不对")
+	}
+	if !ocrBlocked(8, 0) || ocrBlocked(7, 0) {
+		t.Error("非法最小字数应按默认 8")
+	}
+}
+
+func TestPrepareOCRImage(t *testing.T) {
+	// 大图缩到最长边 800
+	img := image.NewRGBA(image.Rect(0, 0, 1600, 900))
+	for y := 0; y < 900; y++ {
+		for x := 0; x < 1600; x++ {
+			img.Set(x, y, color.RGBA{uint8(x % 256), uint8(y % 256), 128, 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, nil); err != nil {
+		t.Fatal(err)
+	}
+	out := prepareOCRImage(buf.Bytes())
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(out))
+	if err != nil || cfg.Width != 800 || cfg.Height != 450 {
+		t.Fatalf("缩放结果: %dx%d err=%v", cfg.Width, cfg.Height, err)
+	}
+	// 小图原样返回
+	small := image.NewRGBA(image.Rect(0, 0, 100, 50))
+	var sbuf bytes.Buffer
+	if err := jpeg.Encode(&sbuf, small, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := prepareOCRImage(sbuf.Bytes()); !bytes.Equal(got, sbuf.Bytes()) {
+		t.Error("小图应原样返回")
+	}
+	// 解不了的（webp 等/垃圾数据）原样返回
+	garbage := []byte("RIFFxxxxWEBPVP8 not really")
+	if got := prepareOCRImage(garbage); !bytes.Equal(got, garbage) {
+		t.Error("解不了应原样返回")
+	}
+}
+
+// installFakeTesseract 在临时目录放假 tesseract 并注入 PATH；
+// 输出由环境变量 MOCK_OCR_TEXT 控制，MOCK_OCR_FAIL=1 时退出码 1
+func installFakeTesseract(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	script := "#!/bin/sh\n" +
+		"if [ -n \"$MOCK_OCR_ARGS_FILE\" ]; then echo \"$@\" > \"$MOCK_OCR_ARGS_FILE\"; fi\n" +
+		"cat > /dev/null\n" +
+		"if [ \"$MOCK_OCR_FAIL\" = \"1\" ]; then echo 'mock ocr error' >&2; exit 1; fi\n" +
+		"printf '%s' \"$MOCK_OCR_TEXT\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "tesseract"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+}
+
+func TestOCRCharCountMockTesseract(t *testing.T) {
+	installFakeTesseract(t)
+	argsFile := filepath.Join(t.TempDir(), "args")
+	t.Setenv("MOCK_OCR_ARGS_FILE", argsFile)
+	img := []byte("fake image bytes")
+
+	// 带字达到阈值 -> 判定删除
+	t.Setenv("MOCK_OCR_TEXT", "这是水印文字啊 hello")
+	count, err := ocrCharCount(context.Background(), img)
+	if err != nil || count != 12 || !ocrBlocked(count, 8) {
+		t.Fatalf("带字图: count=%d err=%v", count, err)
+	}
+	args, _ := os.ReadFile(argsFile)
+	if got := strings.TrimSpace(string(args)); got != "stdin stdout -l eng+chi_sim --psm 11" {
+		t.Fatalf("tesseract 参数: %q", got)
+	}
+
+	// 字数不足 -> 放行
+	t.Setenv("MOCK_OCR_TEXT", "hi 你好")
+	count, err = ocrCharCount(context.Background(), img)
+	if err != nil || count != 4 || ocrBlocked(count, 8) {
+		t.Fatalf("少字图: count=%d err=%v", count, err)
+	}
+
+	// tesseract 执行失败 -> 返回 error（调用方放行）
+	t.Setenv("MOCK_OCR_FAIL", "1")
+	if _, err = ocrCharCount(context.Background(), img); err == nil {
+		t.Fatal("tesseract 失败应返回 error")
+	}
+}
+
+func TestOCRCharCountNoTesseract(t *testing.T) {
+	t.Setenv("PATH", t.TempDir()) // 空目录，无 tesseract
+	if _, err := ocrCharCount(context.Background(), []byte("x")); err == nil {
+		t.Fatal("无 tesseract 应返回 error（调用方放行）")
 	}
 }

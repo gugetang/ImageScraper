@@ -106,14 +106,15 @@ docker compose down              # 停止（./data 里的数据保留）
   - `IMAGE_SCRAPER_SAVE_DIR`：默认图片保存目录（UI 里改过之后以配置文件为准）
 - **安全**：首次打开需注册管理员（未注册时除注册外接口一律 401）；UI 密码以 PBKDF2-HMAC-SHA256 哈希存储（旧明文登录后自动升级），会话 7 天过期，改密/改用户名/清除密码会吊销全部会话；登录失败限流、CSRF 同源校验、爬取目标禁止内网地址（SSRF 防护）。清除密码后进入待注册状态，任何人可重新注册，公网部署慎用。Telegram 群聊控制建议填「允许控制的用户 ID」。
 
-## 鉴黄 / 自动分类 / 随机 ID（默认关）
+## 鉴黄 / 带字删除 / 自动分类 / 随机 ID（默认关）
 
-系统设置「鉴黄 / 分类 / 随机 ID」卡片里三组开关，默认全部关闭，不影响原有采集：
+系统设置「鉴黄 / 带字删除 / 分类 / 随机 ID」卡片里四组开关，默认全部关闭，不影响原有采集：
 
 - **鉴黄过滤**：开启后每张图下载完成、落盘前，以 `multipart/form-data` 字段名 `image` POST 到「鉴黄服务地址」，服务返回 JSON 分数（`porn`/`hentai`/`sexy`/`neutral`/`drawing`，0-1，也兼容 `{"scores":{...}}` 嵌套）。`porn + hentai >= 阈值`（默认 0.7）判定露点，删除不保存不上传，任务状态计 `鉴黄删除`；`sexy` 不计入，泳装/比基尼保留。服务超时（15 秒）或失败时放行并记日志，不卡任务；请求并发上限 4。
+- **识别字体删除（OCR）**：开启后每张图在鉴黄之后、落盘前用镜像内置 `tesseract`（`-l eng+chi_sim --psm 11`）识别文字，jpg/png 先缩到最长边 800 再识别；识别文本中字母/数字/汉字/假名/谚文字符数 `>= 最小字数`（默认 8）判定带字/水印，删除不保存不上传，任务状态计 `带字删除`。webp/avif/gif 原样喂 tesseract；无 tesseract、超时（30 秒）或识别失败时放行并记日志，不卡任务；识别并发上限 2。非 Docker 部署需自行安装 tesseract 及 eng/chi_sim 语言包。
 - **自动识别分类上传到标签**：开启后每张图识别分类（固定九类 `random/beauty/scenery/portrait/anime/wallpaper/nature/cosplay/other`），任务状态按分类计数、日志逐张记录。识别只走 AI：配 AI 接口地址+模型后调 OpenAI 兼容 `chat/completions`（图片 base64 data URL，只回一个分类词；地址可填 `.../v1` 基础地址或完整 `.../chat/completions`，Key 可选），未配 AI 或识别失败归 `other`。同时开启自动上传时，上传路径为 `云盘目录/{category}/{tag}/文件名`，`tag` 为该图所属标签（无标签用站点主名）；「上传路径模板」可自定义，占位符 `{remote_dir}`/`{category}`/`{tag}`/`{host}`，留空用默认路径。
 - **随机 ID 文件名**：开启后保存/上传文件名改为 6 位字母数字混合随机 ID + 原扩展名，冲突自动换一个；内容 hash 去重不受文件名影响。
 
-配置保存在 `config.json` 的 `filter` 段（`nsfw_enabled`/`nsfw_api_url`/`nsfw_threshold`/`classify_enabled`/`upload_path_template`/`ai_api_url`/`ai_api_key`/`ai_model`/`random_id_enabled`）；AI Key 在设置接口脱敏回显、明文存本地配置文件（权限 600）。
+配置保存在 `config.json` 的 `filter` 段（`nsfw_enabled`/`nsfw_api_url`/`nsfw_threshold`/`ocr_enabled`/`ocr_min_chars`/`classify_enabled`/`upload_path_template`/`ai_api_url`/`ai_api_key`/`ai_model`/`random_id_enabled`）；AI Key 在设置接口脱敏回显、明文存本地配置文件（权限 600）。
 
 作者：Alilang

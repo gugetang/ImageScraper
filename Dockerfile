@@ -6,7 +6,7 @@ COPY web ./web
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /imagescraper .
 
 FROM alpine:latest
-RUN apk add --no-cache ca-certificates
+RUN apk add --no-cache ca-certificates tesseract-ocr tesseract-ocr-data-chi_sim tesseract-ocr-data-eng
 WORKDIR /app
 COPY --from=build /imagescraper /app/imagescraper
 

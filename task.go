@@ -399,6 +399,7 @@ type Task struct {
 	deduped        int
 	deleted        int
 	nsfwDeleted    int
+	ocrDeleted     int
 	categoryCounts map[string]int
 	retrying       int
 	logs           []string
@@ -979,7 +980,7 @@ func (t *Task) toDict() map[string]any {
 		"failed": t.failed, "uploaded": t.uploaded, "upload_total": t.uploadTotal,
 		"upload_done": t.uploadDone, "upload_failed": t.uploadFailed,
 		"upload_skipped": t.uploadSkipped, "deduped": t.deduped,
-		"deleted": t.deleted, "nsfw_deleted": t.nsfwDeleted,
+		"deleted": t.deleted, "nsfw_deleted": t.nsfwDeleted, "ocr_deleted": t.ocrDeleted,
 		"category_counts": catCounts, "body": body, "retrying": t.retrying,
 		"logs": append([]string{}, logs...), "urls": urls,
 		"current": t.current, "created_at": t.CreatedAt,
@@ -1369,6 +1370,18 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 				bump(func() { task.nsfwDeleted++ })
 				return fmt.Sprintf("鉴黄删除（porn %.2f + hentai %.2f >= %.2f）%s",
 					scores["porn"], scores["hentai"], filterCfg.NSFWThreshold, item.URL), false
+			}
+		}
+		if filterCfg.OCREnabled {
+			// 先鉴黄后 OCR：露点图已删就不花算力识别文字
+			count, err := ocrCharCount(task.ctx, data)
+			if err != nil {
+				// 无 tesseract/超时/失败放行，不卡任务
+				task.log(fmt.Sprintf("OCR 检查失败，放行 %s (%v)", item.URL, err))
+			} else if ocrBlocked(count, filterCfg.OCRMinChars) {
+				bump(func() { task.ocrDeleted++ })
+				return fmt.Sprintf("带字删除（OCR 识别 %d 字 >= %d）%s",
+					count, filterCfg.OCRMinChars, item.URL), false
 			}
 		}
 		sum := md5.Sum(data)
@@ -2208,6 +2221,7 @@ func applyRestoreEntry(task *Task, entry map[string]any) {
 	task.deduped = int(num(entry["deduped"]))
 	task.deleted = int(num(entry["deleted"]))
 	task.nsfwDeleted = int(num(entry["nsfw_deleted"]))
+	task.ocrDeleted = int(num(entry["ocr_deleted"]))
 	if raw, ok := entry["category_counts"].(map[string]any); ok {
 		task.categoryCounts = map[string]int{}
 		for k, v := range raw {

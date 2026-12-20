@@ -380,6 +380,14 @@ func buildCrawlOpts(body map[string]any) (*crawlOpts, string, string) {
 func str(v any) string  { s, _ := v.(string); return s }
 func boolOf(v any) bool { b, _ := v.(bool); return b }
 
+// ocrMinCharsOf 配置里没存/非法时回默认 8，前端不显示 0
+func ocrMinCharsOf(flt map[string]any) int {
+	if n := int(num(flt["ocr_min_chars"])); n >= 1 && n <= 1000 {
+		return n
+	}
+	return 8
+}
+
 // ---------------------------------------------------------------- Telegram
 
 var tgKeyboard = map[string]any{"inline_keyboard": []any{[]any{
@@ -730,7 +738,7 @@ func saveTasks() {
 			"upload_total": t.uploadTotal, "upload_done": t.uploadDone,
 			"upload_failed": t.uploadFailed, "upload_skipped": t.uploadSkipped,
 			"deduped": t.deduped, "deleted": t.deleted,
-			"nsfw_deleted": t.nsfwDeleted, "category_counts": t.categoryCounts,
+			"nsfw_deleted": t.nsfwDeleted, "ocr_deleted": t.ocrDeleted, "category_counts": t.categoryCounts,
 		}
 		t.mu.Unlock()
 		if done := t.urlsDoneList(); len(done) > 0 {
@@ -851,6 +859,8 @@ func restoreTasks() {
 		task.total, task.done = int(num(entry["total"])), int(num(entry["done"]))
 		task.ok, task.skipped, task.failed = int(num(entry["ok"])), int(num(entry["skipped"])), int(num(entry["failed"]))
 		task.uploaded = int(num(entry["uploaded"]))
+		task.nsfwDeleted = int(num(entry["nsfw_deleted"]))
+		task.ocrDeleted = int(num(entry["ocr_deleted"]))
 		if ca := str(entry["created_at"]); ca != "" {
 			task.CreatedAt = ca
 		}
@@ -1362,6 +1372,8 @@ func handleGET(w http.ResponseWriter, r *http.Request, path string) {
 				"nsfw_enabled":         flt["nsfw_enabled"],
 				"nsfw_api_url":         str(flt["nsfw_api_url"]),
 				"nsfw_threshold":       num(flt["nsfw_threshold"]),
+				"ocr_enabled":          flt["ocr_enabled"],
+				"ocr_min_chars":        ocrMinCharsOf(flt),
 				"classify_enabled":     flt["classify_enabled"],
 				"upload_path_template": str(flt["upload_path_template"]),
 				"ai_api_url":           str(flt["ai_api_url"]),
@@ -1807,6 +1819,11 @@ func updateConfig(body map[string]any) (string, bool) {
 				return "nsfw_threshold 需在 0-1 之间", false
 			}
 		}
+		if v, has := flt["ocr_min_chars"]; has {
+			if t := num(v); t < 1 || t > 1000 || t != float64(int(t)) {
+				return "ocr_min_chars 需为 1-1000 的整数", false
+			}
+		}
 	}
 
 	cfgMu.Lock()
@@ -1908,7 +1925,7 @@ func updateConfig(body map[string]any) (string, bool) {
 		}
 	}
 	if flt, ok := body["filter"].(map[string]any); ok {
-		for _, k := range []string{"nsfw_enabled", "classify_enabled", "random_id_enabled"} {
+		for _, k := range []string{"nsfw_enabled", "ocr_enabled", "classify_enabled", "random_id_enabled"} {
 			if v, has := flt[k].(bool); has {
 				cfg.Filter[k] = v
 			}
@@ -1920,6 +1937,9 @@ func updateConfig(body map[string]any) (string, bool) {
 		}
 		if v, has := flt["nsfw_threshold"]; has {
 			cfg.Filter["nsfw_threshold"] = num(v)
+		}
+		if v, has := flt["ocr_min_chars"]; has {
+			cfg.Filter["ocr_min_chars"] = int(num(v))
 		}
 		if boolOf(flt["ai_api_key_clear"]) {
 			cfg.Filter["ai_api_key"] = ""
@@ -2266,6 +2286,7 @@ func handleTaskControl(w http.ResponseWriter, body map[string]any) {
 		task.ok, task.skipped, task.failed, task.uploaded = 0, 0, 0, 0
 		task.uploadTotal, task.uploadDone, task.uploadFailed, task.uploadSkipped = 0, 0, 0, 0
 		task.deduped, task.deleted, task.retrying = 0, 0, 0
+		task.nsfwDeleted, task.ocrDeleted, task.categoryCounts = 0, 0, nil
 		task.logs, task.urls, task.files, task.current = nil, nil, nil, ""
 		task.pendingItems, task.pendingOrder = nil, nil
 		task.mu.Unlock()
