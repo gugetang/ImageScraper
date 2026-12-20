@@ -37,7 +37,7 @@ func TestBuildCrawlOptsValidation(t *testing.T) {
 		t.Fatal("min>max 应报错")
 	}
 	opts, _, errStr := buildCrawlOpts(map[string]any{
-		"categories": []any{"scenery", "scenery", "cats", "cats"},
+		"categories": []any{"scenery", "scenery", "anime", "anime"},
 		"count":      999999, "url_count": 999999, "ban_wait": 999999,
 		"freq": "999999s/999999次",
 	})

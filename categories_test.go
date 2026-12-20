@@ -6,8 +6,8 @@ import (
 )
 
 func TestPresetDefaultKeywords(t *testing.T) {
-	if len(categories) != 38 {
-		t.Fatalf("默认关键词数量 = %d, want 38", len(categories))
+	if len(categories) != 46 {
+		t.Fatalf("默认关键词数量 = %d, want 46", len(categories))
 	}
 	seen := make(map[string]bool, len(categories))
 	for _, c := range categories {
