@@ -98,6 +98,21 @@ func truncateTitle(title string) string {
 	return string(r[:maxTitleRunes-1]) + "…"
 }
 
+// displayHostMain 域名显示主名：去 http/https、www、端口和后缀，只留站点主名
+func displayHostMain(host string) string {
+	host = strings.TrimSpace(strings.ToLower(host))
+	host = strings.TrimPrefix(host, "https://")
+	host = strings.TrimPrefix(host, "http://")
+	host = strings.Split(host, "/")[0]
+	host = strings.Split(host, ":")[0]
+	host = strings.TrimPrefix(host, "www.")
+	parts := strings.Split(host, ".")
+	if len(parts) == 0 {
+		return host
+	}
+	return parts[0]
+}
+
 // selectedTagSub 选中一级标签对应的保存子目录：标签页及其子页面统一归 host/标签名；
 // 「当前页面」/空名只归 host，不再建子文件夹。多网址时前端名字带 "host · " 前缀，先剥掉。
 func selectedTagSub(pageURL, name string) string {
@@ -108,6 +123,7 @@ func selectedTagSub(pageURL, name string) string {
 	name = strings.TrimSpace(name)
 	if host != "" {
 		name = strings.TrimPrefix(name, host+" · ")
+		name = strings.TrimPrefix(name, displayHostMain(host)+" · ")
 	}
 	if name == "" || name == "当前页面" {
 		return host
@@ -346,7 +362,7 @@ func buildCrawlOpts(body map[string]any) (*crawlOpts, string, string) {
 		for _, u := range opts.URLs {
 			if p, err := url.Parse(u); err == nil && p.Host != "" && !hostSeen[p.Host] {
 				hostSeen[p.Host] = true
-				hosts = append(hosts, p.Host)
+				hosts = append(hosts, displayHostMain(p.Host))
 			}
 		}
 		switch {

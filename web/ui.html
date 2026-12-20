@@ -795,8 +795,13 @@ document.getElementById('tagModal').style.display='none';
 document.body.style.overflow='';renderUrlTags()}
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&tagModalOpen)closeTagModal()});
 document.addEventListener('click',e=>{if(e.target.id==='tagModal')closeTagModal()});
+function mainHostName(h){h=String(h||'').trim().toLowerCase().replace(/^https?:\/\//,'').split('/')[0].split(':')[0].replace(/^www\./,'');return h.split('.')[0]||h}
+function displayTagName(n){n=String(n||'');const i=n.indexOf(' · ');
+if(i>0)return mainHostName(n.slice(0,i))+' · '+displayTagName(n.slice(i+3));
+if(/^https?:\/\//i.test(n)||/^www\./i.test(n)||/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(n))return mainHostName(n);
+return n}
 function tagChipHTML(it,i){return '<span class="chip'+(it.on?' on':'')+'" onclick="toggleUrlTag('+i+')" title="'+esc(it.url)+'">'
-+(it.on?'✓ ':'')+esc(it.name)
++(it.on?'✓ ':'')+esc(displayTagName(it.name))
 +(it.isPage?' <small>'+it.imgCount+'张图</small>':(it.linkCount>1?' <small>×'+it.linkCount+'</small>':''))
 +'</span>'}
 function typedUrls(){return document.getElementById('url').value.split('\n').map(x=>x.trim()).filter(Boolean)}
@@ -813,9 +818,9 @@ r.results.forEach(res=>{
 if(res.error){errors.push(res.url+'：'+res.error);return}
 let host='';try{host=new URL(res.final_url||res.url).host}catch(e){}
 const multi=r.results.length>1;
-items.push({name:(multi?host+' · ':'')+'当前页面',url:res.final_url||res.url,
+items.push({name:(multi?mainHostName(host)+' · ':'')+'当前页面',url:res.final_url||res.url,
 isPage:true,imgCount:res.image_count||0,linkCount:1,on:true});
-(res.tags||[]).forEach(t=>items.push({name:(multi?host+' · ':'')+t.name,url:t.url,
+(res.tags||[]).forEach(t=>items.push({name:(multi?mainHostName(host)+' · ':'')+t.name,url:t.url,
 isPage:false,imgCount:0,linkCount:t.count||1,on:false}));
 if(res.truncated)errors.push(res.url+'：一级标签共 '+(res.tag_total||0)+' 个，超过 1000 只显示前 1000 个');
 });
@@ -870,7 +875,7 @@ body.urls=urlTagState.source.slice();
 // 一个都不选=只采当前页面：每个网址都要有对应的「当前页面」，不能只给一个
 body.selected_tags=urlTagState.source.map(u=>{
 let host='';try{host=new URL(u).host}catch(e){}
-return (urlTagState.source.length>1&&host?host+' · ':'')+'当前页面'});
+return (urlTagState.source.length>1&&host?mainHostName(host)+' · ':'')+'当前页面'});
 }
 return body.urls}
 return urls}
