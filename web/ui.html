@@ -240,7 +240,6 @@ label,.hint,.progRow,.logs{color:#6f8a7d}
       <button class="ghost" style="margin:0;padding:6px 14px" onclick="selectAllCats(true)">全选</button>
       <button class="ghost" style="margin:0;padding:6px 14px" onclick="selectAllCats(false)">清空</button>
       <button class="ghost" style="margin:0;padding:6px 14px" id="editCatsBtn" onclick="toggleEditCats()">编辑分类</button>
-      <button class="ghost" style="margin:0;padding:6px 14px;display:none" id="restoreCatsBtn" onclick="restoreCats()">恢复已删分类</button>
       <span class="hint" id="catHint" style="margin:0"></span>
     </div>
     <div class="chips" id="cats"></div>
@@ -535,9 +534,7 @@ document.getElementById('newCatName').focus()};
 box.appendChild(add);
 document.getElementById('catHint').textContent='已选 '+curCats.size+' / '+allCats.length+' 个默认标签';
 document.getElementById('editCatsBtn').textContent=editCats?'完成编辑':'编辑分类';
-const rb=document.getElementById('restoreCatsBtn');
-if(rb){rb.style.display=hiddenCount>0?'':'none';
-rb.textContent='恢复已删分类（'+hiddenCount+'）'}}
+}
 async function clearUiPassword(){
 if(!confirm('清除 UI 登录密码？清除后进入待注册状态，任何人打开页面都可重新注册为管理员'))return;
 if(!confirm('再次确认：真的清除密码？所有登录会话将立即失效'))return;
@@ -548,10 +545,6 @@ ui_password_clear_confirm:true,ui_password_current:cur});
 if(r.ok){toast('UI 密码已清除，请重新注册');setTimeout(()=>location.reload(),800)}
 else toast('失败：'+(r.error||''))}
 function toggleEditCats(){editCats=!editCats;renderCats()}
-async function restoreCats(){
-if(!confirm('恢复全部已删除的内置分类？'))return;
-const r=await api('/api/categories',{action:'restore'});
-toast(r.ok?'已恢复全部内置分类':'失败：'+(r.error||''));loadConfig()}
 function applySchedFreq(){
 const hourly=document.getElementById('schedFreq').value==='hourly';
 document.getElementById('schedHour').style.display=hourly?'none':'';
