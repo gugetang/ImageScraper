@@ -364,12 +364,10 @@ label{margin:6px 0 2px}
     <div class="actionGrid">
     <button id="pauseBtn" onclick="toggleStartPause()">开始采集</button>
     <button class="ghost" id="clearBtn" onclick="clearSelected()" disabled>清空数据</button>
-    <button class="ghost" id="startBtn" onclick="crawl()">采集测试</button>
-    <button class="ghost" id="queueBtn" onclick="queueCrawl()">添加任务</button>
     <button class="ghost" id="modifyBtn" style="display:none" onclick="modifySelected()">修改任务</button>
     <button class="ghost" id="deleteBtn" style="display:none;color:#e74c3c" onclick="deleteSelectedTask()">删除任务</button>
     </div>
-    <div class="hint" id="actionHint">开始采集按当前参数添加并立即采集；采集测试只检测不下载。</div>
+    <div class="hint" id="actionHint">开始采集按当前参数立即采集。</div>
     </div>
     </div>
   </div>
@@ -829,7 +827,7 @@ urlTagState={source:urls.slice(),items:items,errors:errors,stale:false,tagTotal:
 tagMode='url';renderUrlTags();
 const tagN=urlTagState.tagTotal||items.filter(i=>!i.isPage).length;
 toast(errors.length&&!items.length?'标签提取失败，看标签区提示':
-'提取完成：发现一级标签 '+tagN+' 个，勾选后点「添加任务」只采选中的')}
+'提取完成：发现一级标签 '+tagN+' 个，勾选后点「开始采集」只采选中的')}
 function renderUrlTags(){
 const box=document.getElementById('urlTags');if(!box)return;
 if(!urlTagState){if(tagModalOpen)closeTagModal();renderTagArea();return}
@@ -943,7 +941,7 @@ function lockCrawlSettings(lock){
   const card=document.getElementById('crawlCard');if(!card)return;
   card.classList.toggle('locked',lock);
   card.querySelectorAll('input,select,textarea,button').forEach(el=>{
-    if(['pauseBtn','queueBtn','modifyBtn','deleteBtn','clearBtn','startBtn'].includes(el.id)||el.id.startsWith('sched'))return;
+    if(['pauseBtn','modifyBtn','deleteBtn','clearBtn'].includes(el.id)||el.id.startsWith('sched'))return;
     el.disabled=lock;});
   if(lock)document.querySelectorAll('.mselPanel.open').forEach(p=>p.classList.remove('open'));
   renderTagArea();
@@ -1097,17 +1095,11 @@ pauseBtn.textContent=running?'暂停采集':'开始采集';
 pauseBtn.classList.toggle('isPause',!!running);
 pauseBtn.style.display='';
 document.getElementById('actionHint').textContent=!sel
-?'开始采集按当前参数添加并立即采集；采集测试只检测不下载。'
+?'开始采集按当前参数立即采集。'
 :running?'采集中，点「暂停采集」暂停；清空数据会停止并删除本地数据。'
 :sel.status==='paused'?'已暂停，点「开始采集」继续'+(editingTaskId?'（应用修改后继续）':'')+'。'
 :sel.status==='cleared'?'数据已清空，点「开始采集」按原参数重新采集。'
 :'任务已结束，点「开始采集」按原参数重新采集。';
-document.getElementById('startBtn').style.display=selectedTaskId?'none':'';
-const test=all.find(t=>t.body&&t.body.test_only&&
-(t.status==='running'||t.status==='paused'));
-document.getElementById('startBtn').textContent=
-test?'停止采集':'采集测试';
-document.getElementById('queueBtn').style.display=selectedTaskId?'none':'';
 document.getElementById('modifyBtn').style.display=
 selectedTaskId&&!editingTaskId?'':'none';
 const clearBtn=document.getElementById('clearBtn');
