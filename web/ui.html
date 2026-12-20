@@ -427,6 +427,24 @@ label{margin:6px 0 2px}
     <button class="ghost" id="tgTestBtn" onclick="testTelegram()">测试推送</button>
     <div class="hint">任务开始 / 暂停 / 完成 / 失败推送到 Telegram，可用按钮控制。</div>
   </div>
+  <div class="card sysCard"><h2>鉴黄 / 分类 / 随机 ID</h2>
+    <label class="check"><input type="checkbox" id="nsfwEnabled"> 鉴黄过滤（露点图不保存不上传）</label>
+    <label>鉴黄服务地址</label><input id="nsfwUrl" placeholder="http://127.0.0.1:13333/classify">
+    <label>鉴黄阈值（porn+hentai ≥ 阈值删除，泳装不删）</label>
+    <input id="nsfwThreshold" type="number" value="0.7" min="0.01" max="1" step="0.05">
+    <label class="check"><input type="checkbox" id="classifyEnabled"> 自动识别分类上传到标签（云盘目录/分类/标签/）</label>
+    <label>AI 接口地址（OpenAI 兼容，未填或识别失败归 other）</label>
+    <input id="aiUrl" placeholder="https://api.example.com/v1">
+    <div class="row">
+      <div><label>AI Key（可选）</label><input id="aiKey" type="password" placeholder="留空保留已存"></div>
+      <div><label>AI 模型（可选）</label><input id="aiModel" placeholder="如 gpt-4o-mini"></div>
+    </div>
+    <label>上传路径模板（可选，{remote_dir}/{category}/{tag}/{host}）</label>
+    <input id="uploadTemplate" placeholder="留空 = 云盘目录/{category}/{tag}">
+    <label class="check"><input type="checkbox" id="randomIdEnabled"> 随机 ID 文件名（6 位字母数字）</label>
+    <button class="ghost" onclick="saveSettings()">保存设置</button>
+    <div class="hint">三组功能默认关。鉴黄服务需接受 multipart 字段 image 并返回 porn/hentai/sexy 等分数；服务超时/失败时放行不卡任务。AI Key 保存在服务器本地 config.json（明文，权限 600）。</div>
+  </div>
 </div>
 <h2 style="font-size:15px;color:#9db4d8;margin:22px 0 4px">已下载图片 <span class="hint" id="galleryScope" style="font-size:12px">（全部）</span>
   <button class="ghost" style="margin:0 0 0 10px;padding:5px 12px" onclick="loadFiles()">刷新</button>
@@ -488,6 +506,8 @@ max-width:380px;width:100%;padding:22px">
 </div></div>
 <script>
 let curCats=new Set(['scenery']);let allCats=[];let editCats=false;let hiddenCount=0;
+function catText(t){const c=t.category_counts||{};const ks=Object.keys(c).filter(k=>c[k]>0);
+return ks.length?' · 分类 '+ks.map(k=>k+' '+c[k]).join(' / '):''}
 function toast(m){const t=document.getElementById('toast');t.textContent=m;
 t.style.display='block';setTimeout(()=>t.style.display='none',2600)}
 async function api(path,body){let r;
@@ -500,7 +520,7 @@ try{return await r.json()}catch(e){return{error:'响应异常（HTTP '+r.status+
 async function logout(){await api('/api/logout',{});location.reload()}
 async function loadConfig(){const c=await api('/api/config');
 if(!c||c.error){toast('配置加载失败：'+((c&&c.error)||''));return}
-c.openlist=c.openlist||{};c.telegram=c.telegram||{};c.categories=c.categories||[];c.schedule=c.schedule||{};
+c.openlist=c.openlist||{};c.telegram=c.telegram||{};c.filter=c.filter||{};c.categories=c.categories||[];c.schedule=c.schedule||{};
 document.getElementById('saveDir').value=c.save_dir;
 document.getElementById('subdir').checked=c.subdir_by_category;
 document.getElementById('concurrency').value=c.concurrency||8;
@@ -536,6 +556,15 @@ document.getElementById('tgToken').value=tg.bot_token||'';
 document.getElementById('tgChatId').value=tg.chat_id||'';
 document.getElementById('tgAllowedUsers').value=tg.allowed_user_ids||'';
 applyTgEnabled();
+document.getElementById('nsfwEnabled').checked=!!c.filter.nsfw_enabled;
+document.getElementById('nsfwUrl').value=c.filter.nsfw_api_url||'';
+document.getElementById('nsfwThreshold').value=c.filter.nsfw_threshold||0.7;
+document.getElementById('classifyEnabled').checked=!!c.filter.classify_enabled;
+document.getElementById('aiUrl').value=c.filter.ai_api_url||'';
+document.getElementById('aiKey').value=c.filter.ai_api_key||'';
+document.getElementById('aiModel').value=c.filter.ai_model||'';
+document.getElementById('uploadTemplate').value=c.filter.upload_path_template||'';
+document.getElementById('randomIdEnabled').checked=!!c.filter.random_id_enabled;
 allCats=c.categories;hiddenCount=(c.hidden_categories||[]).length;
 window._prefs=c.ui_prefs||{};if(!window._pagesRestored)applyPrefs(window._prefs);
 document.getElementById('configPathHint').textContent=
@@ -625,12 +654,22 @@ delete_after_upload:document.getElementById('olDelete').checked},
 telegram:{enabled:document.getElementById('tgEnabled').checked,
 bot_token:document.getElementById('tgToken').value,bot_token_clear:document.getElementById('tgToken').value==='',
 chat_id:document.getElementById('tgChatId').value,
-allowed_user_ids:document.getElementById('tgAllowedUsers').value}});
+allowed_user_ids:document.getElementById('tgAllowedUsers').value},
+filter:{nsfw_enabled:document.getElementById('nsfwEnabled').checked,
+nsfw_api_url:document.getElementById('nsfwUrl').value,
+nsfw_threshold:+document.getElementById('nsfwThreshold').value||0.7,
+classify_enabled:document.getElementById('classifyEnabled').checked,
+upload_path_template:document.getElementById('uploadTemplate').value,
+ai_api_url:document.getElementById('aiUrl').value,
+ai_api_key:document.getElementById('aiKey').value,
+ai_model:document.getElementById('aiModel').value,
+random_id_enabled:document.getElementById('randomIdEnabled').checked}});
 if(r.ok){document.getElementById('uiPassword').value='';
 document.getElementById('uiPasswordCurrent').value='';
 document.getElementById('proxyPass').value='';
 if(document.getElementById('olPass').value)document.getElementById('olPass').value='********';
-if(document.getElementById('tgToken').value)document.getElementById('tgToken').value='********'}
+if(document.getElementById('tgToken').value)document.getElementById('tgToken').value='********';
+if(document.getElementById('aiKey').value)document.getElementById('aiKey').value='********'}
 if(r.ok&&r.relogin){toast('账号已变更，请重新登录');setTimeout(()=>location.reload(),800)}
 else toast(r.ok?'设置已保存':'保存失败：'+(r.error||'未知错误'))}
 function buildProxyUrl(){
@@ -1145,7 +1184,7 @@ box.innerHTML=`<div class="task" style="margin-top:0;border-radius:12px">
 ${t.current&&(t.status==='running'||t.status==='paused')?`<div class="hint" style="color:#2ecc71">${esc(t.current)}</div>`:''}
 ${t.wait_remaining_sec>0&&(t.status==='running'||t.status==='paused')?`<div class="hint" style="color:#f1c40f">⏳ ${esc(t.wait_label||'重试等待')}：${fmtWait(t.wait_remaining_sec)} 后重试${t.status==='paused'?'（已暂停，倒计时冻结）':''}</div>`:''}
 ${collectBar}${downloadBar}${uploadBar}
-<div style="font-size:12px;color:#9aa3ad;margin-top:6px">去重 ${t.deduped||0} · 跳过 ${t.skipped} · ${t.created_at}</div>
+<div style="font-size:12px;color:#9aa3ad;margin-top:6px">去重 ${t.deduped||0} · 跳过 ${t.skipped} · 鉴黄删除 ${t.nsfw_deleted||0}${catText(t)} · ${t.created_at}</div>
 <div class="logs">${esc(t.logs.join('\n'))}</div></div>`;
 const newLogs=box.querySelector('.logs');if(newLogs){newLogs.scrollTop=logAtBottom?newLogs.scrollHeight:(logScroll||0)}
 // 画廊跟随采集状态：选中任务已下载数/状态变化时才刷新，避免每秒全量拉

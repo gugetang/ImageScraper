@@ -88,6 +88,7 @@ type Config struct {
 	UIUsername       string                     `json:"ui_username"`
 	UIPassword       string                     `json:"ui_password"`
 	OpenList         map[string]any             `json:"openlist"`
+	Filter           map[string]any             `json:"filter"`
 	Telegram         map[string]any             `json:"telegram"`
 	LastCrawl        map[string]any             `json:"last_crawl,omitempty"`
 	Extra            map[string]json.RawMessage `json:"-"`
@@ -116,6 +117,7 @@ func loadDefaultsFull() *Config {
 		SiteName: "Alicloud采集工具", UIUsername: "admin",
 		OpenList: map[string]any{"enabled": true, "url": "", "username": "", "password": "", "remote_dir": "/images", "auto_upload": false, "delete_after_upload": false},
 		Telegram: map[string]any{"enabled": false, "bot_token": "", "chat_id": "", "allowed_user_ids": ""},
+		Filter:   defaultFilterMap(),
 		Extra:    map[string]json.RawMessage{},
 	}
 }
@@ -146,7 +148,7 @@ func loadConfig() *Config {
 		}
 		return loadDefaultsFull()
 	}
-	known := map[string]bool{"save_dir": true, "subdir_by_category": true, "concurrency": true, "dedupe": true, "custom_categories": true, "hidden_categories": true, "ui_prefs": true, "schedule": true, "site_name": true, "ui_username": true, "ui_password": true, "openlist": true, "telegram": true, "last_crawl": true, "proxy": true}
+	known := map[string]bool{"save_dir": true, "subdir_by_category": true, "concurrency": true, "dedupe": true, "custom_categories": true, "hidden_categories": true, "ui_prefs": true, "schedule": true, "site_name": true, "ui_username": true, "ui_password": true, "openlist": true, "telegram": true, "last_crawl": true, "proxy": true, "filter": true}
 	for k, v := range raw {
 		if !known[k] {
 			c.Extra[k] = v
@@ -158,6 +160,9 @@ func loadConfig() *Config {
 	}
 	if c.Telegram == nil {
 		c.Telegram = map[string]any{}
+	}
+	if c.Filter == nil {
+		c.Filter = map[string]any{}
 	}
 	if c.Schedule == nil {
 		c.Schedule = map[string]any{}
@@ -172,6 +177,7 @@ func loadConfig() *Config {
 	def := loadDefaultsOnly()
 	mergeMap(c.OpenList, def.OpenList)
 	mergeMap(c.Telegram, def.Telegram)
+	mergeMap(c.Filter, def.Filter)
 	mergeMap(c.Schedule, def.Schedule)
 	if c.UIPrefs == nil {
 		c.UIPrefs = map[string]any{}
@@ -189,6 +195,7 @@ func loadDefaultsOnly() *Config {
 	return &Config{
 		OpenList: map[string]any{"enabled": true, "url": "", "username": "", "password": "", "remote_dir": "/images", "auto_upload": false, "delete_after_upload": false},
 		Telegram: map[string]any{"enabled": false, "bot_token": "", "chat_id": "", "allowed_user_ids": ""},
+		Filter:   defaultFilterMap(),
 		Schedule: map[string]any{"freq": "", "time": "08:00", "weekday": 0, "body": nil, "last_run": ""},
 	}
 }

@@ -730,6 +730,7 @@ func saveTasks() {
 			"upload_total": t.uploadTotal, "upload_done": t.uploadDone,
 			"upload_failed": t.uploadFailed, "upload_skipped": t.uploadSkipped,
 			"deduped": t.deduped, "deleted": t.deleted,
+			"nsfw_deleted": t.nsfwDeleted, "category_counts": t.categoryCounts,
 		}
 		t.mu.Unlock()
 		if done := t.urlsDoneList(); len(done) > 0 {
@@ -1328,6 +1329,7 @@ func handleGET(w http.ResponseWriter, r *http.Request, path string) {
 		cfgMu.RLock()
 		ol := cfg.OpenList
 		tg := cfg.Telegram
+		flt := cfg.Filter
 		sched := cfg.Schedule
 		out := map[string]any{
 			"save_dir": cfg.SaveDir, "subdir_by_category": cfg.SubdirByCategory,
@@ -1355,6 +1357,17 @@ func handleGET(w http.ResponseWriter, r *http.Request, path string) {
 				"bot_token":        map[bool]string{true: "********", false: ""}[str(tg["bot_token"]) != ""],
 				"chat_id":          str(tg["chat_id"]),
 				"allowed_user_ids": str(tg["allowed_user_ids"]),
+			},
+			"filter": map[string]any{
+				"nsfw_enabled":         flt["nsfw_enabled"],
+				"nsfw_api_url":         str(flt["nsfw_api_url"]),
+				"nsfw_threshold":       num(flt["nsfw_threshold"]),
+				"classify_enabled":     flt["classify_enabled"],
+				"upload_path_template": str(flt["upload_path_template"]),
+				"ai_api_url":           str(flt["ai_api_url"]),
+				"ai_api_key":           map[bool]string{true: "********", false: ""}[str(flt["ai_api_key"]) != ""],
+				"ai_model":             str(flt["ai_model"]),
+				"random_id_enabled":    flt["random_id_enabled"],
 			},
 			"config_path": configPath,
 		}
@@ -1780,7 +1793,26 @@ func updateConfig(body map[string]any) (string, bool) {
 		}
 	}
 
+	if flt, ok := body["filter"].(map[string]any); ok {
+		for _, k := range []string{"nsfw_api_url", "ai_api_url"} {
+			if v := strings.TrimSpace(str(flt[k])); v != "" {
+				pu, err := url.Parse(v)
+				if err != nil || pu.Host == "" || (pu.Scheme != "http" && pu.Scheme != "https") {
+					return k + " 无效（需 http/https://主机:端口/路径）", false
+				}
+			}
+		}
+		if v, has := flt["nsfw_threshold"]; has {
+			if t := num(v); t <= 0 || t > 1 {
+				return "nsfw_threshold 需在 0-1 之间", false
+			}
+		}
+	}
+
 	cfgMu.Lock()
+	if cfg.Filter == nil {
+		cfg.Filter = map[string]any{}
+	}
 	if cfg.OpenList == nil {
 		cfg.OpenList = map[string]any{}
 	}
@@ -1873,6 +1905,26 @@ func updateConfig(body map[string]any) (string, bool) {
 		}
 		if _, has := tg["allowed_user_ids"]; has {
 			cfg.Telegram["allowed_user_ids"] = strings.TrimSpace(fmt.Sprint(tg["allowed_user_ids"]))
+		}
+	}
+	if flt, ok := body["filter"].(map[string]any); ok {
+		for _, k := range []string{"nsfw_enabled", "classify_enabled", "random_id_enabled"} {
+			if v, has := flt[k].(bool); has {
+				cfg.Filter[k] = v
+			}
+		}
+		for _, k := range []string{"nsfw_api_url", "upload_path_template", "ai_api_url", "ai_model"} {
+			if v, has := flt[k].(string); has {
+				cfg.Filter[k] = strings.TrimSpace(v)
+			}
+		}
+		if v, has := flt["nsfw_threshold"]; has {
+			cfg.Filter["nsfw_threshold"] = num(v)
+		}
+		if boolOf(flt["ai_api_key_clear"]) {
+			cfg.Filter["ai_api_key"] = ""
+		} else if v := str(flt["ai_api_key"]); v != "" && v != "********" {
+			cfg.Filter["ai_api_key"] = strings.TrimSpace(v)
 		}
 	}
 	dir := cfg.SaveDir

@@ -381,31 +381,33 @@ type Task struct {
 	Body      map[string]any
 	Opts      *crawlOpts
 
-	mu            sync.Mutex
-	status        string
-	paused        bool
-	cancelled     bool
-	resumeCh      chan struct{}
-	total, done   int
-	collectFound  int  // 已发现图片数（流水线边采边下，total 随采集动态增长）
-	collecting    bool // 主采集/追加采集进行中（phase 判定，total>0 也不误报下载阶段）
-	ok, skipped   int
-	failed        int
-	uploaded      int
-	uploadTotal   int
-	uploadDone    int
-	uploadFailed  int
-	uploadSkipped int
-	deduped       int
-	deleted       int
-	retrying      int
-	logs          []string
-	urls          []map[string]string
-	current       string
-	proxy         string
-	files         []string
-	waiters       map[int]*waitInfo
-	waitSeq       int
+	mu             sync.Mutex
+	status         string
+	paused         bool
+	cancelled      bool
+	resumeCh       chan struct{}
+	total, done    int
+	collectFound   int  // 已发现图片数（流水线边采边下，total 随采集动态增长）
+	collecting     bool // 主采集/追加采集进行中（phase 判定，total>0 也不误报下载阶段）
+	ok, skipped    int
+	failed         int
+	uploaded       int
+	uploadTotal    int
+	uploadDone     int
+	uploadFailed   int
+	uploadSkipped  int
+	deduped        int
+	deleted        int
+	nsfwDeleted    int
+	categoryCounts map[string]int
+	retrying       int
+	logs           []string
+	urls           []map[string]string
+	current        string
+	proxy          string
+	files          []string
+	waiters        map[int]*waitInfo
+	waitSeq        int
 
 	cancelCh  chan struct{}
 	ctx       context.Context
@@ -943,6 +945,10 @@ func (t *Task) toDict() map[string]any {
 		}
 	}
 	files := append([]string{}, t.files...)
+	catCounts := map[string]int{}
+	for k, v := range t.categoryCounts {
+		catCounts[k] = v
+	}
 	collectTarget := 0
 	if o := t.Opts; o != nil {
 		if o.Count > 0 {
@@ -973,7 +979,8 @@ func (t *Task) toDict() map[string]any {
 		"failed": t.failed, "uploaded": t.uploaded, "upload_total": t.uploadTotal,
 		"upload_done": t.uploadDone, "upload_failed": t.uploadFailed,
 		"upload_skipped": t.uploadSkipped, "deduped": t.deduped,
-		"deleted": t.deleted, "body": body, "retrying": t.retrying,
+		"deleted": t.deleted, "nsfw_deleted": t.nsfwDeleted,
+		"category_counts": catCounts, "body": body, "retrying": t.retrying,
 		"logs": append([]string{}, logs...), "urls": urls,
 		"current": t.current, "created_at": t.CreatedAt,
 		"wait_remaining_sec": waitRemain, "wait_label": waitLabel,
@@ -1040,6 +1047,7 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 	for k, v := range cfg.OpenList {
 		olCfg[k] = v
 	}
+	filterCfg := parseFilterSettings(cfg.Filter)
 	cfgMu.RUnlock()
 	if opts.SaveDir != "" {
 		saveRoot = opts.SaveDir
@@ -1140,7 +1148,7 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 	var freqTimes []time.Time
 	var savedFiles []string
 	var savedSinceFlush int
-	type uploadItem struct{ path, url string } // url 用于上传完成后清 pending（已下未传不丢）
+	type uploadItem struct{ path, url, remoteDir string } // url 用于上传完成后清 pending；remoteDir 非空为自动分类目录
 	uploadQueue := make(chan uploadItem, 1024)
 	uploadEnabled := opts.Upload
 	olEnabled, _ := olCfg["enabled"].(bool)
@@ -1209,7 +1217,7 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 						task.uploadTotal++
 						task.mu.Unlock()
 						select {
-						case uploadQueue <- uploadItem{path, item.URL}:
+						case uploadQueue <- uploadItem{path: path, url: item.URL}:
 							queued = true
 						case <-task.cancelCh:
 							task.mu.Lock()
@@ -1352,6 +1360,17 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 				}
 			}
 		}
+		if filterCfg.NSFWEnabled && filterCfg.NSFWAPIURL != "" {
+			scores, err := checkNSFW(task.ctx, filterCfg.NSFWAPIURL, data, safeFilename(item.URL, ctype))
+			if err != nil {
+				// 鉴黄服务超时/失败放行，不卡任务
+				task.log(fmt.Sprintf("鉴黄检查失败，放行 %s (%v)", item.URL, err))
+			} else if nsfwBlocked(scores, filterCfg.NSFWThreshold) {
+				bump(func() { task.nsfwDeleted++ })
+				return fmt.Sprintf("鉴黄删除（porn %.2f + hentai %.2f >= %.2f）%s",
+					scores["porn"], scores["hentai"], filterCfg.NSFWThreshold, item.URL), false
+			}
+		}
 		sum := md5.Sum(data)
 		digest := hex.EncodeToString(sum[:])
 		name := safeFilename(item.URL, ctype)
@@ -1383,7 +1402,10 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 		rootName := strings.TrimSuffix(name, e)
 		for attempt := 0; attempt < 100; attempt++ {
 			candidate := name
-			if attempt == 1 {
+			if filterCfg.RandomIDEnabled {
+				// 6 位随机 ID + 原扩展名，冲突换一个重试（usedNames/O_EXCL 判定）
+				candidate = randomIDGen() + e
+			} else if attempt == 1 {
 				candidate = rootName + "_" + digest[:8] + e
 			} else if attempt > 1 {
 				candidate = fmt.Sprintf("%s_%s-%d%s", rootName, digest[:8], attempt, e)
@@ -1451,6 +1473,30 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 				saveHashIndex(saveRoot, index)
 			}
 		}
+		remoteDirOverride := ""
+		if filterCfg.ClassifyEnabled {
+			w, h, known := imageDimensions(data)
+			category, source := classifyImage(task.ctx, filterCfg, data, w, h, known, task.log)
+			tag := tagForItem(item, sub, hasSub)
+			task.mu.Lock()
+			if task.categoryCounts == nil {
+				task.categoryCounts = map[string]int{}
+			}
+			task.categoryCounts[category]++
+			task.mu.Unlock()
+			task.log(fmt.Sprintf("自动分类 %s -> %s/%s（%s）", name, category, tag, source))
+			if uploadEnabled {
+				remoteBase, _ := olCfg["remote_dir"].(string)
+				if remoteBase == "" {
+					remoteBase = "/images"
+				}
+				host := ""
+				if u, err := url.Parse(item.URL); err == nil {
+					host = displayHostMain(u.Host)
+				}
+				remoteDirOverride = classifyRemoteDir(filterCfg, remoteBase, category, tag, host)
+			}
+		}
 		queued := false
 		if uploadEnabled {
 			// uploadTotal 按实际入队数统计，不含跳过/失败的下载
@@ -1458,7 +1504,7 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 			task.uploadTotal++
 			task.mu.Unlock()
 			select {
-			case uploadQueue <- uploadItem{path, item.URL}:
+			case uploadQueue <- uploadItem{path: path, url: item.URL, remoteDir: remoteDirOverride}:
 				queued = true
 			case <-task.cancelCh:
 				task.mu.Lock()
@@ -1522,6 +1568,9 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 							remoteDir := remoteBase
 							if relDir != "." {
 								remoteDir += "/" + filepath.ToSlash(relDir)
+							}
+							if up.remoteDir != "" {
+								remoteDir = up.remoteDir // 自动分类：remote_dir/{category}/{tag}
 							}
 							ensuredMu.Lock()
 							needEnsure := !ensured[remoteDir]
@@ -2158,6 +2207,13 @@ func applyRestoreEntry(task *Task, entry map[string]any) {
 	task.uploadSkipped = int(num(entry["upload_skipped"]))
 	task.deduped = int(num(entry["deduped"]))
 	task.deleted = int(num(entry["deleted"]))
+	task.nsfwDeleted = int(num(entry["nsfw_deleted"]))
+	if raw, ok := entry["category_counts"].(map[string]any); ok {
+		task.categoryCounts = map[string]int{}
+		for k, v := range raw {
+			task.categoryCounts[k] = int(num(v))
+		}
+	}
 	task.collectFound = int(num(entry["collect_found"]))
 	if ca := str(entry["created_at"]); ca != "" {
 		task.CreatedAt = ca
