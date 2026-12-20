@@ -511,7 +511,7 @@ document.getElementById('tgChatId').value=tg.chat_id||'';
 document.getElementById('tgAllowedUsers').value=tg.allowed_user_ids||'';
 applyTgEnabled();
 allCats=c.categories;hiddenCount=(c.hidden_categories||[]).length;
-window._prefs=c.ui_prefs||{};applyPrefs(window._prefs);
+window._prefs=c.ui_prefs||{};if(!window._pagesRestored)applyPrefs(window._prefs);
 document.getElementById('configPathHint').textContent=
 '配置文件：'+(c.config_path||'')+'（Docker 部署需把 /data 挂卷，更新容器才不丢设置）';
 renderCats();renderTagArea()}
@@ -881,6 +881,7 @@ if(r.ok){
 // 添加成功：当前页面变成任务页，参数保留显示；点 + 再开默认页
 if(tagModalOpen)closeTagModal();
 selectedTaskId=r.task_id||null;editingTaskId=null;
+removeActiveDefaultPage(); // 当前默认页变成任务页，其余默认页保留
 unhideTab(selectedTaskId);
 if(selectedTaskId)fillFormFromBody(body)}
 toast(r.ok?'已添加任务，当前页已切换为任务页':'失败：'+(r.error||''));
@@ -942,28 +943,93 @@ function saveClosedTabs(){localStorage.setItem('closedTabs',JSON.stringify([...c
 function unhideTab(id){if(id&&closedTabs.delete(id))saveClosedTabs()}
 function closeTab(id,ev){ev.stopPropagation();closedTabs.add(id);saveClosedTabs();
 if(selectedTaskId===id){selectedTaskId=null;editingTaskId=null;
-if(window._prefs)applyPrefs(window._prefs);urlTagState=null;tagMode='default';renderCats();renderUrlTags();loadFiles()}
+ensureDefaultPage();const pg=defaultPages.find(x=>x.id===activePageId);if(pg&&pg.snap)applySnapshot(pg.snap);else{urlTagState=null;tagMode='default';renderCats();renderUrlTags()}loadFiles()}
 loadTasks()}
 function restoreClosedTabs(){closedTabs.clear();saveClosedTabs();loadTasks()}
-async function newDefaultPage(){
-selectedTaskId=null;editingTaskId=null;
+// 多个默认页（浏览器标签式）：每页独立参数，localStorage 持久化
+let defaultPages=[];let activePageId=null;let pageSeq=0;
+try{const saved=JSON.parse(localStorage.getItem('defaultPagesV1')||'null');
+if(saved&&Array.isArray(saved.pages)&&saved.pages.length){
+defaultPages=saved.pages;activePageId=saved.active;pageSeq=saved.seq||saved.pages.length}}catch(e){}
+function persistPages(){try{localStorage.setItem('defaultPagesV1',
+JSON.stringify({pages:defaultPages,active:activePageId,seq:pageSeq}))}catch(e){}}
+function snapshotForm(){const fields={};
+document.querySelectorAll('#crawlCard input,#crawlCard select,#crawlCard textarea')
+.forEach(el=>{if(!el.id||el.id.startsWith('sched'))return;
+fields[el.id]=el.type==='checkbox'?el.checked:el.value});
+const picks={};['extPick','resPick','orientPick'].forEach(c=>
+picks[c]=[...document.querySelectorAll('.'+c+':checked')].map(x=>x.value));
+return{fields,picks,cats:[...curCats],tagMode,
+urlTagState:urlTagState?JSON.parse(JSON.stringify(urlTagState)):null}}
+function saveActivePage(){if(selectedTaskId||!activePageId)return;
+const pg=defaultPages.find(x=>x.id===activePageId);if(!pg)return;
+pg.snap=snapshotForm();persistPages()}
+function applySnapshot(snap){if(!snap)return;
+Object.entries(snap.fields||{}).forEach(([id,v])=>{const el=document.getElementById(id);
+if(!el)return;if(el.type==='checkbox')el.checked=!!v;else el.value=v});
+['extPick','resPick','orientPick'].forEach(c=>
+document.querySelectorAll('.'+c).forEach(x=>x.checked=((snap.picks||{})[c]||[]).includes(x.value)));
+curCats=new Set(snap.cats||[]);tagMode=snap.tagMode||'default';
+urlTagState=snap.urlTagState||null;urlTagQuery='';
+const ts=document.getElementById('tagSearch');if(ts)ts.value='';
+if(tagModalOpen)closeTagModal();
+renderCats();renderUrlTags();mselLabels()}
+function ensureDefaultPage(){if(!defaultPages.length){
+defaultPages=[{id:++pageSeq,snap:null}];activePageId=defaultPages[0].id;persistPages()}
+if(!defaultPages.find(x=>x.id===activePageId))activePageId=defaultPages[0].id}
+function removeActiveDefaultPage(){if(!activePageId)return;
+defaultPages=defaultPages.filter(x=>x.id!==activePageId);
+activePageId=defaultPages.length?defaultPages[0].id:null;persistPages()}
+async function selectDefaultPage(id){saveActivePage();
+selectedTaskId=null;editingTaskId=null;activePageId=id;persistPages();
+const pg=defaultPages.find(x=>x.id===id);
+if(pg&&pg.snap)applySnapshot(pg.snap);
+else{if(window._prefs)applyPrefs(window._prefs);
+urlTagState=null;tagMode='default';renderCats();renderUrlTags()}
+loadTasks();loadFiles()}
+async function closeDefaultPage(id,ev){ev.stopPropagation();
+const idx=defaultPages.findIndex(x=>x.id===id);if(idx<0)return;
+const wasActive=!selectedTaskId&&activePageId===id;
+defaultPages.splice(idx,1);
+if(!defaultPages.length){defaultPages=[{id:++pageSeq,snap:null}]}
+if(activePageId===id)activePageId=defaultPages[Math.min(idx,defaultPages.length-1)].id;
+persistPages();
+if(wasActive){const pg=defaultPages.find(x=>x.id===activePageId);
+if(pg&&pg.snap)applySnapshot(pg.snap);
+else{urlTagState=null;tagMode='default';clearDefaultForm();renderUrlTags()}}
+loadTasks();loadFiles()}
+async function newDefaultPage(){saveActivePage();
+const pg={id:++pageSeq,snap:null};defaultPages.push(pg);
+selectedTaskId=null;editingTaskId=null;activePageId=pg.id;persistPages();
+// 新页：保留图片/采集设置类参数，清空标签/关键词/网址/数量
 urlTagState=null;tagMode='default';urlTagQuery='';
 document.getElementById('tagSearch').value='';if(tagModalOpen)closeTagModal();
-clearDefaultForm();renderUrlTags();
-toast('已新增默认页，填参数后点「开始采集」');
+clearDefaultForm();renderUrlTags();saveActivePage();
+toast('已新增默认页'+defaultPages.length+'，填参数后点「开始采集」');
 await loadTasks();loadFiles();window.scrollTo({top:0,behavior:'smooth'});
 const u=document.getElementById('url');if(u)u.focus({preventScroll:true})}
+let pageSaveTimer=null;
+document.addEventListener('input',e=>{if(e.target.closest&&e.target.closest('#crawlCard')){
+clearTimeout(pageSaveTimer);pageSaveTimer=setTimeout(saveActivePage,300)}});
+window.addEventListener('beforeunload',saveActivePage);
+ensureDefaultPage();
+(function(){const pg=defaultPages.find(x=>x.id===activePageId);
+if(pg&&pg.snap){window._pagesRestored=true;
+document.addEventListener('DOMContentLoaded',()=>applySnapshot(pg.snap))}})();
 function tabBarHtml(tasks,dotOf){
 const vis=tasks.filter(t=>!closedTabs.has(t.id));
 const hidden=tasks.length-vis.length;
 return '<div class="taskTabs">'
-+`<button class="taskTab${selectedTaskId===null?' on':''}" onclick="selectTask(null)"><span style="color:#4f8cff">●</span> 默认页</button>`
++defaultPages.map((pg,i)=>{const on=selectedTaskId===null&&pg.id===activePageId;
+return `<span class="taskTabWrap${on?' on':''}"><button type="button" class="taskTab${on?' on':''}" onclick="selectDefaultPage(${pg.id})"><span style="color:#4f8cff">●</span> 默认页${defaultPages.length>1?(i+1):''}</button><button type="button" class="tabClose" title="关闭这个默认页" onclick="closeDefaultPage(${pg.id},event)">×</button></span>`}).join('')
 +vis.map(t=>`<span class="taskTabWrap${t.id===selectedTaskId?' on':''}"><button class="taskTab${t.id===selectedTaskId?' on':''}" onclick="selectTask(${t.id})"><span style="color:${dotOf(t)}">●</span> ${esc(t.title)}</button><button class="tabClose" title="关闭标签（任务继续运行）" onclick="closeTab(${t.id},event)">×</button></span>`).join('')
 +(hidden?`<button class="restoreTabsBtn" onclick="restoreClosedTabs()">已关闭 ${hidden} 个，恢复</button>`:'')
 +'<button type="button" class="addTabBtn" title="新增默认页" aria-label="新增默认页" onclick="newDefaultPage()">+</button></div>'}
-async function selectTask(id){selectedTaskId=id;editingTaskId=null;
-if(id!==null){const t=lastTasks.find(x=>x.id===id);
-if(t)fillFormFromBody(t.body||{})}else{if(window._prefs)applyPrefs(window._prefs);urlTagState=null;tagMode='default';renderCats();renderUrlTags()}
+async function selectTask(id){if(id===null){ensureDefaultPage();
+await selectDefaultPage(activePageId);return}
+saveActivePage();selectedTaskId=id;editingTaskId=null;
+const t=lastTasks.find(x=>x.id===id);
+if(t)fillFormFromBody(t.body||{});
 loadTasks();loadFiles()}
 async function modifySelected(){if(!selectedTaskId)return;
 await editTask(selectedTaskId,false)}
@@ -1023,7 +1089,7 @@ t.status==='paused'?'<span class="badge">已暂停</span>':
 t.status==='cancelled'?'<span class="badge">已取消</span>':
 t.status==='done'?'<span class="badge done">完成</span>':
 t.status==='cleared'?'<span class="badge">已清空</span>':'<span class="badge fail">失败</span>';
-const tabSig=selectedTaskId+'|'+[...closedTabs].join(',')+'|'+tasks.map(t=>t.id+':'+t.title+':'+t.status).join('|');
+const tabSig=selectedTaskId+'|'+activePageId+'|'+defaultPages.map(x=>x.id).join(',')+'|'+[...closedTabs].join(',')+'|'+tasks.map(t=>t.id+':'+t.title+':'+t.status).join('|');
 if(window._tabSig!==tabSig){window._tabSig=tabSig;listBox.innerHTML=tabBarHtml(tasks,dotOf)}
 const testTask=all.find(t=>t.body&&t.body.test_only);
 if(!tasks.length&&!testTask){box.innerHTML='<div class="hint">暂无任务</div>';return}
