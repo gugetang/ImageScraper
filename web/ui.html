@@ -213,6 +213,21 @@ label,.hint,.progRow,.logs{color:#6f8a7d}
 #urlStatus .uPending{color:#8aa79a}#urlStatus .uActive{color:#0aa86a}#urlStatus .uDone{color:#10b981}
 #toast,body.light #toast{background:#123b2c;border-radius:12px}
 .logs{background:#f6faf7;border-radius:10px;padding:6px 8px}
+/* 按钮区重做：开始/暂停主按钮 + 清空数据 + 测试/添加/定时整合 */
+.actionArea{margin-top:14px;border-top:1px solid #e6f4ec;padding-top:12px}
+.schedRow{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.schedRow select{width:auto;margin:0;flex:1 1 92px;min-width:0}
+.schedRow .check{margin:0}
+#schedSave{margin:0;padding:8px 16px;flex:0 0 auto}
+.actionGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(128px,1fr));gap:8px;margin-top:12px}
+.actionGrid button{margin:0;min-height:46px;white-space:nowrap;padding:10px 12px}
+#pauseBtn{font-size:15px;font-weight:800}
+#pauseBtn.isPause{background:linear-gradient(135deg,#f59e0b,#d97706);box-shadow:0 4px 14px rgba(217,119,6,.28)}
+#clearBtn{color:#dc2626;border-color:#fecaca;background:#fef2f2}
+.actionGrid button:disabled{opacity:.45;cursor:not-allowed;box-shadow:none}
+#actionHint{margin-top:8px}
+@media(max-width:560px){.actionGrid{grid-template-columns:1fr 1fr}
+.schedRow select{flex:1 1 30%}}
 </style></head><body><div class="wrap">
 <header><h1>__SITE_NAME__</h1><div class="headBtns"><button class="ghost" id="sysBtn" onclick="toggleSys()" title="系统设置" aria-label="系统设置" aria-expanded="false"><span class="gear">⚙</span><span class="sysTxt"> 系统设置</span></button><button class="ghost" id="themeBtn" onclick="toggleTheme()">亮色</button><button class="ghost" id="logoutBtn" onclick="logout()">退出登录</button></div></header>
 <div class="grid">
@@ -299,31 +314,34 @@ label,.hint,.progRow,.logs{color:#6f8a7d}
           <option value="86400">天</option>
         </select></div></div>
     </div>
-    <div style="display:flex;gap:8px;align-items:center;margin-top:12px;flex-wrap:wrap">
-      <label style="margin:0">定时采集</label>
-      <label class="check" style="margin:0 0 0 auto">
+    <div class="actionArea">
+    <div class="schedRow">
+      <label style="margin:0;font-weight:700;color:#0d7a52">定时采集</label>
+      <label class="check">
         <input type="checkbox" id="schedEnabled"></label>
-      <select id="schedFreq" style="width:auto;margin:0">
+      <select id="schedFreq">
         <option value="hourly">每小时</option>
         <option value="daily" selected>每天</option>
         <option value="weekly">每周</option></select>
-      <select id="schedWeekday" style="width:auto;margin:0">
+      <select id="schedWeekday">
         <option value="0">周一</option><option value="1">周二</option>
         <option value="2">周三</option><option value="3">周四</option>
         <option value="4">周五</option><option value="5">周六</option>
         <option value="6">周日</option></select>
-      <select id="schedHour" style="width:auto;margin:0"><option value="00">00时</option><option value="01">01时</option><option value="02">02时</option><option value="03">03时</option><option value="04">04时</option><option value="05">05时</option><option value="06">06时</option><option value="07">07时</option><option value="08" selected>08时</option><option value="09">09时</option><option value="10">10时</option><option value="11">11时</option><option value="12">12时</option><option value="13">13时</option><option value="14">14时</option><option value="15">15时</option><option value="16">16时</option><option value="17">17时</option><option value="18">18时</option><option value="19">19时</option><option value="20">20时</option><option value="21">21时</option><option value="22">22时</option><option value="23">23时</option></select>
-      <select id="schedMinute" style="width:auto;margin:0"><option value="00">00分</option><option value="01">01分</option><option value="02">02分</option><option value="03">03分</option><option value="04">04分</option><option value="05">05分</option><option value="06">06分</option><option value="07">07分</option><option value="08">08分</option><option value="09">09分</option><option value="10">10分</option><option value="11">11分</option><option value="12">12分</option><option value="13">13分</option><option value="14">14分</option><option value="15">15分</option><option value="16">16分</option><option value="17">17分</option><option value="18">18分</option><option value="19">19分</option><option value="20">20分</option><option value="21">21分</option><option value="22">22分</option><option value="23">23分</option><option value="24">24分</option><option value="25">25分</option><option value="26">26分</option><option value="27">27分</option><option value="28">28分</option><option value="29">29分</option><option value="30">30分</option><option value="31">31分</option><option value="32">32分</option><option value="33">33分</option><option value="34">34分</option><option value="35">35分</option><option value="36">36分</option><option value="37">37分</option><option value="38">38分</option><option value="39">39分</option><option value="40">40分</option><option value="41">41分</option><option value="42">42分</option><option value="43">43分</option><option value="44">44分</option><option value="45">45分</option><option value="46">46分</option><option value="47">47分</option><option value="48">48分</option><option value="49">49分</option><option value="50">50分</option><option value="51">51分</option><option value="52">52分</option><option value="53">53分</option><option value="54">54分</option><option value="55">55分</option><option value="56">56分</option><option value="57">57分</option><option value="58">58分</option><option value="59">59分</option></select>
-      <button class="ghost" style="margin:0;padding:8px 16px" id="schedSave" onclick="saveSchedule()">保存定时</button>
+      <select id="schedHour"><option value="00">00时</option><option value="01">01时</option><option value="02">02时</option><option value="03">03时</option><option value="04">04时</option><option value="05">05时</option><option value="06">06时</option><option value="07">07时</option><option value="08" selected>08时</option><option value="09">09时</option><option value="10">10时</option><option value="11">11时</option><option value="12">12时</option><option value="13">13时</option><option value="14">14时</option><option value="15">15时</option><option value="16">16时</option><option value="17">17时</option><option value="18">18时</option><option value="19">19时</option><option value="20">20时</option><option value="21">21时</option><option value="22">22时</option><option value="23">23时</option></select>
+      <select id="schedMinute"><option value="00">00分</option><option value="01">01分</option><option value="02">02分</option><option value="03">03分</option><option value="04">04分</option><option value="05">05分</option><option value="06">06分</option><option value="07">07分</option><option value="08">08分</option><option value="09">09分</option><option value="10">10分</option><option value="11">11分</option><option value="12">12分</option><option value="13">13分</option><option value="14">14分</option><option value="15">15分</option><option value="16">16分</option><option value="17">17分</option><option value="18">18分</option><option value="19">19分</option><option value="20">20分</option><option value="21">21分</option><option value="22">22分</option><option value="23">23分</option><option value="24">24分</option><option value="25">25分</option><option value="26">26分</option><option value="27">27分</option><option value="28">28分</option><option value="29">29分</option><option value="30">30分</option><option value="31">31分</option><option value="32">32分</option><option value="33">33分</option><option value="34">34分</option><option value="35">35分</option><option value="36">36分</option><option value="37">37分</option><option value="38">38分</option><option value="39">39分</option><option value="40">40分</option><option value="41">41分</option><option value="42">42分</option><option value="43">43分</option><option value="44">44分</option><option value="45">45分</option><option value="46">46分</option><option value="47">47分</option><option value="48">48分</option><option value="49">49分</option><option value="50">50分</option><option value="51">51分</option><option value="52">52分</option><option value="53">53分</option><option value="54">54分</option><option value="55">55分</option><option value="56">56分</option><option value="57">57分</option><option value="58">58分</option><option value="59">59分</option></select>
+      <button class="ghost" id="schedSave" onclick="saveSchedule()">保存定时</button>
       <span class="hint" id="schedHint" style="margin:0"></span>
     </div>
-    <div style="display:flex;gap:8px;flex-wrap:nowrap;overflow-x:auto">
-    <button id="startBtn" style="white-space:nowrap" onclick="crawl()">采集测试</button>
-    <button class="ghost" id="queueBtn" style="white-space:nowrap" onclick="queueCrawl()">添加任务</button>
-    <button class="ghost" id="modifyBtn" style="display:none;white-space:nowrap" onclick="modifySelected()">修改任务</button>
-    <button class="ghost" id="pauseBtn" style="white-space:nowrap" onclick="togglePauseLatest()">暂停采集</button>
-    <button class="ghost" id="clearBtn" style="display:none;white-space:nowrap" onclick="clearSelected()">清空任务</button>
-    <button class="ghost" id="deleteBtn" style="display:none;white-space:nowrap;color:#e74c3c" onclick="deleteSelectedTask()">删除任务</button>
+    <div class="actionGrid">
+    <button id="pauseBtn" onclick="toggleStartPause()">开始采集</button>
+    <button class="ghost" id="clearBtn" onclick="clearSelected()" disabled>清空数据</button>
+    <button class="ghost" id="startBtn" onclick="crawl()">采集测试</button>
+    <button class="ghost" id="queueBtn" onclick="queueCrawl()">添加任务</button>
+    <button class="ghost" id="modifyBtn" style="display:none" onclick="modifySelected()">修改任务</button>
+    <button class="ghost" id="deleteBtn" style="display:none;color:#e74c3c" onclick="deleteSelectedTask()">删除任务</button>
+    </div>
+    <div class="hint" id="actionHint">开始采集按当前参数添加并立即采集；采集测试只检测不下载。</div>
     </div>
     </div>
   </div>
@@ -948,16 +966,14 @@ loadTasks();loadFiles()}
 async function modifySelected(){if(!selectedTaskId)return;
 await editTask(selectedTaskId,false)}
 async function cancelSelected(){if(!selectedTaskId)return;taskControl(selectedTaskId,'cancel')}
-async function clearSelected(){if(!selectedTaskId)return;
+async function clearSelected(){if(!selectedTaskId){toast('默认页没有任务数据可清空');return}
 const sel=lastTasks.find(x=>x.id===selectedTaskId);
-if(sel&&sel.status==='cleared'){
-// 重新采集：按原参数新建任务，删掉清空的任务壳
-const r=await api('/api/crawl',sel.body||{});
-if(r.ok){await api('/api/task-control',{id:sel.id,action:'delete'});selectedTaskId=r.task_id||null}
-toast(r.ok?'已重新采集':'失败：'+(r.error||''));loadTasks();loadFiles();return}
-if(!confirm('清空任务将删除该任务全部数据和痕迹（本地图片、记录、去重索引），云盘已上传文件不删。确定？'))return;
+if(sel&&sel.status==='cleared'){toast('数据已清空，点「开始采集」按原参数重新采集');return}
+if(!confirm('清空数据将停止采集并删除该任务全部数据和痕迹（本地图片、记录、去重索引），云盘已上传文件不删。确定？'))return;
 const r=await api('/api/task-control',{id:selectedTaskId,action:'clear'});
-toast(r.ok?'任务数据和痕迹已删除，可重新采集':'失败：'+(r.error||''));loadTasks();loadFiles()}
+// 清空后状态=cleared，主按钮由 loadTasks 切回「开始采集」
+toast(r.ok?'数据已清空，点「开始采集」重新采集':'失败：'+(r.error||''));
+await loadTasks();loadFiles()}
 async function deleteSelectedTask(){if(!selectedTaskId){toast('没有选中任务');return}
 deleteTask(selectedTaskId)}
 async function deleteTask(id){
@@ -973,9 +989,17 @@ const act=tasks.find(x=>x.status==='running'||x.status==='paused');
 lockCrawlSettings(!!selectedTaskId&&!editingTaskId);
 renderUrlStatus(act);
 const sel=tasks.find(t=>t.id===selectedTaskId);
-document.getElementById('pauseBtn').textContent=
-(sel&&sel.status==='paused')||editingTaskId?'继续任务':'暂停任务';
-document.getElementById('pauseBtn').style.display=selectedTaskId?'':'none';
+const running=sel&&(sel.status==='running'||sel.status==='queued')&&!editingTaskId;
+const pauseBtn=document.getElementById('pauseBtn');
+pauseBtn.textContent=running?'暂停采集':'开始采集';
+pauseBtn.classList.toggle('isPause',!!running);
+pauseBtn.style.display='';
+document.getElementById('actionHint').textContent=!sel
+?'开始采集按当前参数添加并立即采集；采集测试只检测不下载。'
+:running?'采集中，点「暂停采集」暂停；清空数据会停止并删除本地数据。'
+:sel.status==='paused'?'已暂停，点「开始采集」继续'+(editingTaskId?'（应用修改后继续）':'')+'。'
+:sel.status==='cleared'?'数据已清空，点「开始采集」按原参数重新采集。'
+:'任务已结束，点「开始采集」按原参数重新采集。';
 document.getElementById('startBtn').style.display=selectedTaskId?'none':'';
 const test=all.find(t=>t.body&&t.body.test_only&&
 (t.status==='running'||t.status==='paused'));
@@ -984,8 +1008,9 @@ test?'停止采集':'采集测试';
 document.getElementById('queueBtn').style.display=selectedTaskId?'none':'';
 document.getElementById('modifyBtn').style.display=
 selectedTaskId&&!editingTaskId?'':'none';
-document.getElementById('clearBtn').style.display=selectedTaskId?'':'none';
-document.getElementById('clearBtn').textContent=(sel&&sel.status==='cleared')?'重新采集':'清空任务';
+const clearBtn=document.getElementById('clearBtn');
+clearBtn.style.display='';clearBtn.textContent='清空数据';
+clearBtn.disabled=!sel||sel.status==='cleared';
 document.getElementById('deleteBtn').style.display=selectedTaskId?'':'none';
 const dotOf=t=>t.status==='running'?'#2ecc71':t.status==='paused'?'#f1c40f':
 t.status==='done'?'#4f8cff':t.status==='cancelled'?'#8a919c':'#e74c3c';
@@ -1000,7 +1025,7 @@ listBox.innerHTML=tabBarHtml(tasks,dotOf);
 const testTask=all.find(t=>t.body&&t.body.test_only);
 if(!tasks.length&&!testTask){box.innerHTML='<div class="hint">暂无任务</div>';return}
 const t=sel||(!selectedTaskId?testTask:null);
-if(!t){box.innerHTML='<div class="hint" style="padding:12px">默认页未在采集，点「采集测试」开始，或点上方 + 新增默认页</div>';return}
+if(!t){box.innerHTML='<div class="hint" style="padding:12px">默认页未在采集，点「开始采集」添加任务，或点上方 + 新增默认页</div>';return}
 const pct=t.total?Math.round(t.done/t.total*100):0;
 const finished=['done','failed','cancelled'].includes(t.status);
 const cFound=t.collect_found||t.total||0,cTarget=t.collect_target||0;
@@ -1065,7 +1090,7 @@ editingTaskId=id;selectedTaskId=id;
 fillFormFromBody(t.body||{});
 lockCrawlSettings(false);
 if(scroll)window.scrollTo({top:0,behavior:'smooth'});
-toast('任务已暂停，修改后点「继续任务」');loadTasks()}
+toast('任务已暂停，修改后点「开始采集」');loadTasks()}
 async function saveEdit(){
 if(!editingTaskId)return;
 const{urls,body}=crawlBody();applyTagSelection(body,urls);
@@ -1073,13 +1098,20 @@ const r=await api('/api/task-control',{id:editingTaskId,action:'resume',editing:
 if(r.ok){window._prefs=collectPrefs();await api('/api/config',{ui_prefs:window._prefs})}
 toast(r.ok?'已保存，继续采集':'失败：'+(r.error||''));
 editingTaskId=null;loadTasks()}
-async function togglePauseLatest(){
+async function toggleStartPause(){
+if(!selectedTaskId){await queueCrawl();return} // 默认页：开始采集=添加并立即采集
 const tasks=await api('/api/tasks');
-const t=tasks.find(x=>x.id===selectedTaskId)||
-tasks.find(x=>x.status==='running'||x.status==='paused');
-if(!t){toast('没有正在采集的任务');return}
+const t=Array.isArray(tasks)?tasks.find(x=>x.id===selectedTaskId):null;
+if(!t){toast('任务不存在');loadTasks();return}
 if(t.status==='paused'&&editingTaskId===t.id){await saveEdit();return}
-taskControl(t.id,t.status==='paused'?'resume':'pause')}
+if(t.status==='running'||t.status==='queued'){taskControl(t.id,'pause');return}
+if(t.status==='paused'){taskControl(t.id,'resume');return}
+// cleared/done/cancelled/failed：开始采集=按原参数新建，删旧壳
+const r=await api('/api/crawl',t.body||{});
+if(r.ok){await api('/api/task-control',{id:t.id,action:'delete'});
+selectedTaskId=r.task_id||null;editingTaskId=null;unhideTab(selectedTaskId)}
+toast(r.ok?'已开始采集':'失败：'+(r.error||''));loadTasks();loadFiles()}
+const togglePauseLatest=toggleStartPause;
 async function taskControl(id,action){
 const payload={id,action}; // 普通继续不带 crawl，避免重复追加来源
 const r=await api('/api/task-control',payload);
