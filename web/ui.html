@@ -153,7 +153,13 @@ header h1{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media(max-width:820px){#sysBtn{padding:7px 10px}#sysBtn .sysTxt{display:none}
 header{padding:10px 12px}}
 
-.taskTabs{display:flex;gap:4px;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:thin;-webkit-overflow-scrolling:touch}
+.taskTabs{display:flex;gap:4px;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;-webkit-overflow-scrolling:touch;max-width:100%;min-width:0}
+.taskTabWrap{display:flex;align-items:stretch;flex:0 0 auto;min-width:0}
+.taskTabWrap .taskTab{border-radius:12px 0 0 0}
+.tabClose{margin:0;padding:6px 8px;border-radius:0 12px 0 0;background:#e9f6ef;color:#5b7d6c;box-shadow:none;font-size:12px;flex:0 0 auto}
+.taskTabWrap.on .tabClose{background:#fff;color:#0d7a52;border:1px solid #e2f2e9;border-left:0;border-bottom:0}
+.addTabBtn{margin:0;padding:6px 14px;border-radius:12px 12px 0 0;background:#10b981;color:#fff;flex:0 0 auto;font-size:16px;line-height:1}
+.restoreTabsBtn{margin:0;padding:6px 10px;border-radius:12px 12px 0 0;background:#eef8f2;color:#0d7a52;box-shadow:none;border:1px solid #d8efe2;font-size:12px;flex:0 0 auto;white-space:nowrap}
 .taskTab{margin:0;padding:6px 10px;background:#2c3038;color:#9aa3ad;border-radius:10px 10px 0 0;font-size:12px;max-width:170px;flex:0 0 auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .taskTitle{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .taskTab.on{background:#1e2126;color:#e8eaed;border:1px solid #2c3038;border-bottom:0}
@@ -854,12 +860,13 @@ if(!curCats.size&&!keyword&&!finalUrls.length){
 toast('请选择默认标签、填关键词或填网址');return}
 const r=await api('/api/crawl',body);
 if(r.ok){
-// 添加成功：后端已清测试任务；前端清提取结果和默认表单测试数据
-urlTagState=null;tagMode='default';urlTagQuery='';
-document.getElementById('tagSearch').value='';if(tagModalOpen)closeTagModal();
-clearDefaultForm();renderUrlTags()}
-toast(r.ok?'已添加任务，立即执行（测试数据已清空）':'失败：'+(r.error||''));
-loadTasks()}
+// 添加成功：当前页面变成任务页，参数保留显示；点 + 再开默认页
+if(tagModalOpen)closeTagModal();
+selectedTaskId=r.task_id||null;editingTaskId=null;
+unhideTab(selectedTaskId);
+if(selectedTaskId)fillFormFromBody(body)}
+toast(r.ok?'已添加任务，当前页已切换为任务页':'失败：'+(r.error||''));
+loadTasks();loadFiles()}
 async function saveSchedule(){
 const freq=document.getElementById('schedEnabled').checked?
 document.getElementById('schedFreq').value:'';
@@ -912,6 +919,28 @@ function renderUrlStatus(act){
   }
 }
 let lastTasks=[];let editingTaskId=null;let selectedTaskId=null;
+let closedTabs=new Set(JSON.parse(localStorage.getItem('closedTabs')||'[]'));
+function saveClosedTabs(){localStorage.setItem('closedTabs',JSON.stringify([...closedTabs]))}
+function unhideTab(id){if(id&&closedTabs.delete(id))saveClosedTabs()}
+function closeTab(id,ev){ev.stopPropagation();closedTabs.add(id);saveClosedTabs();
+if(selectedTaskId===id){selectedTaskId=null;editingTaskId=null;
+if(window._prefs)applyPrefs(window._prefs);urlTagState=null;tagMode='default';renderCats();renderUrlTags();loadFiles()}
+loadTasks()}
+function restoreClosedTabs(){closedTabs.clear();saveClosedTabs();loadTasks()}
+async function newDefaultPage(){
+selectedTaskId=null;editingTaskId=null;
+urlTagState=null;tagMode='default';urlTagQuery='';
+document.getElementById('tagSearch').value='';if(tagModalOpen)closeTagModal();
+clearDefaultForm();renderUrlTags();
+loadTasks();loadFiles();window.scrollTo({top:0,behavior:'smooth'})}
+function tabBarHtml(tasks,dotOf){
+const vis=tasks.filter(t=>!closedTabs.has(t.id));
+const hidden=tasks.length-vis.length;
+return '<div class="taskTabs">'
++`<button class="taskTab${selectedTaskId===null?' on':''}" onclick="selectTask(null)"><span style="color:#4f8cff">●</span> 默认页</button>`
++vis.map(t=>`<span class="taskTabWrap${t.id===selectedTaskId?' on':''}"><button class="taskTab${t.id===selectedTaskId?' on':''}" onclick="selectTask(${t.id})"><span style="color:${dotOf(t)}">●</span> ${esc(t.title)}</button><button class="tabClose" title="关闭标签（任务继续运行）" onclick="closeTab(${t.id},event)">×</button></span>`).join('')
++(hidden?`<button class="restoreTabsBtn" onclick="restoreClosedTabs()">已关闭 ${hidden} 个，恢复</button>`:'')
++'<button class="addTabBtn" title="新增默认页" onclick="newDefaultPage()">+</button></div>'}
 async function selectTask(id){selectedTaskId=id;editingTaskId=null;
 if(id!==null){const t=lastTasks.find(x=>x.id===id);
 if(t)fillFormFromBody(t.body||{})}else{if(window._prefs)applyPrefs(window._prefs);urlTagState=null;tagMode='default';renderCats();renderUrlTags()}
@@ -967,18 +996,11 @@ t.status==='paused'?'<span class="badge">已暂停</span>':
 t.status==='cancelled'?'<span class="badge">已取消</span>':
 t.status==='done'?'<span class="badge done">完成</span>':
 t.status==='cleared'?'<span class="badge">已清空</span>':'<span class="badge fail">失败</span>';
-listBox.innerHTML='<div class="taskTabs">'
-+`<button class="taskTab${selectedTaskId===null?' on':''}" onclick="selectTask(null)"><span style="color:#4f8cff">●</span> 默认任务</button>`
-+tasks.map(t=>`<button class="taskTab${t.id===selectedTaskId?' on':''}" onclick="selectTask(${t.id})"><span style="color:${dotOf(t)}">●</span> ${esc(t.title)}</button>`).join('')
-+'</div>';
+listBox.innerHTML=tabBarHtml(tasks,dotOf);
 const testTask=all.find(t=>t.body&&t.body.test_only);
 if(!tasks.length&&!testTask){box.innerHTML='<div class="hint">暂无任务</div>';return}
-const t=sel||(!selectedTaskId?testTask:tasks[0]);
-if(!t){box.innerHTML=`<div class="taskTabs"><button class="taskTab on" onclick="selectTask(null)"><span style="color:#4f8cff">●</span> 默认任务</button>`
-+tasks.map(x=>`<button class="taskTab" onclick="selectTask(${x.id})"><span style="color:${dotOf(x)}">●</span> ${esc(x.title)}</button>`).join('')
-+'</div><div class="hint" style="padding:12px">默认任务未在采集，点「采集测试」开始</div>';return}
-const tabs=`<button class="taskTab${!selectedTaskId?' on':''}" onclick="selectTask(null)"><span style="color:#4f8cff">●</span> 默认任务</button>`
-+tasks.map(x=>`<button class="taskTab${x.id===t.id&&selectedTaskId?' on':''}" onclick="selectTask(${x.id})"><span style="color:${dotOf(x)}">●</span> ${esc(x.title)}</button>`).join('');
+const t=sel||(!selectedTaskId?testTask:null);
+if(!t){box.innerHTML='<div class="hint" style="padding:12px">默认页未在采集，点「采集测试」开始，或点上方 + 新增默认页</div>';return}
 const pct=t.total?Math.round(t.done/t.total*100):0;
 const finished=['done','failed','cancelled'].includes(t.status);
 const cFound=t.collect_found||t.total||0,cTarget=t.collect_target||0;
@@ -998,7 +1020,7 @@ const uploadBar=!t.upload_total
 :`<div class="progRow">上传进度：${t.upload_done||0}/${t.upload_total}（${uPct}%）· <span style="color:#2ecc71">成功 ${t.uploaded}</span> · <span style="color:#e74c3c">失败 ${t.upload_failed||0}</span> · 跳过 ${t.upload_skipped||0} · 本地删除 ${t.deleted||0}
 <div class="bar upload"><i style="width:${uPct}%"></i></div></div>`;
 const oldLogs=box.querySelector('.logs');const logScroll=oldLogs?oldLogs.scrollTop:null;const logAtBottom=oldLogs?(oldLogs.scrollHeight-oldLogs.scrollTop-oldLogs.clientHeight<20):true;
-box.innerHTML=`<div class="taskTabs">${tabs}</div><div class="task" style="margin-top:0;border-radius:0 12px 12px 12px">
+box.innerHTML=`<div class="task" style="margin-top:0;border-radius:12px">
 <div style="display:flex;justify-content:space-between;gap:8px"><b class="taskTitle" title="${esc(t.title)}">${esc(t.title)}</b>${badgeOf(t)}</div>
 ${t.current&&(t.status==='running'||t.status==='paused')?`<div class="hint" style="color:#2ecc71">${esc(t.current)}</div>`:''}
 ${t.wait_remaining_sec>0&&(t.status==='running'||t.status==='paused')?`<div class="hint" style="color:#f1c40f">⏳ ${esc(t.wait_label||'重试等待')}：${fmtWait(t.wait_remaining_sec)} 后重试${t.status==='paused'?'（已暂停，倒计时冻结）':''}</div>`:''}
