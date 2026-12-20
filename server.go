@@ -723,7 +723,7 @@ func saveTasks() {
 		// paused 单独落盘, status 保留 running/queued: 重启时未暂停自动并行继续,
 		// 只有用户真暂停(paused=true)才保持暂停, 不再把运行中任务误存成 paused
 		entry := map[string]any{
-			"title": truncateTitle(t.Title), "body": t.Body, "status": status, "paused": t.paused,
+			"id": t.ID, "title": truncateTitle(t.Title), "body": t.Body, "status": status, "paused": t.paused,
 			"total": t.total, "done": t.done, "ok": t.ok, "skipped": t.skipped,
 			"failed": t.failed, "uploaded": t.uploaded, "files": append([]string{}, t.files...),
 			"created_at": t.CreatedAt, "collect_found": t.collectFound, "collecting": t.collecting,
@@ -838,6 +838,9 @@ func restoreTasks() {
 			continue
 		}
 		task := newTask(title)
+		if id := str(entry["id"]); len(id) == 6 {
+			task.ID = id
+		}
 		task.Body = body
 		if opts, _, errStr := buildCrawlOpts(body); errStr == "" {
 			task.Opts = opts
@@ -1372,7 +1375,7 @@ func handleGET(w http.ResponseWriter, r *http.Request, path string) {
 		dir := cfg.SaveDir
 		cfgMu.RUnlock()
 		if tid := r.URL.Query().Get("task_id"); tid != "" {
-			id, _ := strconv.Atoi(tid)
+			id := tid
 			tasksMu.Lock()
 			var task *Task
 			for _, t := range tasks {
@@ -2150,7 +2153,7 @@ func handleUpload(w http.ResponseWriter, body map[string]any) {
 }
 
 func handleTaskControl(w http.ResponseWriter, body map[string]any) {
-	id := int(num(body["id"]))
+	id := str(body["id"])
 	tasksMu.Lock()
 	var task *Task
 	for _, t := range tasks {

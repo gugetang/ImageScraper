@@ -1057,7 +1057,7 @@ const vis=tasks.filter(t=>!closedTabs.has(t.id));
 return '<div class="taskTabs">'
 +defaultPages.map((pg,i)=>{const on=selectedTaskId===null&&pg.id===activePageId;
 return `<span class="taskTabWrap${on?' on':''}"><button type="button" class="taskTab${on?' on':''}" onclick="selectDefaultPage(${pg.id})"><span style="color:#4f8cff">●</span> ${esc(pageTabName(pg,i))}</button><button type="button" class="tabClose" title="关闭这个默认页" onclick="closeDefaultPage(${pg.id},event)">×</button></span>`}).join('')
-+vis.map(t=>`<span class="taskTabWrap${t.id===selectedTaskId?' on':''}"><button class="taskTab${t.id===selectedTaskId?' on':''}" title="${esc(t.title)}" onclick="selectTask(${t.id})"><span style="color:${dotOf(t)}">●</span> #${t.id}</button><button class="tabClose" title="关闭标签（任务继续运行）" onclick="closeTab(${t.id},event)">×</button></span>`).join('')
++vis.map(t=>`<span class="taskTabWrap${t.id===selectedTaskId?' on':''}"><button class="taskTab${t.id===selectedTaskId?' on':''}" title="${esc(t.title)}" onclick="selectTask('${t.id}')"><span style="color:${dotOf(t)}">●</span> #${t.id}</button><button class="tabClose" title="关闭标签（任务继续运行）" onclick="closeTab('${t.id}',event)">×</button></span>`).join('')
 +'<button type="button" class="addTabBtn" title="新采集" aria-label="新采集" onclick="newDefaultPage()">+新采集</button></div>'}
 async function selectTask(id){if(id===null){ensureDefaultPage();
 await selectDefaultPage(activePageId);return}

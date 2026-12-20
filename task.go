@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/md5"
+	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -374,7 +375,7 @@ func markUploaded(saveRoot, rel string) {
 // ---------------------------------------------------------------- 任务
 
 type Task struct {
-	ID        int
+	ID        string
 	Title     string
 	CreatedAt string
 	Body      map[string]any
@@ -661,7 +662,6 @@ type waitInfo struct {
 	label string
 }
 
-var taskSeq atomic.Int64
 var tasksMu sync.Mutex
 var tasks []*Task
 
@@ -671,10 +671,43 @@ type collectedItem struct {
 	isURL bool
 }
 
+var taskIDMu sync.Mutex
+var usedTaskIDs = map[string]bool{}
+
+// newTaskID 6位随机字母数字，避开现有任务
+func newTaskID() string {
+	const chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	for {
+		b := make([]byte, 6)
+		if _, err := rand.Read(b); err != nil {
+			// 随机源异常时用时间兜底，仍保持6位字母数字
+			n := time.Now().UnixNano()
+			for i := range b {
+				b[i] = chars[n%int64(len(chars))]
+				n /= int64(len(chars))
+			}
+		} else {
+			for i := range b {
+				b[i] = chars[int(b[i])%len(chars)]
+			}
+		}
+		id := string(b)
+		taskIDMu.Lock()
+		dup := usedTaskIDs[id]
+		if !dup {
+			usedTaskIDs[id] = true
+		}
+		taskIDMu.Unlock()
+		if !dup {
+			return id
+		}
+	}
+}
+
 func newTask(title string) *Task {
 	ctx, cancelFn := context.WithCancel(context.Background())
 	return &Task{
-		ID: int(taskSeq.Add(1)), Title: truncateTitle(title), status: "running",
+		ID: newTaskID(), Title: truncateTitle(title), status: "running",
 		CreatedAt: time.Now().Format("15:04:05"), resumeCh: make(chan struct{}),
 		cancelCh: make(chan struct{}), waiters: map[int]*waitInfo{},
 		ctx: ctx, cancelFn: cancelFn,
@@ -2220,6 +2253,9 @@ func applyRestoreEntry(task *Task, entry map[string]any) {
 func startTaskMode(title string, opts *crawlOpts, body map[string]any, restore bool, entry map[string]any) *Task {
 	task := newTask(title)
 	if entry != nil {
+		if id, _ := entry["id"].(string); len(id) == 6 {
+			task.ID = id
+		}
 		applyRestoreEntry(task, entry) // 启动前带回计数/清单，进度从中断点继续
 	}
 	task.setOpts(opts)
