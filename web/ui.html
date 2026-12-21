@@ -330,6 +330,7 @@ label{margin:6px 0 2px}
 .albumChip.on{background:#ffedd5;border-color:#fb923c;font-weight:600;box-shadow:inset 0 0 0 1px #fb923c}
 .albumChip small{opacity:.65;font-size:10px;white-space:nowrap}
 .albumChip .albumMore{color:#ea580c;font-weight:700;padding:0 2px}
+@media(max-width:640px){.treeLeft{flex:0 0 48%;max-width:52%}.treeKind{display:none}.treeRow small{display:none}.treeArrow,.treeCheck{flex:0 0 18px}.treeRow{gap:3px}.treeName{font-size:12px}}
 </style></head><body><div class="wrap">
 <header><h1>__SITE_NAME__</h1><div class="headBtns"><button class="ghost" id="sysBtn" onclick="toggleSys()" title="系统设置" aria-label="系统设置" aria-expanded="false"><span class="gear">⚙</span><span class="sysTxt"> 系统设置</span></button><button class="ghost" id="themeBtn" onclick="toggleTheme()">亮色</button><button class="ghost" id="logoutBtn" onclick="logout()">退出登录</button></div></header>
 <div class="grid">
@@ -1003,12 +1004,12 @@ const wasFocused=focusedTreeNode()===n;
 urlTagState.focusId=id;
 if(treeHierarchyKids(n).length)n.expanded=wasFocused?!n.expanded:true;
 renderUrlTags()}
-// 右边显示的图集标签：当前节点没有下级层级时显示它的图集子节点；
+// 右边显示的图集标签：当前节点的图集子节点（有下级层级也显示本级图集）；
 // 搜索时显示全树匹配的图集标签
 function treeRightAlbums(q){if(!urlTagState||!Array.isArray(urlTagState.tree))return[];
 if(q){const out=[];treeWalk(urlTagState.tree,n=>{
 if(n.kind==='album'&&(n.name.toLowerCase().includes(q)||n.url.toLowerCase().includes(q)))out.push(n)});return out}
-const n=focusedTreeNode();if(!n||treeHierarchyKids(n).length)return[];
+const n=focusedTreeNode();if(!n)return[];
 return treeAlbumKids(n)}
 // 恢复快照时只保留聚焦路径与已勾选节点的展开状态，没选不全展开
 function pruneTreeExpanded(){if(!urlTagState||!Array.isArray(urlTagState.tree))return;
@@ -1072,9 +1073,9 @@ const hasKids=treeHierarchyKids(n).length>0;
 const expanded=n.expanded||(!!q&&treeHierarchyKids(n).some(ch=>treeNodeVisible(ch,q)));
 const kindTxt=n.kind==='category'?'分类':'标签';
 const imgTxt=n.image_count>=0?('图 '+n.image_count+(n.total_image_count>n.image_count?' · 合计 '+n.total_image_count:'')):'';
-html+='<div class="treeRow'+(focus===n?' focus':'')+'" style="padding-left:'+(4+depth*14)+'px" title="'+esc(n.url)+'">'
-+'<span class="treeArrow" onclick="toggleTreeExpand('+n._id+')">'+(hasKids?(expanded?'▼':'▶'):'')+'</span>'
-+'<span class="treeCheck" onclick="toggleTreeNode('+n._id+')">'+check+'</span>'
+html+='<div class="treeRow'+(focus===n?' focus':'')+'" style="padding-left:'+(4+depth*10)+'px" title="'+esc(n.url)+'" onclick="focusTreeNode('+n._id+')">'
++'<span class="treeArrow" onclick="event.stopPropagation();toggleTreeExpand('+n._id+')">'+(hasKids?(expanded?'▼':'▶'):'')+'</span>'
++'<span class="treeCheck" onclick="event.stopPropagation();toggleTreeNode('+n._id+')">'+check+'</span>'
 +'<span class="treeName" onclick="focusTreeNode('+n._id+')">'+esc(displayTagName(n.name))+'</span>'
 +(imgTxt?'<small>'+imgTxt+'</small>':'')
 +(n.count>1?'<small>×'+n.count+'</small>':'')
@@ -1099,11 +1100,12 @@ const parent=n.kind==='album'?findTreeParent(n._id):null;
 let html='<div class="treeRightHead">'
 +(parent?'<span class="treeBack" onclick="focusTreeNode('+parent._id+')">‹ 返回</span>':'')
 +esc(displayTagName(n.name))+' 的图集标签</div>';
+if(albums.length)
+return html+'<div class="albumChips">'+albums.map(albumChipHTML).join('')+'</div>'
++(treeHierarchyKids(n).length?'<div class="hint" style="margin-top:8px">点左侧下级继续展开</div>':'');
 if(treeHierarchyKids(n).length)
-return html+'<span class="hint">点左侧下级继续展开，选到没有下级的一级，右边显示图集标签</span>';
-if(!albums.length)
-return html+'<span class="hint">该级下没有图集标签，可勾选左侧本级采集</span>';
-return html+'<div class="albumChips">'+albums.map(albumChipHTML).join('')+'</div>'}
+return html+'<span class="hint">点左侧下级继续展开，图集标签显示在右边</span>';
+return html+'<span class="hint">该级下没有图集标签，可勾选左侧本级采集</span>'}
 function treeHTML(nodes,depth,q){
 return '<div class="treeLayout"><div class="treeLeft">'
 +(treeLeftHTML(nodes,depth||0,q)||'<span class="hint">没有标签</span>')

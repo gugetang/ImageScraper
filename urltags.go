@@ -14,6 +14,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -414,7 +415,10 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 		}
 	}
 
-	// 标签树：任意深度递归，节点按 URL 全树唯一（首次父级为准），
+	// 标签树：任意深度递归，节点按 URL 全树唯一。父级不按首次发现定：
+	// 真实站点首页导航/页脚直链深层页（/album/t108/、图集、文章），
+	// 首次发现父级全是根会把整棵树平铺。抓取时记录每个节点的全部发现父级，
+	// 抓完后按 URL 路径层级重挂（rebuildTagTree）：B 级挂 A 级、图集挂最深发现分类。
 	// 分页等非标签页不建节点，其子标签挂到最近的祖先节点下。
 	type probeQueueItem struct {
 		url    string
@@ -424,6 +428,8 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 	}
 	var roots []*urlTagNode
 	nodeByURL := map[string]*urlTagNode{}
+	var nodeOrder []*urlTagNode // 创建顺序（重挂时子节点顺序稳定）
+	discoveryParents := map[*urlTagNode][]*urlTagNode{}
 	nodeCount := 0
 	newNode := func(name, nodeURL, kind string, count int) *urlTagNode {
 		if nodeCount >= urlTagsMaxTags {
@@ -432,8 +438,20 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 		}
 		n := &urlTagNode{Name: name, URL: nodeURL, Kind: kind, Count: count, ImageCount: -1, Children: []*urlTagNode{}}
 		nodeByURL[strings.TrimSuffix(nodeURL, "/")] = n
+		nodeOrder = append(nodeOrder, n)
 		nodeCount++
 		return n
+	}
+	recordDiscovery := func(child, parent *urlTagNode) {
+		if child == nil || parent == nil || child == parent {
+			return
+		}
+		for _, p := range discoveryParents[child] {
+			if p == parent {
+				return
+			}
+		}
+		discoveryParents[child] = append(discoveryParents[child], parent)
 	}
 	kindOf := func(nodeURL string, nodeDepth int) string {
 		if linkPriority(nodeURL) == 0 {
@@ -461,6 +479,15 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 		}
 		batch := queue
 		queue = nil
+		// 同层处理顺序：浅层分类/标签页先于图集详情页。节点上限/总超时截断时，
+		// 先抓分类页才能发现 B 级→图集的父级关系，图集推荐链接不抢占节点名额。
+		sort.SliceStable(batch, func(i, j int) bool {
+			si, sj := len(urlPathSegs(batch[i].url)), len(urlPathSegs(batch[j].url))
+			if si != sj {
+				return si < sj
+			}
+			return linkPriority(batch[i].url) > linkPriority(batch[j].url)
+		})
 		// 同层并发抓取，结果按队列顺序合并，保证标签顺序稳定
 		results := make([]probeFetchedPage, len(batch))
 		sem := make(chan struct{}, urlTagsWorkers)
@@ -587,6 +614,7 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 					key := visitedKey(tg.URL)
 					if exist, ok := nodeByURL[key]; ok {
 						exist.Count += tg.Count
+						recordDiscovery(exist, attach)
 						childNodes[key] = exist
 						continue
 					}
@@ -594,6 +622,7 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 					if child == nil {
 						continue
 					}
+					recordDiscovery(child, attach)
 					attach.Children = append(attach.Children, child)
 					childNodes[key] = child
 				}
@@ -636,6 +665,8 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 	if merged == nil {
 		merged = []urlTag{}
 	}
+	// 按路径层级重挂父级：首页直链深层页不再平铺在根下
+	roots = rebuildTagTree(roots, nodeOrder, discoveryParents)
 	var fillTotals func(n *urlTagNode) int
 	fillTotals = func(n *urlTagNode) int {
 		total := 0
@@ -662,6 +693,173 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 	out["pages_fetched"] = pagesFetched
 	out["page_errors"] = pageErrors
 	return out
+}
+
+// urlPathSegs URL 路径段（小写、去空段），层级判定用
+func urlPathSegs(rawURL string) []string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return nil
+	}
+	var segs []string
+	for _, seg := range strings.Split(u.Path, "/") {
+		if seg != "" {
+			segs = append(segs, strings.ToLower(seg))
+		}
+	}
+	return segs
+}
+
+// rebuildTagTree 按 URL 路径层级重挂标签树父级，像电脑文件夹 A级→B级→xx图集。
+//
+// 抓取时首次发现父级不可靠：真实站点首页导航/页脚直链 B 级、图集、文章页，
+// 按首次发现挂载整棵树平铺在根下，左侧无层级、图集全挂根导致右侧无图集标签。
+// 重挂规则：
+//   - 分类/标签节点：挂最长路径前缀祖先（/album/t108/ → /album/）；
+//     无路径祖先时挂最深的发现父级（/tag/x 从 /cat/a 发现 → 挂 /cat/a）。
+//   - 图集节点：挂最深的发现分类（首页+B 级都链到时挂 B 级），
+//     只被首页链到时挂路径祖先（/album/23861 → /album/），都没有才挂根。
+//   - 低价值详情页（/news/51441 文章页）不进树，避免污染层级；
+//     其子节点改挂其它候选父级。起始页本身永不剔除。
+//   - kind 按新深度重算：1 级 category、更深 tag、图集 album 不变。
+func rebuildTagTree(roots, order []*urlTagNode, discovery map[*urlTagNode][]*urlTagNode) []*urlTagNode {
+	if len(roots) == 0 || len(order) == 0 {
+		return roots
+	}
+	rootSet := map[*urlTagNode]bool{}
+	for _, r := range roots {
+		rootSet[r] = true
+	}
+	segsOf := map[*urlTagNode][]string{}
+	for _, n := range order {
+		segsOf[n] = urlPathSegs(n.URL)
+	}
+	excluded := map[*urlTagNode]bool{}
+	for _, n := range order {
+		if !rootSet[n] && linkPriority(n.URL) == 2 && len(segsOf[n]) >= 2 {
+			excluded[n] = true // 文章/关于等低价值详情页
+		}
+	}
+	isPrefix := func(a, b []string) bool {
+		if len(a) >= len(b) {
+			return false
+		}
+		for i := range a {
+			if a[i] != b[i] {
+				return false
+			}
+		}
+		return true
+	}
+	// 路径祖先：非图集、未剔除、路径为真前缀的最长者（根路径为空段也算，深度 0）
+	pathAncestor := func(n *urlTagNode) *urlTagNode {
+		var best *urlTagNode
+		for _, cand := range order {
+			if cand == n || excluded[cand] || cand.Kind == "album" {
+				continue
+			}
+			if !isPrefix(segsOf[cand], segsOf[n]) {
+				continue
+			}
+			if best == nil || len(segsOf[cand]) > len(segsOf[best]) {
+				best = cand
+			}
+		}
+		return best
+	}
+	// 发现父级候选：非图集、未剔除；按路径深度降序、同深按发现先后
+	discoveryCandidates := func(n *urlTagNode) []*urlTagNode {
+		var cands []*urlTagNode
+		for _, p := range discovery[n] {
+			if p != n && !excluded[p] && p.Kind != "album" {
+				cands = append(cands, p)
+			}
+		}
+		sort.SliceStable(cands, func(i, j int) bool {
+			return len(segsOf[cands[i]]) > len(segsOf[cands[j]])
+		})
+		return cands
+	}
+	parent := map[*urlTagNode]*urlTagNode{}
+	for _, n := range order {
+		if rootSet[n] || excluded[n] {
+			continue
+		}
+		anc := pathAncestor(n)
+		cands := discoveryCandidates(n)
+		var chosen *urlTagNode
+		if n.Kind == "album" {
+			// 图集：最深发现分类与路径祖先比深度，深者胜（B 级胜首页/路径 A 级）
+			bestDepth := -1
+			if anc != nil {
+				chosen, bestDepth = anc, len(segsOf[anc])
+			}
+			for _, c := range cands {
+				if rootSet[c] {
+					continue
+				}
+				if len(segsOf[c]) > bestDepth {
+					chosen, bestDepth = c, len(segsOf[c])
+				}
+			}
+		} else if anc != nil && !rootSet[anc] {
+			chosen = anc // 分类/标签：路径层级优先于发现关系
+		} else {
+			for _, c := range cands {
+				if !rootSet[c] {
+					chosen = c
+					break
+				}
+			}
+			if chosen == nil {
+				chosen = anc
+			}
+		}
+		if chosen == nil {
+			chosen = roots[0]
+		}
+		parent[n] = chosen
+	}
+	// 防环：沿父链上溯，成环的节点改挂根
+	for _, n := range order {
+		if rootSet[n] || excluded[n] {
+			continue
+		}
+		seen := map[*urlTagNode]bool{n: true}
+		for p := parent[n]; p != nil && !rootSet[p]; p = parent[p] {
+			if seen[p] {
+				parent[n] = roots[0]
+				break
+			}
+			seen[p] = true
+		}
+	}
+	for _, n := range order {
+		n.Children = []*urlTagNode{}
+	}
+	for _, n := range order { // 创建顺序挂载，子节点顺序稳定
+		if rootSet[n] || excluded[n] {
+			continue
+		}
+		p := parent[n]
+		p.Children = append(p.Children, n)
+	}
+	// kind 按新深度重算（图集不变，根保持原 kind）
+	var fixKind func(n *urlTagNode, depth int)
+	fixKind = func(n *urlTagNode, depth int) {
+		if depth == 1 && n.Kind != "album" {
+			n.Kind = "category"
+		} else if depth >= 2 && n.Kind != "album" {
+			n.Kind = "tag"
+		}
+		for _, c := range n.Children {
+			fixKind(c, depth+1)
+		}
+	}
+	for _, r := range roots {
+		fixKind(r, 0)
+	}
+	return roots
 }
 
 // probeURLTagsFn 可替换的抓取入口（测试注入，避免真实网络）

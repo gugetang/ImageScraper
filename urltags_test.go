@@ -389,3 +389,102 @@ func TestProbeURLTagsTreeAlbumCoverLink(t *testing.T) {
 		t.Fatalf("slug 图集应识别为图集名节点: %+v", s)
 	}
 }
+
+// xsnvshen 形态：首页直链 A 级、B 级、图集、文章页（真实站点导航/页脚全是深层直链）。
+// 树必须按路径层级重挂：根下只有 A 级，B 在 A 下，图集在 B 下带名带数量，
+// 不能因首次发现父级是首页就全部平铺在根下。
+func TestProbeURLTagsTreeXsnvshenShape(t *testing.T) {
+	pages := map[string]string{
+		"https://example.com/": `<h1>秀色女神</h1>` +
+			`<a href="/album/">高清套图</a><a href="/girl/">美女大全</a>` +
+			`<a href="/album/t108/">岛国美女</a><a href="/album/hd/">高清图集</a>` +
+			`<a href="/girl/t79/">内地女神</a><a href="/news/">资讯</a>` +
+			`<a href="/news/51441">某篇文章</a>` +
+			`<a href="/album/23861"><img src="/thumb/23861.jpg" alt="王雨纯写真"></a>` +
+			`<a href="/girl/18310"><img src="/thumb/g.jpg" alt="模特甲"></a>`,
+		"https://example.com/album/":     `<a href="/album/t108/">岛国美女</a><a href="/album/hd/">高清图集</a>`,
+		"https://example.com/girl/":      `<a href="/girl/t79/">内地女神</a>`,
+		"https://example.com/album/t108/": `<a href="/album/23861"><img src="/thumb/23861.jpg"></a><a href="/album/23862"><img src="/thumb/23862.jpg" alt="图集乙"></a>`,
+		"https://example.com/album/hd/":  `<a href="/album/23863"><img src="/thumb/23863.jpg" alt="图集丙"></a>`,
+		"https://example.com/girl/t79/":  `<a href="/girl/18310"><img src="/thumb/g.jpg"></a>`,
+		"https://example.com/news/":      `<a href="/news/51441">某篇文章</a>`,
+		"https://example.com/news/51441": `<h1>某篇文章</h1><img src="/i/n.jpg">`,
+		"https://example.com/album/23861": `<h1>王雨纯- 高清写真图</h1><img src="/i/1.jpg"><img src="/i/2.jpg">` +
+			`<a href="/album/23861?p=2">下一页</a><a href="/album/t108/">岛国美女</a>`,
+		"https://example.com/album/23861?p=2": `<h1>王雨纯- 高清写真图</h1><img src="/i/3.jpg">`,
+		"https://example.com/album/23862":     `<h1>图集乙全集</h1><img src="/i/4.jpg">`,
+		"https://example.com/album/23863":     `<h1>图集丙全集</h1><img src="/i/5.jpg"><img src="/i/6.jpg">`,
+		"https://example.com/girl/18310":      `<h1>模特甲</h1><img src="/i/g1.jpg">`,
+	}
+	old := urlTagsFetchFn
+	t.Cleanup(func() { urlTagsFetchFn = old })
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+		htmlText, ok := pages[rawURL]
+		if !ok {
+			return []byte("<html></html>"), "text/html", rawURL, nil
+		}
+		return []byte(htmlText), "text/html", rawURL, nil
+	}
+	out := probeURLTagsDepth("", "https://example.com/", -1)
+	tree, ok := out["tree"].([]*urlTagNode)
+	if !ok || len(tree) != 1 {
+		t.Fatalf("应返回单根标签树: %+v", out["tree"])
+	}
+	root := tree[0]
+	byURL := map[string]*urlTagNode{}
+	parentOf := map[string]*urlTagNode{}
+	var walk func(n, p *urlTagNode)
+	walk = func(n, p *urlTagNode) {
+		byURL[n.URL] = n
+		parentOf[n.URL] = p
+		for _, c := range n.Children {
+			walk(c, n)
+		}
+	}
+	walk(root, nil)
+	// 根下只有 A 级（/album/ /girl/ /news/），深层节点不平铺
+	for _, c := range root.Children {
+		switch c.URL {
+		case "https://example.com/album/", "https://example.com/girl/", "https://example.com/news/":
+		default:
+			t.Fatalf("根下应只有 A 级，混入深层节点 %s (%s)", c.URL, c.Name)
+		}
+	}
+	if len(root.Children) != 3 {
+		t.Fatalf("根下应有 3 个 A 级，实际 %d: %+v", len(root.Children), root.Children)
+	}
+	// B 级挂 A 级下
+	if p := parentOf["https://example.com/album/t108/"]; p == nil || p.URL != "https://example.com/album/" {
+		t.Fatalf("/album/t108/ 应挂 /album/ 下，实际父级 %+v", p)
+	}
+	if p := parentOf["https://example.com/girl/t79/"]; p == nil || p.URL != "https://example.com/girl/" {
+		t.Fatalf("/girl/t79/ 应挂 /girl/ 下，实际父级 %+v", p)
+	}
+	// 图集挂 B 级下（首页直链不抢父级），带图集名和图片数量（含分页）
+	alb := byURL["https://example.com/album/23861"]
+	if alb == nil || alb.Kind != "album" {
+		t.Fatalf("图集节点缺失: %+v", alb)
+	}
+	if p := parentOf[alb.URL]; p == nil || p.URL != "https://example.com/album/t108/" {
+		t.Fatalf("图集应挂 B 级 /album/t108/ 下，实际父级 %+v", p)
+	}
+	if !strings.Contains(alb.Name, "王雨纯") || alb.ImageCount != 3 {
+		t.Fatalf("图集应带名带数量（3 张含分页）: %+v", alb)
+	}
+	if p := parentOf["https://example.com/album/23863"]; p == nil || p.URL != "https://example.com/album/hd/" {
+		t.Fatalf("图集丙应挂 /album/hd/ 下，实际父级 %+v", p)
+	}
+	if p := parentOf["https://example.com/girl/18310"]; p == nil || p.URL != "https://example.com/girl/t79/" {
+		t.Fatalf("模特页应挂 /girl/t79/ 下，实际父级 %+v", p)
+	}
+	// 文章页不进标签树（低价值详情页污染层级）
+	if _, ok := byURL["https://example.com/news/51441"]; ok {
+		t.Fatal("文章页 /news/51441 不应进标签树")
+	}
+	// kind 按新层级：A=category，B=tag
+	if byURL["https://example.com/album/"].Kind != "category" ||
+		byURL["https://example.com/album/t108/"].Kind != "tag" {
+		t.Fatalf("kind 应按层级: A=%s B=%s",
+			byURL["https://example.com/album/"].Kind, byURL["https://example.com/album/t108/"].Kind)
+	}
+}
