@@ -1093,7 +1093,7 @@ func collectFromURLFetchFound(startURL string, depth, maxPages int, log func(str
 		return n
 	}
 	var out []imgItem
-	for remaining() > 0 && len(seenPages) < maxPages {
+	for remaining() > 0 && (maxPages <= 0 || len(seenPages) < maxPages) { // maxPages<=0 页数不限（整站模式）
 		if task != nil {
 			if task.isCancelled() {
 				log("已取消，停止网址采集")
@@ -1217,7 +1217,7 @@ func collectFromURLFetchFound(startURL string, depth, maxPages int, log func(str
 			}
 		}
 	}
-	if rem := remaining(); rem > 0 && len(seenPages) >= maxPages {
+	if rem := remaining(); rem > 0 && maxPages > 0 && len(seenPages) >= maxPages {
 		log(fmt.Sprintf("已达页面上限 %d 页，队列还剩 %d 页未采（%s 未采完，可缩小范围或分批采）", maxPages, rem, startURL))
 	} else if task == nil || !task.isCancelled() {
 		log(fmt.Sprintf("网址采集完成 %s：已采 %d 页，发现 %d 张图片", startURL, len(seenPages), len(out)))

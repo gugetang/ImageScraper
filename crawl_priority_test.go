@@ -100,3 +100,34 @@ func TestLinkPriority(t *testing.T) {
 		}
 	}
 }
+
+// 整站 maxPages=0 页数不限：超过非整站 50 页上限仍继续采完，不报截断。
+func TestCrawlAllMaxPagesZeroUnlimited(t *testing.T) {
+	const n = 120
+	fetchFn := func(task *Task, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+		var idx int
+		if rawURL == "https://example.com/" {
+			idx = 0
+		} else if _, err := fmt.Sscanf(rawURL, "https://example.com/album/%d", &idx); err != nil {
+			return nil, "", "", fmt.Errorf("404 %s", rawURL)
+		}
+		body := fmt.Sprintf(`<html><body><img src="/img/%d.jpg">`, idx)
+		if idx+1 < n {
+			body += fmt.Sprintf(`<a href="/album/%d">下一套</a>`, idx+1)
+		}
+		return []byte(body + "</body></html>"), "text/html", rawURL, nil
+	}
+	var logs []string
+	items := collectFromURLFetchFound("https://example.com/", 999, 0,
+		func(m string) { logs = append(logs, m) }, nil, nil, fetchFn, nil)
+	if len(items) != n {
+		t.Fatalf("页数不限应采完 %d 页图片，实际 %d 张", n, len(items))
+	}
+	joined := strings.Join(logs, "\n")
+	if strings.Contains(joined, "已达页面上限") {
+		t.Fatalf("不限页数不应报截断: %s", joined)
+	}
+	if !strings.Contains(joined, fmt.Sprintf("已采 %d 页", n)) {
+		t.Fatalf("完成日志应带已采页面数: %s", joined)
+	}
+}

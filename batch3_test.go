@@ -38,7 +38,7 @@ func TestBuildCrawlOptsValidation(t *testing.T) {
 	}
 	opts, _, errStr := buildCrawlOpts(map[string]any{
 		"categories": []any{"scenery", "scenery", "anime", "anime"},
-		"count":      999999, "url_count": 999999, "ban_wait": 999999,
+		"count":      999999, "url_count": 999999, "ban_wait": 999999, "depth": 0, // 非整站才封顶；所有页面不兜底
 		"freq": "999999s/999999次",
 	})
 	if errStr != "" {

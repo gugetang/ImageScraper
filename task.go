@@ -360,6 +360,25 @@ func saveHashIndex(saveRoot string, index *hashIndex) {
 	saveHashIndexLocked(saveRoot, index)
 }
 
+// pipeRoom 流水线限额：所有页面（整站 crawl_all/depth<0）不兜底，limited=false 不截断，
+// 采到队列空为止（每词数量 count 在来源采集层另行限制，0=不限）；
+// 非整站总量上限 20000，网址图再受 URLCount 限。
+func pipeRoom(crawlAll bool, depth, enqueued, urlEnqueued, urlCount int, isURL bool) (room int, limited bool) {
+	if crawlAll || depth < 0 {
+		return 0, false
+	}
+	room = 20000 - enqueued
+	if isURL && urlCount > 0 {
+		if r := urlCount - urlEnqueued; r < room {
+			room = r
+		}
+	}
+	if room < 0 {
+		room = 0
+	}
+	return room, true
+}
+
 func markUploaded(saveRoot, rel string) {
 	index := getHashIndex(saveRoot, nil)
 	indexMu.Lock()
@@ -1774,7 +1793,7 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 	defer close(stopSaver)
 
 	// 流水线入队：采集回调/合并把新图立即送入下载队列，total 动态增长；
-	// 限额在此生效（网址图 URLCount、总量 20000），截断只记一次日志。
+	// 限额在此生效（非整站：网址图 URLCount、总量 20000；所有页面不兜底），截断只记一次日志。
 	var pipeCapMu sync.Mutex
 	pipeEnqueued := task.done // 已完成数计入总量上限
 	pipeURLEnqueued := 0
@@ -1785,16 +1804,8 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 		}
 		pipeCapMu.Lock()
 		if countTotal {
-			room := 20000 - pipeEnqueued
-			if isURL && !opts.CrawlAll && opts.URLCount > 0 {
-				if r := opts.URLCount - pipeURLEnqueued; r < room {
-					room = r
-				}
-			}
-			if room < 0 {
-				room = 0
-			}
-			if len(items) > room {
+			room, limited := pipeRoom(opts.CrawlAll, opts.Depth, pipeEnqueued, pipeURLEnqueued, opts.URLCount, isURL)
+			if limited && len(items) > room {
 				if !pipeTruncLogged {
 					pipeTruncLogged = true
 					task.log(fmt.Sprintf("采集图片超过限额（网址上限/总量 20000），多余 %d 张不入下载队列", len(items)-room))
@@ -1932,7 +1943,7 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 				maxPages := 50
 				depth := newOpts.Depth
 				if newOpts.CrawlAll || depth < 0 {
-					depth, maxPages = 999, 10000
+					depth, maxPages = 999, 0 // 整站页数不限（0=不限）
 				}
 				found = collectFromURL(pageURL, depth, maxPages, task.log, task, forcedSub, onFound)
 			}
@@ -2071,12 +2082,12 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 			}
 			found = collectVeilAPI(pageURL, n, task.log, task, onFound)
 		} else if opts.CrawlAll || opts.Depth < 0 {
-			task.log(fmt.Sprintf("整站采集 %s（递归该域名下所有后缀链接页面，详情页优先，最多 10000 页）", pageURL))
+			task.log(fmt.Sprintf("整站采集 %s（递归该域名下所有后缀链接页面，详情页优先，页数不限、总量不兜底）", pageURL))
 			if opts.CrawlAll {
 				found = collectGenericAPI(pageURL, opts.Count, task.log, task, onFound)
 			}
 			if len(found) == 0 {
-				found = collectFromURL(pageURL, 999, 10000, task.log, task, forcedSub, onFound)
+				found = collectFromURL(pageURL, 999, 0, task.log, task, forcedSub, onFound)
 			}
 		} else {
 			task.log("采集 " + pageURL)
