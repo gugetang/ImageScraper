@@ -55,7 +55,9 @@ font-size:13px;background:#14161a}
 #extractBtn{margin:0;flex:0 0 auto;width:auto;white-space:nowrap;padding:9px 16px;font-weight:700;transition:background .15s}
 #extractBtn.extracting{background:#e67e22}
 #extractBtn.paused{background:#2ecc71}
-#extractProgress{display:none;margin:4px 0 0;word-break:break-all}
+#extractProgress{display:none;margin:6px 0 0;word-break:break-all;color:#0a8a5f;font-size:13px}
+#extractBar{display:none;height:6px;border-radius:99px;background:#e3f2e9;margin-top:6px;overflow:hidden}
+#extractBarFill{height:100%;width:0;background:#10b981;border-radius:99px;transition:width .3s}
 .tagBar{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 .tagBar .tagHint{font-size:12px;color:#9aa3ad;flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #tagAllBtn,#tagModalAllBtn{margin:0;padding:6px 14px;font-size:13px;font-weight:700;background:#2ecc71;color:#fff;border-radius:8px;min-height:34px;white-space:nowrap}
@@ -319,23 +321,39 @@ label{margin:6px 0 2px}
 .treeKind{flex:0 0 auto;font-size:10px;color:#5b7a68;background:#e6f4ec;border-radius:999px;padding:1px 7px}
 .treeKind.album{color:#9a3412;background:#ffedd5}
 .treeRow small{opacity:.65;font-size:10px}
-/* 标签树布局：1/2/3 级在左边逐级展开下拉，没有下级时右边显示图集标签 */
-.tagTree{overflow:hidden}
-.treeLayout{display:flex;gap:8px;align-items:stretch;min-height:0}
-.treeLeft{flex:0 0 42%;max-width:46%;min-width:0;overflow-y:auto;overflow-x:hidden;max-height:332px;border-right:1px solid #dcefe3;padding-right:4px}
-.treeRight{flex:1 1 auto;min-width:0;overflow-y:auto;overflow-x:hidden;max-height:332px;padding:2px}
+/* 标签树布局照参考图：左标签树（表头+动态层级页签+文件夹行+计数），
+   右相册（表头+全选+搜索+两列卡片）。层级按实际深度生成，不写死级数 */
+.tagTree{overflow:hidden;padding:0}
+.treeLayout{display:flex;gap:0;align-items:stretch;min-height:0}
+.treeLeft{flex:0 0 44%;max-width:48%;min-width:0;display:flex;flex-direction:column;max-height:420px;border-right:1px solid #dcefe3;padding:10px 8px 6px}
+.treeRight{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;max-height:420px;padding:10px 10px 6px}
 #tagModalChips.tagTree .treeLayout{height:100%}
 #tagModalChips.tagTree .treeLeft,#tagModalChips.tagTree .treeRight{max-height:none}
+.treeHead{display:flex;align-items:center;gap:8px;font-size:16px;font-weight:700;color:#123528;margin-bottom:8px;min-height:34px}
+.treeHead .treeTotalPill{font-size:12px;font-weight:600;color:#0a8a5f;background:#e6f4ec;border-radius:8px;padding:2px 8px}
+.treeHead .albumAllBtn{margin:0 0 0 auto;padding:5px 12px;font-size:13px;font-weight:600;color:#0a8a5f;background:#fff;border:1px solid #bfe3d2;border-radius:10px;min-height:34px;white-space:nowrap;cursor:pointer}
+.levelTabs{display:flex;gap:14px;overflow-x:auto;overflow-y:hidden;border-bottom:1px solid #e3efe8;margin-bottom:6px;scrollbar-width:none}
+.levelTabs::-webkit-scrollbar{display:none}
+.levelTab{flex:0 0 auto;margin:0;padding:6px 2px;font-size:14px;background:none;border:none;border-bottom:2px solid transparent;color:#5b7a68;cursor:pointer;white-space:nowrap;min-height:36px}
+.levelTab.on{color:#0a8a5f;font-weight:700;border-bottom-color:#10b981}
+.treeLeftList{flex:1 1 auto;overflow-y:auto;overflow-x:hidden;min-height:0}
+.treeRightList{flex:1 1 auto;overflow-y:auto;overflow-x:hidden;min-height:0}
+.treeFoot{flex:0 0 auto;display:flex;align-items:center;gap:6px;font-size:13px;color:#5b7a68;border-top:1px solid #e3efe8;padding:8px 2px 2px;margin-top:6px}
+.treeFoot button{margin:0;padding:4px 8px;font-size:13px;background:none;border:none;color:#5b7a68;cursor:pointer;min-height:32px}
 .treeRow.focus{background:#dcf2e5;font-weight:600}
+.treeFolder{flex:0 0 auto;font-size:14px}
+.treeRow small{flex:0 0 auto;color:#5b7a68;background:#eef4f0;border-radius:99px;padding:1px 8px;font-size:11px;white-space:nowrap}
+.treeKind{display:none}
 .treeRightHead{font-size:12px;color:#5b7a68;margin:2px 0 8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .treeRightHead .treeBack{cursor:pointer;color:#10b981;font-weight:600;margin-right:6px}
-.albumChips{display:flex;flex-wrap:wrap;gap:6px;align-content:flex-start}
-/* 图集名以标签 chip 形式呈现在右侧，可勾选，带图片数量 */
-.albumChip{display:inline-flex;align-items:center;gap:5px;max-width:100%;box-sizing:border-box;padding:5px 12px;border:1px solid #fed7aa;border-radius:999px;background:#fff7ed;color:#9a3412;font-size:13px;cursor:pointer;overflow-wrap:anywhere}
-.albumChip.on{background:#ffedd5;border-color:#fb923c;font-weight:600;box-shadow:inset 0 0 0 1px #fb923c}
-.albumChip small{opacity:.65;font-size:10px;white-space:nowrap}
-.albumChip .albumMore{color:#ea580c;font-weight:700;padding:0 2px}
-@media(max-width:640px){.treeLeft{flex:0 0 48%;max-width:52%}.treeKind{display:none}.treeRow small{display:none}.treeArrow,.treeCheck{flex:0 0 18px}.treeRow{gap:3px}.treeName{font-size:12px}}
+.albumSearch{width:100%;box-sizing:border-box;margin:0 0 10px;padding:9px 12px;border:1px solid #dcefe3;border-radius:12px;background:#f4faf6;font-size:14px}
+.albumChips{display:grid;grid-template-columns:1fr 1fr;gap:8px;align-content:start}
+/* 相册卡片：两列，名字+数量，选中绿框+✓ */
+.albumChip{display:flex;align-items:center;gap:5px;min-width:0;box-sizing:border-box;padding:11px 12px;border:1px solid #dcefe3;border-radius:14px;background:#fbfefc;color:#123528;font-size:14px;cursor:pointer;overflow-wrap:anywhere}
+.albumChip.on{background:#eafff3;border-color:#10b981;font-weight:600;box-shadow:inset 0 0 0 1px #10b981}
+.albumChip small{margin-left:auto;color:#0a8a5f;font-size:12px;white-space:nowrap}
+.albumChip .albumMore{color:#0a8a5f;font-weight:700;padding:0 2px}
+@media(max-width:640px){.treeLeft{flex:0 0 46%;max-width:50%;padding:8px 4px 4px}.treeRight{padding:8px 6px 4px}.treeArrow,.treeCheck{flex:0 0 18px}.treeRow{gap:3px}.treeName{font-size:13px}.albumChip{padding:9px 8px;font-size:13px}.treeHead{font-size:15px}}
 </style></head><body><div class="wrap">
 <header><h1>__SITE_NAME__</h1><div class="headBtns"><button class="ghost" id="sysBtn" onclick="toggleSys()" title="系统设置" aria-label="系统设置" aria-expanded="false"><span class="gear">⚙</span><span class="sysTxt"> 系统设置</span></button><button class="ghost" id="themeBtn" onclick="toggleTheme()">亮色</button><button class="ghost" id="logoutBtn" onclick="logout()">退出登录</button></div></header>
 <div class="grid">
@@ -377,8 +395,7 @@ label{margin:6px 0 2px}
       <textarea id="url" rows="2" placeholder="https://example.com/gallery（每行一个，可多个）"></textarea>
       <button type="button" id="extractBtn" onclick="extractTags()">提取标签</button>
     </div>
-    <div id="extractProgress" class="hint"></div>
-    <div id="extractCurrent" class="hint" style="display:none;margin:4px 0 0;word-break:break-all"></div>
+    <div id="extractProgress" class="hint"></div><div id="extractBar"><div id="extractBarFill"></div></div>
     <div class="hint" style="margin:4px 0 0">勾选关键词/数据源自动填入搜索网址（采集仍按关键词+数据源）；手填网址后不再自动覆盖，点「提取标签」可按标签采集</div>
     <div id="urlStatus"></div>
     <div class="sec">图片设置</div>
@@ -955,9 +972,12 @@ return lastTasks.some(t=>'task:'+t.id===tabKey)}
 function syncExtractUI(){
 const job=currentExtractJob();
 const progEl=document.getElementById('extractProgress');
-if(progEl){progEl.style.display=job&&job.progress?'':'none';progEl.textContent=job?(job.progress||''):''}
-const curEl=document.getElementById('extractCurrent');
-if(curEl){curEl.style.display=job&&job.current?'':'none';curEl.textContent=job&&job.current?'正在提取：'+job.current:''}
+// 进度一行：当前层级标签+数量+当前网址+百分比，层级按轮次动态生成不写死
+if(progEl){progEl.style.display=job&&job.progress?'':'none';
+progEl.textContent=job?job.progress:''}
+const barEl=document.getElementById('extractBar');
+if(barEl){barEl.style.display=job&&job.progress?'':'none';
+document.getElementById('extractBarFill').style.width=(job?Math.max(0,Math.min(100,job.percent||0)):0)+'%'}
 const btn=document.getElementById('extractBtn');if(!btn)return;
 btn.classList.toggle('extracting',!!job&&!job.paused);
 btn.classList.toggle('paused',!!job&&job.paused);
@@ -1012,6 +1032,19 @@ function tagChipHTML(it,i){return '<span class="chip'+(it.on?' on':'')+'" onclic
 +(it.isPage?' <small>'+it.imgCount+'张图</small>':(it.linkCount>1?' <small>×'+it.linkCount+'</small>':''))
 +'</span>'}
 
+// 层级中文名动态生成：一/二/…/十/十一/…，有几级生成几级不写死
+function levelLabel(n){n=Math.max(1,parseInt(n)||1);
+const d='一二三四五六七八九';
+if(n<10)return d[n-1]+'级';
+if(n<100){const t=Math.floor(n/10),o=n%10;
+return (t>1?d[t-1]:'')+'十'+(o?d[o-1]:'')+'级'}
+return n+'级'}
+let albumQuery=''; // 右侧相册搜索，只过滤相册卡片
+function onAlbumSearch(el){albumQuery=el.value.trim().toLowerCase();renderUrlTags();
+// 重渲染后恢复焦点与光标，不然打一个字就丢焦点
+const boxes=document.querySelectorAll('.albumSearch');
+const box=tagModalOpen?boxes[boxes.length-1]:boxes[0];
+if(box){box.focus();try{box.setSelectionRange(box.value.length,box.value.length)}catch(e){}}}
 // ---- 标签树：任意深度，展开/折叠 + 勾选（勾父带子，可再取消单个子）----
 // 勾选语义：selfOn=本节点勾选；部分勾选的父节点不进采集清单（否则子链会带上未勾兄弟），
 // 清单只含勾选且非部分勾选的节点网址——勾叶子 C 就只采 C。
@@ -1047,7 +1080,35 @@ function treeRightAlbums(q){if(!urlTagState||!Array.isArray(urlTagState.tree))re
 if(q){const out=[];treeWalk(urlTagState.tree,n=>{
 if(n.kind==='album'&&!out.some(x=>x.url===n.url)&&(n.name.toLowerCase().includes(q)||n.url.toLowerCase().includes(q)))out.push(n)});return out}
 const n=focusedTreeNode();if(!n)return[];
-return treeAlbumKids(n)}
+const albums=treeAlbumKids(n);
+if(!albumQuery)return albums;
+return albums.filter(a=>a.name.toLowerCase().includes(albumQuery)||a.url.toLowerCase().includes(albumQuery))}
+// 相册总数/已选（全树唯一网址计）
+function albumTotals(){const seen=new Set(),selSeen=new Set();let total=0,sel=0;
+treeWalk(urlTagState&&urlTagState.tree,n=>{if(n.kind!=='album'||seen.has(n.url))return;
+seen.add(n.url);total++;if(subtreeChecked(n)[0]>0&&!selSeen.has(n.url)){selSeen.add(n.url);sel++}});
+return[total,sel]}
+// 右侧全选/全不选当前显示的相册
+function toggleRightAlbums(){if(!urlTagState||urlTagState.stale||crawlLocked)return;
+const albums=treeRightAlbums('');
+if(!albums.length)return;
+const on=!albums.every(a=>subtreeChecked(a)[0]>0);
+albums.forEach(a=>setSubtreeOn(a,on));
+if(on)document.getElementById('crawlMode').value='selected';
+renderUrlTags()}
+// 实际最大显示层级：根与其子项同为第1级行，往下逐级+1，有456级就生成到456
+function treeMaxLevel(){let max=1;
+treeWalk(urlTagState&&urlTagState.tree,(n,d)=>{if(n.kind!=='album')max=Math.max(max,Math.max(1,d))});
+return max}
+// 点层级页签：展开到该级，收起更深层
+function setLevelTab(n){if(!urlTagState||urlTagState.stale)return;
+urlTagState.levelTab=n;
+treeWalk(urlTagState.tree,(x,d)=>{x.expanded=d===0||d<n});
+renderUrlTags()}
+function expandAllTree(){if(!urlTagState||urlTagState.stale)return;
+urlTagState.levelTab=treeMaxLevel();
+treeWalk(urlTagState.tree,x=>{x.expanded=true});
+renderUrlTags()}
 // 恢复快照时只保留聚焦路径与已勾选节点的展开状态，没选不全展开
 function pruneTreeExpanded(){if(!urlTagState||!Array.isArray(urlTagState.tree))return;
 const keep=new Set();let n=focusedTreeNode();
@@ -1119,6 +1180,7 @@ const imgTxt=imgCountTxt(n);
 html+='<div class="treeRow'+(focus===n?' focus':'')+'" style="padding-left:'+(4+depth*10)+'px" title="'+esc(n.url)+'" onclick="focusTreeNode('+n._id+')">'
 +'<span class="treeArrow" onclick="event.stopPropagation();toggleTreeExpand('+n._id+')">'+(hasKids?(expanded?'▼':'▶'):'')+'</span>'
 +'<span class="treeCheck" onclick="event.stopPropagation();toggleTreeNode('+n._id+')">'+check+'</span>'
++'<span class="treeFolder">📁</span>'
 +'<span class="treeName" onclick="focusTreeNode('+n._id+')">'+esc(displayTagName(n.name))+'</span>'
 +(imgTxt?'<small>'+imgTxt+'</small>':'')
 +(n.count>1?'<small>×'+n.count+'</small>':'')
@@ -1135,20 +1197,20 @@ return '<span class="albumChip'+(c>0?' on':'')+'" onclick="toggleTreeNode('+n._i
 +'</span>'}
 // 右侧：当前选中节点没有下级时，显示它的图集标签（带数量，可勾选）
 function treeRightHTML(q){const albums=treeRightAlbums(q);
-if(q)return '<div class="treeRightHead">搜索到的图集标签</div>'
+if(q)return '<div class="treeRightHead">搜索到的相册</div>'
 +(albums.length?'<div class="albumChips">'+albums.map(albumChipHTML).join('')+'</div>'
-:'<span class="hint">没有匹配的图集标签</span>');
+:'<span class="hint">没有匹配的相册</span>');
 const n=focusedTreeNode();if(!n)return '<span class="hint">没有标签</span>';
 const parent=n.kind==='album'?findTreeParent(n._id):null;
 let html='<div class="treeRightHead">'
 +(parent?'<span class="treeBack" onclick="focusTreeNode('+parent._id+')">‹ 返回</span>':'')
-+esc(displayTagName(n.name))+' 的图集标签</div>';
++esc(displayTagName(n.name))+' 的相册</div>';
 if(albums.length)
 return html+'<div class="albumChips">'+albums.map(albumChipHTML).join('')+'</div>'
 +(treeHierarchyKids(n).length?'<div class="hint" style="margin-top:8px">点左侧下级继续展开</div>':'');
 if(treeHierarchyKids(n).length)
-return html+'<span class="hint">点左侧下级继续展开，图集标签显示在右边</span>';
-return html+'<span class="hint">该级下没有图集标签，可勾选左侧本级采集</span>'}
+return html+'<span class="hint">点左侧下级继续展开，相册显示在右边</span>';
+return html+'<span class="hint">该级下没有相册，可勾选左侧本级采集</span>'}
 function treeHTML(nodes,depth,q){
 // Lang 层级：1 级=顶导航行（本站首页/美女大全/女神图集…），下拉分类 2 级，
 // 逐级下钻，套图叶子在右侧。根（本站首页）与它的分类子项同为 1 级行，
@@ -1159,9 +1221,27 @@ const root=nodes[0];
 left=treeLeftHTML([root],0,q).replace(treeLeftHTML(root.children,1,q),'')
 +treeLeftHTML(root.children,0,q);
 }else left=treeLeftHTML(nodes,depth||0,q);
+const maxLevel=treeMaxLevel();
+const activeLevel=Math.min(urlTagState.levelTab||1,maxLevel);
+let tabs='';
+for(let lv=1;lv<=maxLevel;lv++)tabs+='<button type="button" class="levelTab'+(lv===activeLevel?' on':'')
++'" onclick="setLevelTab('+lv+')">'+levelLabel(lv)+'标签</button>';
+const[albumTotal,albumSel]=albumTotals();
+const rightAlbums=treeRightAlbums('');
+const allOn=rightAlbums.length>0&&rightAlbums.every(a=>subtreeChecked(a)[0]>0);
+const tagTotal=(urlTagState.tagTotal||treeTotal(urlTagState.tree));
 return '<div class="treeLayout"><div class="treeLeft">'
-+(left||'<span class="hint">没有标签</span>')
-+'</div><div class="treeRight">'+treeRightHTML(q)+'</div></div>'}
++'<div class="treeHead">☰ 标签树 <span class="treeTotalPill">'+tagTotal+'</span></div>'
++'<div class="levelTabs">'+tabs+'</div>'
++'<div class="treeLeftList">'+(left||'<span class="hint">没有标签</span>')+'</div>'
++'<div class="treeFoot"><button type="button" onclick="expandAllTree()">展开全部 ⌄</button></div>'
++'</div><div class="treeRight">'
++'<div class="treeHead">相册<button type="button" class="albumAllBtn" onclick="toggleRightAlbums()">'
++(allOn?'全不选':'✓ 全选')+'</button></div>'
++'<input class="albumSearch" type="search" placeholder="搜索相册..." value="'+esc(albumQuery)+'" oninput="onAlbumSearch(this)">'
++'<div class="treeRightList">'+treeRightHTML(q)+'</div>'
++'<div class="treeFoot">共 '+albumTotal+' 个相册 · 已选 '+albumSel+'</div>'
++'</div></div>'}
 function typedUrls(){return document.getElementById('url').value.split('\n').map(x=>x.trim()).filter(Boolean)}
 function sameUrlList(a,b){return a.length===b.length&&a.every((v,i)=>v===b[i])}
 // 提取结果只写回发起它的标签：还在该标签就直接显示，已切走就存进原标签
@@ -1189,12 +1269,12 @@ const isCurrent=()=>extractTabKey()===tabKey;
 let originHost='';try{originHost=mainHostName(new URL(urls[0]).host)}catch(e){}
 const awayPrefix=()=>isCurrent()?'':(originHost?originHost+' ':'');
 saveActivePage(); // 先存本页快照，提取中切走后结果能写回原标签
-const job={id:null,paused:false,starting:true,progress:'提取中…',current:urls[0]||'',urls:urls.slice()};
+const job={id:null,paused:false,starting:true,percent:0,progress:levelLabel(1)+'标签 0个 '+(urls[0]||'')+' 0%',current:urls[0]||'',urls:urls.slice()};
 extractJobs.set(tabKey,job);syncExtractUI();
 const mode=normalizeCrawlModeValue(document.getElementById('crawlMode').value);
 // 异步提取+轮询进度：子链不限深度递归提取是长任务，同步请求会被反向代理超时 504 掐断
 let r=await api('/api/url-tags',{urls:urls,depth:mode==='0'?0:-1,crawl_all:mode==='sublink',async:true,
-proxy:'__auto__'}); // 默认直连，限流自动切设置代理
+proxy:document.getElementById('proxyOn').checked?'__config__':'__auto__'}); // 开启代理走设置代理；未开启直连优先，限流自动切设置代理
 if(r&&r.job_id&&!Array.isArray(r.results)){
 job.id=r.job_id;job.starting=false;if(isCurrent())syncExtractUI();
 let fails=0;
@@ -1205,8 +1285,9 @@ if(!s||s.error){if(++fails>=5){r=s;break}continue}
 fails=0;
 if(s.status==='done'){r=s;break}
 if(typeof s.paused==='boolean')job.paused=s.paused;
-job.progress=(s.paused?'已暂停 · ':'提取中… ')+'第'+(s.round||1)+'轮 · 已采 '+(s.pages_fetched||0)+' 页 · 标签 '+(s.tag_total||0)+' 个';
 if(s.current_url)job.current=s.current_url;
+job.percent=s.percent||0;
+job.progress=(s.paused?'已暂停 · ':'')+levelLabel(s.round||1)+'标签 '+(s.tag_total||0)+'个 '+job.current+' '+job.percent+'%';
 if(isCurrent())syncExtractUI()}} // 不在原标签时只更新它自己的 job，不动当前页面
 if(extractJobs.get(tabKey)===job)extractJobs.delete(tabKey);
 if(isCurrent())syncExtractUI();

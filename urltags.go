@@ -1242,13 +1242,13 @@ func probeURLTagsDepth(proxyStr, rawURL string, depth int) map[string]any {
 
 // probeURLTagsDepthProgress 同 probeURLTagsDepth，progress 非空时每处理完一页
 // 回报累计已采页数/标签总数（异步提取任务的进度显示用）。
-func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func(round, pagesFetched, tagTotal int, currentURL string)) map[string]any {
+func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func(round, pagesFetched, tagTotal, enqueued int, currentURL string)) map[string]any {
 	return probeURLTagsDepthProgressGate(proxyStr, rawURL, depth, progress, nil)
 }
 
 // probeURLTagsDepthProgressGate 同上，gate 非空时每抓下一页前等暂停解除
 // （Lang：提取可暂停/继续；正在抓的一页抓完才停，不中断在途请求）。
-func probeURLTagsDepthProgressGate(proxyStr, rawURL string, depth int, progress func(round, pagesFetched, tagTotal int, currentURL string), gate *urlTagsPauseGate) map[string]any {
+func probeURLTagsDepthProgressGate(proxyStr, rawURL string, depth int, progress func(round, pagesFetched, tagTotal, enqueued int, currentURL string), gate *urlTagsPauseGate) map[string]any {
 	depth = normalizeDepthValue(depth)
 	if depth == depthSelected {
 		depth = depthSublink // 选中页面提取：不限深度建树供勾选
@@ -1488,12 +1488,13 @@ func probeURLTagsDepthProgressGate(proxyStr, rawURL string, depth int, progress 
 	// 当前网址必须在开始抓某页时就回报——旧逻辑整批并发抓完、逐页合并时才回报，
 	// 抓取占绝大部分时间，轮询看到的 current_url 一直停在首页（Lang 实测）。
 	var progressMu sync.Mutex
+	// enqueued=已记录待采网址总数，前端百分比=已采页/已记录网址（发现新网址时分母变大）
 	reportProgress := func(round, pages, tags int, current string) {
 		if progress == nil || current == "" {
 			return
 		}
 		progressMu.Lock()
-		progress(round, pages, tags, current)
+		progress(round, pages, tags, diag["enqueued"], current)
 		progressMu.Unlock()
 	}
 	timedOut := false
@@ -1513,8 +1514,8 @@ func probeURLTagsDepthProgressGate(proxyStr, rawURL string, depth int, progress 
 	}
 	strat := fetchStrategy{proxy: proxyStr, variant: fetchNormal, label: stratLabel(proxyStr, fetchNormal)}
 	// 自动切换的代理出口只用设置里的代理（cfg.Proxy，Lang 的香港代理），
-	// 不用其他代理：入口默认直连（proxyStr 空），限流/回首页时切 cfg.Proxy；
-	// 内部直调传了 proxyStr 时以它为代理出口（测试注入形态）。
+	// 不用其他代理：未开启代理入口直连（proxyStr 空），限流/回首页时切
+	// cfg.Proxy；开启代理入口即 cfg.Proxy，再被限流切回直连。
 	fallbackProxy := proxyStr
 	if fallbackProxy == "" {
 		cfgMu.RLock()
@@ -2597,9 +2598,9 @@ func rebuildTagTree(roots, order []*urlTagNode, discovery map[*urlTagNode][]disc
 var probeURLTagsFn = probeURLTagsDepth
 
 // handleURLTags POST /api/url-tags {urls:[...], depth:-2|-1|0, crawl_all:bool}
-// 提取默认优先直连，限流/回首页时自动切设置里的代理（cfg.Proxy，
-// Lang 的香港代理），不是其他代理：前端传的 proxy 一律忽略，
-// 不接受任意代理出口。
+// 开启代理（proxy=__config__）提取走设置里的代理（cfg.Proxy，Lang 的
+// 香港代理）；未开启默认优先直连，限流/回首页时自动切设置代理。
+// 不是其他代理：前端传的其他 proxy 值一律忽略，不接受任意代理出口。
 // depth 按采集模式：-1/旧 crawl_all/旧 1~3=当前页面+子链不限深度，0=当前页面；
 // -2=选中页面：提取按子链不限深度建树供勾选（采集时只采勾选节点）。
 // 未传 depth 且无 crawl_all 的旧前端保持只抓当前页。
@@ -2638,7 +2639,13 @@ func handleURLTags(w http.ResponseWriter, body map[string]any) {
 			depth = depthSublink // 选中页面提取标签：不限深度建树供勾选
 		}
 	}
-	proxyStr := "" // 默认优先直连；限流时 probe 内自动切 cfg.Proxy
+	proxyStr := "" // 未开启代理：优先直连；限流时 probe 内自动切 cfg.Proxy
+	if str(body["proxy"]) == "__config__" {
+		// 开启代理：提取起始出口就是设置代理；再被限流时 probe 内切回直连
+		cfgMu.RLock()
+		proxyStr = cfg.Proxy
+		cfgMu.RUnlock()
+	}
 	if boolOf(body["async"]) {
 		// 异步提取：立即返回 job_id，前端轮询 /api/url-tags/status 看进度。
 		// 子链不限深度递归提取可能远超反向代理超时，同步长请求会被代理 504 掐断，
@@ -2655,27 +2662,41 @@ func handleURLTags(w http.ResponseWriter, body map[string]any) {
 
 // runURLTags 串行逐个提取多个网址（不并发整批，防风控回首页）；
 // progress 非空时回报全部网址合计已采页数/标签数。
-func runURLTags(proxyStr string, urls []string, depth int, progress func(round, pagesFetched, tagTotal int, currentURL string), gate *urlTagsPauseGate) []map[string]any {
+func runURLTags(proxyStr string, urls []string, depth int, progress func(round, pagesFetched, tagTotal, percent int, currentURL string), gate *urlTagsPauseGate) []map[string]any {
 	results := make([]map[string]any, len(urls))
 	var progMu sync.Mutex
 	lastPages := make([]int, len(urls))
 	lastTags := make([]int, len(urls))
-	totalPages, totalTags, maxRound := 0, 0, 0
-	report := func(i, round, pages, tags int, current string) {
+	lastEnqueued := make([]int, len(urls))
+	totalPages, totalTags, totalEnqueued, maxRound := 0, 0, 0, 0
+	report := func(i, round, pages, tags, enqueued int, current string) {
 		if progress == nil {
 			return
 		}
 		progMu.Lock()
 		totalPages += pages - lastPages[i]
 		totalTags += tags - lastTags[i]
-		lastPages[i], lastTags[i] = pages, tags
+		totalEnqueued += enqueued - lastEnqueued[i]
+		lastPages[i], lastTags[i], lastEnqueued[i] = pages, tags, enqueued
 		p, t := totalPages, totalTags
+		// 百分比按已知总量算：已采页/已记录待采网址；提取中封顶 99，完成才 100
+		denom := totalEnqueued
+		if denom < p {
+			denom = p
+		}
+		percent := 0
+		if denom > 0 {
+			percent = p * 100 / denom
+		}
+		if percent > 99 {
+			percent = 99
+		}
 		if round > maxRound {
 			maxRound = round
 		}
 		r := maxRound
 		progMu.Unlock()
-		progress(r, p, t, current)
+		progress(r, p, t, percent, current)
 	}
 	for i := range urls {
 		u := urls[i]
@@ -2692,7 +2713,7 @@ func runURLTags(proxyStr string, urls []string, depth int, progress func(round, 
 			// 单个超时/失败只记该条 error；probeURLTagsFn 被测试替换时无进度回调，
 			// 完成时按结果补报一次进度
 			if progress != nil && probeURLTagsFnIsDefault() {
-				results[i] = probeURLTagsDepthProgressGate(proxyStr, u, depth, func(rd, p, t int, cur string) { report(i, rd, p, t, cur) }, gate)
+				results[i] = probeURLTagsDepthProgressGate(proxyStr, u, depth, func(rd, p, t, e int, cur string) { report(i, rd, p, t, e, cur) }, gate)
 			} else {
 				results[i] = probeURLTagsFn(proxyStr, u, depth)
 			}
@@ -2700,7 +2721,11 @@ func runURLTags(proxyStr string, urls []string, depth int, progress func(round, 
 				pages, _ := results[i]["pages_fetched"].(int)
 				tags, _ := results[i]["tag_total"].(int)
 				rounds, _ := results[i]["rounds"].(int)
-				report(i, rounds, pages, tags, "")
+				enqueued := pages
+				if diag, ok := results[i]["diag"].(map[string]int); ok && diag["enqueued"] > enqueued {
+					enqueued = diag["enqueued"]
+				}
+				report(i, rounds, pages, tags, enqueued, "")
 			}
 		}()
 	}
@@ -2767,6 +2792,7 @@ type urlTagsJob struct {
 	pagesFetched int
 	tagTotal     int
 	round        int
+	percent      int
 	currentURL   string
 	results      []map[string]any
 	createdAt    time.Time
@@ -2796,9 +2822,9 @@ func startURLTagsJob(proxyStr string, urls []string, depth int) *urlTagsJob {
 	urlTagsJobs[job.id] = job
 	urlTagsJobsMu.Unlock()
 	go func() {
-		results := runURLTags(proxyStr, urls, depth, func(round, pages, tags int, current string) {
+		results := runURLTags(proxyStr, urls, depth, func(round, pages, tags, percent int, current string) {
 			job.mu.Lock()
-			job.round, job.pagesFetched, job.tagTotal = round, pages, tags
+			job.round, job.pagesFetched, job.tagTotal, job.percent = round, pages, tags, percent
 			if current != "" {
 				job.currentURL = current
 			}
@@ -2806,6 +2832,7 @@ func startURLTagsJob(proxyStr string, urls []string, depth int) *urlTagsJob {
 		}, job.gate)
 		job.mu.Lock()
 		job.results = results
+		job.percent = 100
 		job.done = true
 		job.doneAt = time.Now()
 		job.mu.Unlock()
@@ -2828,7 +2855,7 @@ func handleURLTagsStatus(w http.ResponseWriter, body map[string]any) {
 	defer job.mu.Unlock()
 	out := map[string]any{
 		"ok": true, "job_id": job.id, "paused": job.gate.isPaused(),
-		"pages_fetched": job.pagesFetched, "tag_total": job.tagTotal, "round": job.round, "current_url": job.currentURL,
+		"pages_fetched": job.pagesFetched, "tag_total": job.tagTotal, "round": job.round, "percent": job.percent, "current_url": job.currentURL,
 	}
 	if job.done {
 		out["status"] = "done"

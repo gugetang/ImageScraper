@@ -59,6 +59,9 @@ func TestURLTagsAsyncSlowSiteProgress(t *testing.T) {
 			if pages, _ := st["pages_fetched"].(float64); pages > 0 {
 				sawProgress = true
 			}
+			if pct, ok := st["percent"].(float64); !ok || pct < 0 || pct > 99 {
+				t.Fatalf("提取中 percent 应为 0~99，实际 %v", st["percent"])
+			}
 			if time.Now().After(deadline) {
 				t.Fatalf("提取任务超时未完成: %v", st)
 			}
@@ -79,6 +82,9 @@ func TestURLTagsAsyncSlowSiteProgress(t *testing.T) {
 		}
 		if total, _ := res["tag_total"].(float64); total != 10 {
 			t.Fatalf("标签总数应为 10，实际 %v", total)
+		}
+		if pct, _ := st["percent"].(float64); pct != 100 {
+			t.Fatalf("完成 percent 应为 100，实际 %v", st["percent"])
 		}
 		break
 	}
@@ -247,12 +253,13 @@ func TestExtractStatePerTabIsolationUI(t *testing.T) {
 		"const job=currentExtractJob()", // 暂停/继续只作用于当前标签
 		"const tabKey=extractTabKey()",  // 发起时记住原标签
 		"extractJobs.set(tabKey,job)",
-		"if(isCurrent())syncExtractUI()",                        // 轮询进度不在原标签时不写当前 DOM
-		"pg.snap.urlTagState=JSON.parse(JSON.stringify(state))", // 结果写回原标签快照
-		"if(!extractOriginExists(tabKey))return",                // 原标签已关闭结果丢弃不串扰
-		"extractJobs.delete('page:'+id)",                        // 关默认页清理其提取状态
-		"extractJobs.delete('task:'+id)",                        // 关任务标签清理其提取状态
-		".urlRow{display:flex;flex-direction:row",               // 按钮回框体后面
+		"if(isCurrent())syncExtractUI()",                                           // 轮询进度不在原标签时不写当前 DOM
+		"pg.snap.urlTagState=JSON.parse(JSON.stringify(state))",                    // 结果写回原标签快照
+		"if(!extractOriginExists(tabKey))return",                                   // 原标签已关闭结果丢弃不串扰
+		"extractJobs.delete('page:'+id)",                                           // 关默认页清理其提取状态
+		"extractJobs.delete('task:'+id)",                                           // 关任务标签清理其提取状态
+		"proxy:document.getElementById('proxyOn').checked?'__config__':'__auto__'", // 开启代理提取走设置代理，未开启直连优先
+		".urlRow{display:flex;flex-direction:row",                                  // 按钮回框体后面
 		"#extractBtn{margin:0;flex:0 0 auto;width:auto",
 	} {
 		if !strings.Contains(uiHTML, want) {
@@ -262,13 +269,43 @@ func TestExtractStatePerTabIsolationUI(t *testing.T) {
 	if strings.Contains(uiHTML, "let extractJob=null") || strings.Contains(uiHTML, "syncExtractBtn") {
 		t.Fatal("不应再有全局单例 extractJob（会串到别的标签）")
 	}
-	// 顺序：网址框 -> 提取按钮（框后）-> 框体外底部进度/当前网址
+	// 顺序：网址框 -> 提取按钮（框后）-> 框体外底部进度一行
+	// （标签数量、第几轮，后面跟当前网址，不再单独一行）
 	urlAt := strings.Index(uiHTML, `id="url"`)
 	btnAt := strings.Index(uiHTML, `id="extractBtn"`)
 	progAt := strings.Index(uiHTML, `id="extractProgress"`)
-	curAt := strings.Index(uiHTML, `id="extractCurrent"`)
-	if !(urlAt >= 0 && urlAt < btnAt && btnAt < progAt && progAt < curAt) {
-		t.Fatalf("布局顺序应为网址框/按钮/进度/当前网址: %d %d %d %d", urlAt, btnAt, progAt, curAt)
+	if !(urlAt >= 0 && urlAt < btnAt && btnAt < progAt) {
+		t.Fatalf("布局顺序应为网址框/按钮/进度: %d %d %d", urlAt, btnAt, progAt)
+	}
+	for _, want := range []string{
+		// 进度：层级标签+数量+网址+百分比，层级动态生成
+		"levelLabel(s.round||1)+'标签 '+(s.tag_total||0)+'个 '+job.current+' '+job.percent+'%'",
+		"function levelLabel(n)",
+		"id=\"extractBarFill\"",
+		// 标签树照参考图：左表头+动态层级页签，右相册+全选+搜索+两列卡片
+		"☰ 标签树",
+		"for(let lv=1;lv<=maxLevel;lv++)",
+		"levelLabel(lv)+'标签</button>'",
+		"function treeMaxLevel()",
+		"function setLevelTab(n)",
+		"placeholder=\"搜索相册...\"",
+		"function toggleRightAlbums()",
+		"个相册 · 已选",
+		"展开全部 ⌄",
+		".albumChips{display:grid;grid-template-columns:1fr 1fr",
+	} {
+		if !strings.Contains(uiHTML, want) {
+			t.Fatalf("ui.html 缺少进度/标签树布局: %s", want)
+		}
+	}
+	// 层级页签不写死级数
+	for _, bad := range []string{">一级标签<", ">二级标签<", ">三级标签<"} {
+		if strings.Contains(uiHTML, bad) {
+			t.Fatalf("层级页签不应写死: %s", bad)
+		}
+	}
+	if strings.Contains(uiHTML, `id="extractCurrent"`) {
+		t.Fatal("当前网址应跟在进度行后面，不再单独一行")
 	}
 	if strings.Contains(uiHTML, "#extractBtn{margin:0;width:100%") {
 		t.Fatal("提取按钮不应再整行宽（应在框体后面）")

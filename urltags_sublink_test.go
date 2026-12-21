@@ -688,7 +688,7 @@ func TestProbeURLTagsRoundsToImages(t *testing.T) {
 		return nil, "", rawURL, errors.New("not found")
 	}
 	var roundsSeen []int
-	out := probeURLTagsDepthProgress("", "https://www.example.com/", depthSublink, func(round, pagesFetched, tagTotal int, current string) {
+	out := probeURLTagsDepthProgress("", "https://www.example.com/", depthSublink, func(round, pagesFetched, tagTotal, enqueued int, current string) {
 		if len(roundsSeen) == 0 || roundsSeen[len(roundsSeen)-1] != round {
 			roundsSeen = append(roundsSeen, round)
 		}
@@ -1213,7 +1213,7 @@ func TestProbeURLTagsRoundsActualLevel(t *testing.T) {
 	}
 	var progressRounds []int
 	out := probeURLTagsDepthProgress("", "https://www.example.com/", -1,
-		func(round, pagesFetched, tagTotal int, current string) {
+		func(round, pagesFetched, tagTotal, enqueued int, current string) {
 			progressRounds = append(progressRounds, round)
 		})
 	// 首页(1轮)→女神图集(2轮)→台湾(3轮)→图集(4轮)，首页推荐图集被过滤不计轮
@@ -1314,7 +1314,7 @@ func TestProbeURLTagsCurrentURLAndDiagLinks(t *testing.T) {
 	}
 	var currents []string
 	out := probeURLTagsDepthProgress("", "https://www.example.com/", -1,
-		func(round, pagesFetched, tagTotal int, current string) {
+		func(round, pagesFetched, tagTotal, enqueued int, current string) {
 			currents = append(currents, current)
 		})
 	foundSub := false
@@ -1819,8 +1819,8 @@ func TestProbeURLTagsRateLimitExitRotation(t *testing.T) {
 	}
 }
 
-// 提取默认优先直连：前端传什么 proxy 都忽略（不接受其他代理），
-// 限流时 probe 内自动切设置代理 cfg.Proxy。
+// 开启代理（__config__）提取走设置代理 cfg.Proxy；未开启默认优先直连，
+// 限流时 probe 内自动切设置代理。其他 proxy 值忽略（不接受其他代理）。
 func TestHandleURLTagsDirectFirstAutoProxy(t *testing.T) {
 	oldFn := probeURLTagsFn
 	cfgMu.Lock()
@@ -1841,13 +1841,15 @@ func TestHandleURLTagsDirectFirstAutoProxy(t *testing.T) {
 	for _, body := range []map[string]any{
 		{"urls": []any{"https://www.example.com/"}},
 		{"urls": []any{"https://www.example.com/"}, "proxy": ""},
+		{"urls": []any{"https://www.example.com/"}, "proxy": "__auto__"},
 		{"urls": []any{"https://www.example.com/"}, "proxy": "__config__"},
 		{"urls": []any{"https://www.example.com/"}, "proxy": "__direct__"},
 		{"urls": []any{"https://www.example.com/"}, "proxy": "socks5://10.0.0.9:9999"},
 	} {
 		handleURLTags(httptest.NewRecorder(), body)
 	}
-	want := []string{"", "", "", "", ""} // 一律直连优先，其他代理不接受
+	// 未开启直连优先；开启代理走设置代理；其他代理不接受
+	want := []string{"", "", "", "socks5://127.0.0.1:1080", "", ""}
 	for i := range want {
 		if got[i] != want[i] {
 			t.Fatalf("第 %d 次提取出口应为 %q，实际 %q（全部 %v）", i, want[i], got[i], got)
