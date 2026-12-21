@@ -652,13 +652,11 @@ SRC_DEFS.forEach(([key,name])=>{const d=document.createElement('span');
 d.className='chip'+(curSources.has(key)?' on':'');
 d.textContent=(curSources.has(key)?'✓ ':'')+name;
 d.onclick=()=>{if(crawlLocked)return;
-if(curSources.has(key)){
-// 显式全取消不能被后端当成「全部启用」：最后一个数据源不许取消
-if(curSources.size<=1){toast('至少保留一个数据源；全部取消不会按全部数据源采集');return}
-curSources.delete(key)}else curSources.add(key);
+if(curSources.has(key))curSources.delete(key);else curSources.add(key);
 renderSources();syncAutoUrls();savePrefs()};box.appendChild(d)})}
-// 旧偏好/快照恢复出空数据源时，关键词采集直接拦下提示，不发送空数组冒充全启用
-function sourcesMissing(body){return !!(body&&Array.isArray(body.categories)&&body.categories.length&&curSources.size===0)}
+// 数据源可以全部取消：手动网址采集不依赖数据源。只有选了默认关键词、
+// 又没有手动网址时，空数据源才无处采集，需要提示至少选一个。
+function sourcesMissing(body){return !!(body&&Array.isArray(body.categories)&&body.categories.length&&curSources.size===0&&!(Array.isArray(body.urls)&&body.urls.length))}
 function catText(t){const c=t.category_counts||{};const ks=Object.keys(c).filter(k=>c[k]>0);
 return ks.length?' · 分类 '+ks.map(k=>k+' '+c[k]).join(' / '):''}
 function toast(m){const t=document.getElementById('toast');t.textContent=m;
