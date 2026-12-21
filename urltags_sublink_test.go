@@ -1,7 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"log"
+	"strings"
 	"testing"
 	"time"
 )
@@ -548,5 +552,53 @@ func TestProbeURLTagsBFSRecordAndFollowDedupe(t *testing.T) {
 		if p := parentOf[u]; p != taiwan {
 			t.Fatalf("台湾图集 %s 应挂台湾下，实际父级 %+v", u, p)
 		}
+	}
+}
+
+// 子页抓取失败不能静默：page_errors 计数 + 服务端日志记原因（脱敏），
+// 前端靠 pages_fetched/page_errors 提示（见 web/ui.html probeUrlTags）。
+func TestProbeURLTagsSubpageErrorLogged(t *testing.T) {
+	pages := map[string]string{
+		"https://example.com/":       `<a href="/cat/ok">正常分类</a><a href="/cat/bad?token=secret123">失败分类</a>`,
+		"https://example.com/cat/ok": `<a href="/album/1">图集一</a>`,
+	}
+	old := urlTagsFetchFn
+	t.Cleanup(func() { urlTagsFetchFn = old })
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+		if rawURL == "https://example.com/cat/bad?token=secret123" {
+			return nil, "", rawURL, &httpStatusError{Code: 403}
+		}
+		if htmlText, ok := pages[rawURL]; ok {
+			return []byte(htmlText), "text/html", rawURL, nil
+		}
+		return []byte("<html></html>"), "text/html", rawURL, nil
+	}
+	var buf bytes.Buffer
+	oldOut := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(oldOut) })
+
+	out := probeURLTagsDepth("", "https://example.com/", -1)
+	if out["error"] != "" {
+		t.Fatalf("子页失败不应让整次提取失败: %+v", out)
+	}
+	if out["page_errors"] != 1 {
+		t.Fatalf("page_errors 应为 1，实际 %v pages=%v", out["page_errors"], out["pages_fetched"])
+	}
+	logged := buf.String()
+	if !strings.Contains(logged, "标签提取子页抓取失败") || !strings.Contains(logged, "HTTP 403") ||
+		!strings.Contains(logged, "https://example.com/cat/bad") {
+		t.Fatalf("日志应记失败 URL 与原因，实际: %s", logged)
+	}
+	if strings.Contains(logged, "secret123") {
+		t.Fatalf("日志不应带 query 里的 token: %s", logged)
+	}
+}
+
+func TestSafeProbeErrForLogRedactsProxyCredentials(t *testing.T) {
+	err := errors.New(`Get "https://example.com/cat/bad": proxyconnect tcp: dial socks5://user:pass@127.0.0.1:1080: connection refused`)
+	got := safeProbeErrForLog(err)
+	if strings.Contains(got, "user:pass") || !strings.Contains(got, "socks5://127.0.0.1:1080") {
+		t.Fatalf("代理凭据应脱敏: %s", got)
 	}
 }

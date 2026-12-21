@@ -1154,14 +1154,17 @@ isPage:true,imgCount:res.image_count||0,linkCount:1,on:true});
 (res.tags||[]).forEach(t=>items.push({name:(multi?mainHostName(host)+' · ':'')+t.name,url:t.url,
 isPage:false,imgCount:0,linkCount:t.count||1,on:false}));
 if(Array.isArray(res.tree))trees.push(...res.tree);
-if(res.timeout)errors.push(res.url+'：提取超时，已采 '+(res.pages_fetched||0)+' 页、标签共 '+(res.tag_total||0)+' 个，只显示已提取部分');
+if(res.timeout)errors.push(res.url+'：提取超时，已采 '+(res.pages_fetched||0)+' 页、失败 '+(res.page_errors||0)+' 页、标签共 '+(res.tag_total||0)+' 个，只显示已提取部分');
 else if(res.truncated)errors.push(res.url+'：标签共 '+(res.tag_total||0)+' 个，提取被截断，只显示已提取部分');
+if(res.page_errors)errors.push(res.url+'：已采 '+(res.pages_fetched||0)+' 页，'+res.page_errors+' 页抓取失败（失败页下的标签未提取到，原因见服务端日志）');
 });
 urlTagState={source:urls.slice(),mode:mode,items:items,tree:initTreeNodes(trees,0),focusId:trees.length?trees[0]._id:null,errors:errors,stale:false,tagTotal:r.results.reduce((a,x)=>a+(x.tag_total||0),0)};urlTagQuery='';document.getElementById('tagSearch').value='';if(tagModalOpen)closeTagModal();
 tagMode='url';setClassifyMode('tag');renderUrlTags();
 const tagN=urlTagState.tagTotal||items.filter(i=>!i.isPage).length;
+const pagesN=r.results.reduce((a,x)=>a+(x.pages_fetched||0),0);
+const pageErrN=r.results.reduce((a,x)=>a+(x.page_errors||0),0);
 toast(errors.length&&!items.length?'标签提取失败，看标签区提示':
-'提取完成：发现标签 '+tagN+' 个，勾选后点「开始采集」只采选中的')}
+'提取完成：已采 '+pagesN+' 页'+(pageErrN?'，失败 '+pageErrN+' 页':'')+'，发现标签 '+tagN+' 个，勾选后点「开始采集」只采选中的')}
 function renderUrlTags(){
 syncCrawlModeLock();
 const box=document.getElementById('urlTags');if(!box)return;

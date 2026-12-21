@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	htmlpkg "html"
+	"log"
 	"net/http"
 	"net/url"
 	"path"
@@ -749,6 +750,30 @@ func fetchProbePage(ctx context.Context, proxyStr, rawURL string) probeFetchedPa
 	return pg
 }
 
+// safeURLForLog 日志用 URL：去掉 userinfo/query/fragment，
+// 避免把链接或代理地址里的凭据/token 写进日志。
+func safeURLForLog(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return "(invalid-url)"
+	}
+	u.User = nil
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u.String()
+}
+
+var probeErrUserinfoRe = regexp.MustCompile(`(://)[^/@\s]+@`)
+
+// safeProbeErrForLog 失败原因脱敏：错误串里可能嵌带凭据的
+// 代理/目标 URL（scheme://user:pass@host），只保留 scheme 与 host 后部分。
+func safeProbeErrForLog(err error) string {
+	if err == nil {
+		return ""
+	}
+	return probeErrUserinfoRe.ReplaceAllString(err.Error(), "$1")
+}
+
 // probeFollowLinks 从页面链接里挑可跟进的子链：同域名（与起始页 final host 一致）、
 // http/https、非图片、非账号功能页。分页/导航链接也跟（为到达更深层页面），
 // 它们本身不进标签清单（extractURLTagsRaw 已过滤导航词）。
@@ -1051,6 +1076,10 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 					return out
 				}
 				pageErrors++
+				// 子页失败不能静默：记原因（状态码/代理错误等，脱敏），
+				// 否则提取只剩首页标签也无从排查（线上 209 平铺教训）
+				log.Printf("标签提取子页抓取失败: url=%s level=%d err=%s",
+					safeURLForLog(item.url), level, safeProbeErrForLog(pg.err))
 				if ctx.Err() != nil {
 					timedOut = true // 子页因总超时被取消：已提取部分照常返回
 				}
