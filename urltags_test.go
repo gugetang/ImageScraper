@@ -344,3 +344,48 @@ func TestProbeURLTagsTree(t *testing.T) {
 		t.Fatal("平铺 tags 应保留兼容")
 	}
 }
+
+// 封面链接无锚文本（xsnvshen 形态）：图集节点必须生成，名称取 img alt 或详情页 h1 回填
+func TestProbeURLTagsTreeAlbumCoverLink(t *testing.T) {
+	pages := map[string]string{
+		"https://example.com/album/hd/": `<a href="/album/23861"><img src="/thumb/23861.jpg"></a>` +
+			`<a href="/album/23862"><img src="/thumb/23862.jpg" alt="王雨纯写真图集"></a>` +
+			`<a href="/album/wang-yuchun/"><img src="/thumb/w.jpg"></a>`,
+		"https://example.com/album/23861":       `<html><head><title>王雨纯- [BoLoli波萝社新刊]高清写真图 BOL.102 野外露出_秀色女神</title></head><body><h1>王雨纯- [BoLoli波萝社新刊]高清写真图 BOL.102 野外露出</h1><img src="/i/1.jpg"></body></html>`,
+		"https://example.com/album/23862":       `<h1>另一套图集</h1><img src="/i/2.jpg">`,
+		"https://example.com/album/wang-yuchun/": `<h1>Slug图集名</h1><img src="/i/3.jpg">`,
+	}
+	old := urlTagsFetchFn
+	t.Cleanup(func() { urlTagsFetchFn = old })
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+		htmlText, ok := pages[rawURL]
+		if !ok {
+			return []byte("<html></html>"), "text/html", rawURL, nil
+		}
+		return []byte(htmlText), "text/html", rawURL, nil
+	}
+	out := probeURLTagsDepth("", "https://example.com/album/hd/", -1)
+	tree, ok := out["tree"].([]*urlTagNode)
+	if !ok || len(tree) != 1 || len(tree[0].Children) != 3 {
+		t.Fatalf("应有 3 个图集子节点: %+v", out["tree"])
+	}
+	byURL := map[string]*urlTagNode{}
+	for _, c := range tree[0].Children {
+		byURL[c.URL] = c
+	}
+	a := byURL["https://example.com/album/23861"]
+	if a == nil || a.Kind != "album" || !strings.Contains(a.Name, "王雨纯") {
+		t.Fatalf("封面无锚文本图集应按 h1 显示图集名: %+v", a)
+	}
+	b := byURL["https://example.com/album/23862"]
+	if b == nil || b.Kind != "album" || b.Name != "另一套图集" {
+		t.Fatalf("img alt 图集抓到后应以 h1 为准: %+v", b)
+	}
+	s := byURL["https://example.com/album/wang-yuchun/"]
+	if s == nil {
+		s = byURL["https://example.com/album/wang-yuchun"]
+	}
+	if s == nil || s.Kind != "album" || s.Name != "Slug图集名" {
+		t.Fatalf("slug 图集应识别为图集名节点: %+v", s)
+	}
+}

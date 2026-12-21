@@ -55,6 +55,7 @@ var urlTagsFetchFn = fetchCtx
 
 var (
 	anchorRe   = regexp.MustCompile(`(?is)<a\b([^>]*)>(.*?)</a\s*>`)
+	imgTagRe   = regexp.MustCompile(`(?is)<img\b([^>]*)>`)
 	stripTagRe = regexp.MustCompile(`(?is)<[^>]*>`)
 	pageNumRe  = regexp.MustCompile(`(?i)^(\d+|第\s*\d+\s*页|page\s*\d+|[<>\x{00ab}\x{00bb}\x{2039}\x{203a}\x{2190}\x{2192}]+)$`)
 )
@@ -189,16 +190,19 @@ func extractURLTagsRaw(htmlText, pageURL string) ([]urlTag, int, bool) {
 		if samePageURL(clean, pageURL) {
 			continue
 		}
-		if i, ok := indexByURL[clean]; ok {
-			tags[i].Count++
-			continue
-		}
-		if seenValid[clean] {
-			continue // 超上限未收录的重复链接不重复计数
-		}
 		name := normalizeTagName(stripTagRe.ReplaceAllString(m[2], ""))
 		if name == "" {
 			name = normalizeTagName(attrs["title"])
+		}
+		if name == "" {
+			// 封面链接锚文本为空：取内嵌 img 的 alt/title（图集名常在这里）
+			if im := imgTagRe.FindStringSubmatch(m[2]); im != nil {
+				ia := parseAttrs(im[1])
+				name = normalizeTagName(ia["alt"])
+				if name == "" {
+					name = normalizeTagName(ia["title"])
+				}
+			}
 		}
 		if name == "" {
 			name = normalizeTagName(attrs["aria-label"])
@@ -206,8 +210,24 @@ func extractURLTagsRaw(htmlText, pageURL string) ([]urlTag, int, bool) {
 		if name == "" {
 			name = tagNameFromPath(u)
 		}
-		if name == "" || isNavTagName(name) {
+		// 详情页（图集）链接不按导航词过滤：封面链接名回退为数字 ID 时
+		// 会被分页数字规则误杀，图集节点根本不建；先以 ID 占位，
+		// 抓到详情页后用 h1/title 图集名回填。
+		isDetail := linkPriority(clean) == 0 && pageNumRe.MatchString(name) &&
+			!isPaginationLink(pageURL, clean)
+		if name == "" || (isNavTagName(name) && !isDetail) {
 			continue
+		}
+		if i, ok := indexByURL[clean]; ok {
+			tags[i].Count++
+			// 重复链接（封面+标题）用更好的名称升级数字 ID 占位名
+			if pageNumRe.MatchString(tags[i].Name) && !pageNumRe.MatchString(name) {
+				tags[i].Name = name
+			}
+			continue
+		}
+		if seenValid[clean] {
+			continue // 超上限未收录的重复链接不重复计数
 		}
 		seenValid[clean] = true
 		total++
@@ -521,6 +541,10 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 					roots = append(roots, pageNode)
 				}
 				item.attach = pageNode
+			}
+			if pageNode != nil && pageNode.Kind != "album" && level > 0 &&
+				currentPageAlbumName(pg.finalURL, pg.htmlText) != "" {
+				pageNode.Kind = "album" // slug 型详情页：抓到后按标题识别为图集
 			}
 			if pageNode != nil && pageNode.Kind == "album" {
 				if name := extractAlbumName(pg.htmlText); name != "" {
