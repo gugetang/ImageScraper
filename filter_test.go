@@ -407,17 +407,33 @@ func TestWatermarkCropRect(t *testing.T) {
 		t.Fatal("中间文字不应裁剪")
 	}
 	// 字数不足 -> 不裁（原样保留）
-	if _, ok := watermarkCropRect([]ocrWord{{Text: "hi", Left: 10, Top: 1960, Width: 30, Height: 20}}, 1000, 2000, 8); ok {
+	if _, ok := watermarkCropRect([]ocrWord{{Text: "hi", Left: 10, Top: 1960, Width: 30, Height: 20, Conf: 90}}, 1000, 2000, 8); ok {
 		t.Fatal("字数不足不应裁剪")
 	}
 	// 超限：小图顶部文字裁剪量含余量超过 12% -> 不裁
-	if _, ok := watermarkCropRect([]ocrWord{{Text: "watermark", Left: 5, Top: 0, Width: 80, Height: 2}}, 100, 30, 8); ok {
+	if _, ok := watermarkCropRect([]ocrWord{{Text: "watermark", Left: 5, Top: 0, Width: 80, Height: 2, Conf: 90}}, 100, 30, 8); ok {
 		t.Fatal("裁剪超 12% 不应裁剪")
 	}
 	// 左侧竖排水印 -> 裁左边
-	rect, ok = watermarkCropRect([]ocrWord{{Text: "watermark", Left: 5, Top: 900, Width: 40, Height: 200}}, 1000, 2000, 8)
+	rect, ok = watermarkCropRect([]ocrWord{{Text: "watermark", Left: 5, Top: 900, Width: 40, Height: 200, Conf: 90}}, 1000, 2000, 8)
 	if !ok || rect != image.Rect(47, 0, 1000, 2000) {
 		t.Fatalf("左侧水印: rect=%v ok=%v", rect, ok)
+	}
+	// 中间纹理误识别（低置信多字 / 高置信单字）+ 底部高置信版权词 -> 裁下边
+	words = []ocrWord{
+		{Text: "AV", Left: 400, Top: 800, Width: 60, Height: 40, Conf: 51},
+		{Text: "Lg", Left: 500, Top: 1000, Width: 50, Height: 40, Conf: 24},
+		{Text: "吴", Left: 600, Top: 1200, Width: 40, Height: 40, Conf: 89},
+		{Text: "Copyright xiuren.com All Rights Reserved", Left: 50, Top: 1930, Width: 700, Height: 40, Conf: 85},
+	}
+	rect, ok = watermarkCropRect(words, 1000, 2000, 8)
+	if !ok || rect != image.Rect(0, 0, 1000, 1928) {
+		t.Fatalf("中间误识别+底部版权: rect=%v ok=%v", rect, ok)
+	}
+	// 中间高置信长词 + 底部版权词 -> 不裁（走带字删除）
+	words = append(words, ocrWord{Text: "watermark", Left: 400, Top: 900, Width: 200, Height: 40, Conf: 90})
+	if _, ok := watermarkCropRect(words, 1000, 2000, 8); ok {
+		t.Fatal("中间高置信长词不应裁剪")
 	}
 }
 

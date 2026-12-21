@@ -348,9 +348,11 @@ func ocrCharCount(ctx context.Context, data []byte) (int, error) {
 	return ocrWordsCharCount(words), nil
 }
 
-// watermarkCropRect 边缘水印判定：有效文字全部落在边缘带（上/下各 8% 高、
+// watermarkCropRect 边缘水印判定：可靠文字全部落在边缘带（上/下各 8% 高、
 // 左/右各 8% 宽）内时返回应保留的裁剪矩形（裁到文字框外留 2px 余量）；
-// 字数不足、任一文字在中间区域、或裁剪超限（任一边 >12% / 结果任一边 <原图 70%）返回 false
+// 字数不足、任一可靠文字在中间区域、或裁剪超限（任一边 >12% / 结果任一边 <原图 70%）返回 false。
+// 不可靠词（置信度 <60 或有效字符 <2，多为纹理误识别）不参与判定与裁剪范围，
+// 但字数统计（删除阈值）仍按全部词计算，口径不变
 func watermarkCropRect(words []ocrWord, w, h, minChars int) (image.Rectangle, bool) {
 	if w <= 0 || h <= 0 || !ocrBlocked(ocrWordsCharCount(words), minChars) {
 		return image.Rectangle{}, false
@@ -359,7 +361,9 @@ func watermarkCropRect(words []ocrWord, w, h, minChars int) (image.Rectangle, bo
 	bandY := float64(h) * 0.08
 	cropTop, cropBottom, cropLeft, cropRight := 0, 0, 0, 0
 	for _, word := range words {
-		if countOCRChars(word.Text) == 0 {
+		// 忽略不可靠词：纹理误识别常为低置信度或单字，不应否决边缘裁剪，
+		// 也不应扩大裁剪范围；真水印词通常置信度高且多字
+		if countOCRChars(word.Text) < 2 || word.Conf < 60 {
 			continue
 		}
 		left, top := word.Left, word.Top
