@@ -159,12 +159,15 @@ func buildCrawlOpts(body map[string]any) (*crawlOpts, string, string) {
 	cfgMu.RUnlock()
 	testOnly, _ := body["test_only"].(bool)
 	opts := &crawlOpts{
-		Count: parseLimit("count", 24), URLCount: parseLimit("url_count", 0),
+		Count: parseLimit("count", 1000), URLCount: parseLimit("url_count", 0),
 		MinSizeKB: parseLimit("min_size_kb", 0), MaxSizeKB: parseLimit("max_size_kb", 0),
 		Upload: olEnabled && olAutoUpload && !testOnly, TestOnly: testOnly,
 		Sorting: str(body["sorting"]), CrawlAll: boolOf(body["crawl_all"]),
 		URLParallel: boolOf(body["url_parallel"]),
 		Tiers:       map[int]bool{}, Orientations: map[string]bool{},
+	}
+	if opts.Sorting == "relevance" {
+		opts.Sorting = "" // 旧「相关」并入综合
 	}
 	opts.Depth = int(num(body["depth"]))
 	if opts.Depth < 0 {
