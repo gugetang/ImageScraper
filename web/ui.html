@@ -1141,7 +1141,7 @@ isPage:true,imgCount:res.image_count||0,linkCount:1,on:true});
 isPage:false,imgCount:0,linkCount:t.count||1,on:false}));
 if(Array.isArray(res.tree))trees.push(...res.tree);
 if(res.timeout)errors.push(res.url+'：提取超时，已采 '+(res.pages_fetched||0)+' 页、标签共 '+(res.tag_total||0)+' 个，只显示已提取部分');
-else if(res.truncated)errors.push(res.url+'：标签共 '+(res.tag_total||0)+' 个，超过 1000 只显示前 1000 个');
+else if(res.truncated)errors.push(res.url+'：标签共 '+(res.tag_total||0)+' 个，提取被截断，只显示已提取部分');
 });
 urlTagState={source:urls.slice(),mode:mode,items:items,tree:initTreeNodes(trees,0),focusId:trees.length?trees[0]._id:null,errors:errors,stale:false,tagTotal:r.results.reduce((a,x)=>a+(x.tag_total||0),0)};urlTagQuery='';document.getElementById('tagSearch').value='';if(tagModalOpen)closeTagModal();
 tagMode='url';setClassifyMode('tag');renderUrlTags();

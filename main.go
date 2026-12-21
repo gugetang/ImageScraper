@@ -891,25 +891,56 @@ func cleanAlbumName(name string) string {
 // （_ / | / " - " 分隔的末段较短时视为站名去掉，如「图集名_秀色女神」；
 // 图集名自身含连字符如「王雨纯- [BoLoli]…」不误截，只去最后一小段）。
 func extractAlbumName(html string) string {
-	if m := h1Re.FindStringSubmatch(html); m != nil {
-		if name := cleanAlbumName(htmlpkg.UnescapeString(innerTagRe.ReplaceAllString(m[1], " "))); name != "" {
-			return name
+	cands := albumNameCandidates(html)
+	if len(cands) == 0 {
+		return ""
+	}
+	return cands[0]
+}
+
+// albumNameCandidates 图集名候选（优先序）：全部 h1、title 去站名后缀、title 全文。
+// 真实站点详情页第一个 h1 常是站名 logo（如「性感美女图片_宅男女神写真」），
+// 图集名只在 title 里（「图集名_站名」）；只取第一个 h1 会把所有图集都命名成站名。
+func albumNameCandidates(html string) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(s string) {
+		if s != "" && !seen[s] {
+			seen[s] = true
+			out = append(out, s)
 		}
+	}
+	for _, m := range h1Re.FindAllStringSubmatch(html, -1) {
+		add(cleanAlbumName(htmlpkg.UnescapeString(innerTagRe.ReplaceAllString(m[1], " "))))
 	}
 	m := titleRe.FindStringSubmatch(html)
 	if m == nil {
-		return ""
+		return out
 	}
 	t := strings.Join(strings.Fields(htmlpkg.UnescapeString(innerTagRe.ReplaceAllString(m[1], " "))), " ")
+	stripped := t
 	for _, sep := range []string{"_", "|", " - ", " – ", " — "} {
 		if i := strings.LastIndex(t, sep); i > 0 {
 			if tail := strings.TrimSpace(t[i+len(sep):]); len([]rune(tail)) <= 20 {
-				t = strings.TrimSpace(t[:i])
+				stripped = strings.TrimSpace(t[:i])
 			}
 			break
 		}
 	}
-	return cleanAlbumName(t)
+	add(cleanAlbumName(stripped))
+	add(cleanAlbumName(t))
+	return out
+}
+
+// extractAlbumNameExcluding 取图集名并排除站名候选：h1 是站名 logo 时
+// 跳过它改取 title 去后缀的图集名；全部候选都是站名时返回 ""（保留锚文本/alt 名）。
+func extractAlbumNameExcluding(html string, siteNames map[string]bool) string {
+	for _, c := range albumNameCandidates(html) {
+		if !siteNames[c] {
+			return c
+		}
+	}
+	return ""
 }
 
 // currentPageAlbumName 当前页面模式（depth=0）用户直达页的标题分组：

@@ -42,14 +42,14 @@ type urlTagNode struct {
 }
 
 const (
-	urlTagsMaxTags     = 1000             // 最多返回标签数(超过返回总数+截断标记, 不静默丢失信息)
+	urlTagsMaxTags     = 0                // 返回标签数上限：0=不限（Lang 不限原则，大站提取不截断）
 	urlTagsWorkers     = 8                // 提取标签并发工人数(实际抓取再受全局信号量限制)
 	urlTagsPageTimeout = 20 * time.Second // 单页抓取超时
 )
 
-// urlTagsTimeout 单个网址提取总超时：所有页面递归可能很久，超时返回已提取部分+截断标记。
-// var 便于测试注入短超时。
-var urlTagsTimeout = 120 * time.Second
+// urlTagsTimeout 单个网址提取总超时：0=不限（异步提取无代理超时，大站不要过早停；
+// 实测 120 秒总超时导致只提取到约 200 个标签就截断）。var 便于测试注入短超时。
+var urlTagsTimeout time.Duration
 
 // urlTagsFetchFn 可替换的页面抓取入口（测试注入假站点，避免真实网络）
 var urlTagsFetchFn = fetchCtx
@@ -232,7 +232,7 @@ func extractURLTagsRaw(htmlText, pageURL string) ([]urlTag, int, bool) {
 		}
 		seenValid[clean] = true
 		total++
-		if len(tags) >= urlTagsMaxTags {
+		if urlTagsMaxTags > 0 && len(tags) >= urlTagsMaxTags {
 			truncated = true
 			continue
 		}
@@ -379,8 +379,12 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 		out["error"] = "网址只支持 http/https"
 		return out
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), urlTagsTimeout)
-	defer cancel()
+	ctx := context.Background()
+	if urlTagsTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, urlTagsTimeout)
+		defer cancel()
+	}
 
 	var merged []urlTag
 	indexByURL := map[string]int{}
@@ -406,7 +410,7 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 			}
 			seenTagURL[tg.URL] = true
 			tagTotal++
-			if len(merged) >= urlTagsMaxTags {
+			if urlTagsMaxTags > 0 && len(merged) >= urlTagsMaxTags {
 				truncated = true
 				continue
 			}
@@ -432,7 +436,7 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 	discoveryParents := map[*urlTagNode][]*urlTagNode{}
 	nodeCount := 0
 	newNode := func(name, nodeURL, kind string, count int) *urlTagNode {
-		if nodeCount >= urlTagsMaxTags {
+		if urlTagsMaxTags > 0 && nodeCount >= urlTagsMaxTags {
 			truncated = true
 			return nil
 		}
@@ -463,6 +467,8 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 		return "tag"
 	}
 
+	siteNames := map[string]bool{} // 起始页站名候选：图集名回填时排除（详情页 h1 常是站名 logo）
+	nodeSeenImgs := map[*urlTagNode]map[string]bool{}
 	visitedKey := func(s string) string { return strings.TrimSuffix(s, "/") }
 	visited := map[string]bool{visitedKey(u): true}
 	queue := []probeQueueItem{{url: u}}
@@ -563,6 +569,10 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 				if name == "" {
 					name = startHost
 				}
+				for _, c := range albumNameCandidates(pg.htmlText) {
+					siteNames[c] = true
+				}
+				siteNames[name] = true
 				pageNode = newNode(name, pg.finalURL, kind, 1)
 				if pageNode != nil {
 					roots = append(roots, pageNode)
@@ -573,8 +583,16 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 				currentPageAlbumName(pg.finalURL, pg.htmlText) != "" {
 				pageNode.Kind = "album" // slug 型详情页：抓到后按标题识别为图集
 			}
-			if pageNode != nil && pageNode.Kind == "album" {
-				if name := extractAlbumName(pg.htmlText); name != "" {
+			// 详情页被重定向到首页/其它页时，抓到的站名 title 与首页图片数
+			// 不能回填到图集节点（实测 87 个图集全变站名+图125=根节点值）；
+			// 保留锚文本/alt 名，数量保持未知，整页不参与提取。
+			redirectedAway := pageNode != nil && pageNode.Kind == "album" && level > 0 &&
+				!samePagePath(item.url, pg.finalURL)
+			if redirectedAway {
+				continue
+			}
+			if pageNode != nil && pageNode.Kind == "album" && level > 0 {
+				if name := extractAlbumNameExcluding(pg.htmlText, siteNames); name != "" {
 					pageNode.Name = name
 				}
 			}
@@ -584,7 +602,11 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 			}
 			if attach != nil {
 				imgs, _ := parsePageImages(pg.htmlText)
-				seenImg := map[string]bool{}
+				seenImg := nodeSeenImgs[attach]
+				if seenImg == nil {
+					seenImg = map[string]bool{}
+					nodeSeenImgs[attach] = seenImg
+				}
 				imgCount := 0
 				for _, raw := range imgs {
 					raw = strings.TrimSpace(raw)
@@ -592,6 +614,9 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 						continue
 					}
 					abs := resolveURL(pg.finalURL, raw)
+					if attach.Kind == "album" && isThumbImageURL(abs) {
+						continue // 图集数量只数本图集图片，推荐/封面缩略图不算
+					}
 					if !seenImg[abs] {
 						seenImg[abs] = true
 						imgCount++
@@ -600,7 +625,7 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 				if attach.ImageCount < 0 {
 					attach.ImageCount = 0
 				}
-				attach.ImageCount += imgCount // 分页页图片并入所属图集/分类节点
+				attach.ImageCount += imgCount // 分页页图片并入所属图集/分类节点（跨页去重）
 			}
 			pageTags, pageTotal, pageTruncated := extractURLTagsRaw(pg.htmlText, pg.finalURL)
 			mergeTags(pageTags, pageTotal, pageTruncated)
@@ -614,6 +639,10 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 					key := visitedKey(tg.URL)
 					if exist, ok := nodeByURL[key]; ok {
 						exist.Count += tg.Count
+						if (pageNumRe.MatchString(exist.Name) || siteNames[exist.Name]) &&
+							!pageNumRe.MatchString(tg.Name) && !siteNames[tg.Name] {
+							exist.Name = tg.Name // 占位名/站名被更好的锚文本/alt 名升级
+						}
 						recordDiscovery(exist, attach)
 						childNodes[key] = exist
 						continue
@@ -647,7 +676,7 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 		if progress != nil {
 			progress(pagesFetched, tagTotal)
 		}
-		if nodeCount >= urlTagsMaxTags && len(merged) >= urlTagsMaxTags && len(queue) > 0 {
+		if urlTagsMaxTags > 0 && nodeCount >= urlTagsMaxTags && len(merged) >= urlTagsMaxTags && len(queue) > 0 {
 			// 树节点与平铺标签都已达返回上限：再抓也只是计数，提前停并以截断明示，
 			// 避免所有页面模式对大站白抓到总超时（结果本就是已提取部分）
 			truncated = true
@@ -708,6 +737,30 @@ func urlPathSegs(rawURL string) []string {
 		}
 	}
 	return segs
+}
+
+// samePagePath 两 URL 路径是否同一页（忽略尾斜杠与分页 query）
+func samePagePath(a, b string) bool {
+	pa, ea := url.Parse(a)
+	pb, eb := url.Parse(b)
+	if ea != nil || eb != nil {
+		return a == b
+	}
+	return strings.TrimSuffix(pa.Path, "/") == strings.TrimSuffix(pb.Path, "/")
+}
+
+// isThumbImageURL 封面/推荐缩略图 URL（thumb_205x308 等），不计入图集图片数
+func isThumbImageURL(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	for _, seg := range strings.Split(strings.ToLower(u.Path), "/") {
+		if strings.HasPrefix(seg, "thumb") {
+			return true
+		}
+	}
+	return false
 }
 
 // rebuildTagTree 按 URL 路径层级重挂标签树父级，像电脑文件夹 A级→B级→xx图集。

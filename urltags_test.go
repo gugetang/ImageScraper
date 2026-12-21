@@ -83,8 +83,8 @@ func TestExtractURLTagsTruncate(t *testing.T) {
 		fmt.Fprintf(&sb, `<a href="/t/%d">标签%d</a>`, i, i)
 	}
 	tags, total, truncated := extractURLTags(sb.String(), "https://example.com/")
-	if !truncated || len(tags) != urlTagsMaxTags || total != 1200 {
-		t.Fatalf("应返回%d个且总数1200，实际 %d total=%d truncated=%v", urlTagsMaxTags, len(tags), total, truncated)
+	if truncated || len(tags) != 1200 || total != 1200 {
+		t.Fatalf("标签数不限应全部返回1200，实际 %d total=%d truncated=%v", len(tags), total, truncated)
 	}
 	// 201个标签不再截断丢失
 	sb.Reset()
@@ -487,4 +487,100 @@ func TestProbeURLTagsTreeXsnvshenShape(t *testing.T) {
 		t.Fatalf("kind 应按层级: A=%s B=%s",
 			byURL["https://example.com/album/"].Kind, byURL["https://example.com/album/t108/"].Kind)
 	}
+}
+
+// 线上实测形态：详情页 h1 是站名 logo、title 是「图集名_站名」，
+// 页面含推荐封面缩略图；个别图集重定向回首页。
+// 图集名必须取各自 title 去后缀，数量只数本图集图片（含分页、跨页去重），
+// 不能全变站名+根节点图片数。
+func TestProbeURLTagsAlbumNameCountNotSite(t *testing.T) {
+	home := `<html><head><title>性感美女图片_宅男女神写真</title></head><body>` +
+		`<h1>性感美女图片_宅男女神写真</h1><a href="/album/t1/">爱蜜社</a>` +
+		`<img src="/h/1.jpg"><img src="/h/2.jpg"><img src="/h/3.jpg"><img src="/h/4.jpg"></body></html>`
+	pages := map[string]string{
+		"https://example.com/": home,
+		"https://example.com/album/t1/": `<a href="/album/101"><img src="/thumb_205x308/101.jpg" alt="图集甲"></a>` +
+			`<a href="/album/102"><img src="/thumb_205x308/102.jpg" alt="图集乙"></a>` +
+			`<a href="/album/103"><img src="/thumb_205x308/103.jpg" alt="图集丙"></a>`,
+		"https://example.com/album/101": `<html><head><title>图集甲全集_宅男女神写真</title></head><body>` +
+			`<h1>性感美女图片_宅男女神写真</h1><img src="/album/1/101/000.jpg"><img src="/album/1/101/001.jpg">` +
+			`<img src="/thumb_205x308/201.jpg"><img src="/thumb_205x308/202.jpg">` +
+			`<a href="/album/101?p=2">下一页</a></body></html>`,
+		"https://example.com/album/101?p=2": `<html><head><title>图集甲全集_宅男女神写真</title></head><body>` +
+			`<h1>性感美女图片_宅男女神写真</h1><img src="/album/1/101/002.jpg"><img src="/album/1/101/000.jpg"></body></html>`,
+		"https://example.com/album/102": `<html><head><title>图集乙全集_宅男女神写真</title></head><body>` +
+			`<h1>图集乙全集</h1><img src="/album/1/102/000.jpg"><img src="/album/1/102/001.jpg"><img src="/album/1/102/002.jpg"></body></html>`,
+	}
+	old := urlTagsFetchFn
+	t.Cleanup(func() { urlTagsFetchFn = old })
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+		if rawURL == "https://example.com/album/103" {
+			return []byte(home), "text/html", "https://example.com/", nil // 重定向回首页
+		}
+		htmlText, ok := pages[rawURL]
+		if !ok {
+			return []byte("<html></html>"), "text/html", rawURL, nil
+		}
+		return []byte(htmlText), "text/html", rawURL, nil
+	}
+	out := probeURLTagsDepth("", "https://example.com/", -1)
+	tree := out["tree"].([]*urlTagNode)
+	byURL := map[string]*urlTagNode{}
+	var walk func(n *urlTagNode)
+	walk = func(n *urlTagNode) {
+		byURL[n.URL] = n
+		for _, c := range n.Children {
+			walk(c)
+		}
+	}
+	walk(tree[0])
+	a := byURL["https://example.com/album/101"]
+	if a == nil || a.Name != "图集甲全集" || a.ImageCount != 3 {
+		t.Fatalf("图集甲应取 title 图集名、数量 3（含分页去重、不含缩略图）: %+v", a)
+	}
+	b := byURL["https://example.com/album/102"]
+	if b == nil || b.Name != "图集乙全集" || b.ImageCount != 3 {
+		t.Fatalf("图集乙应取 h1 图集名、数量 3: %+v", b)
+	}
+	c := byURL["https://example.com/album/103"]
+	if c == nil || c.Name != "图集丙" || c.ImageCount != -1 {
+		t.Fatalf("重定向回首页的图集应保留 alt 名、数量未知，不能回填站名/根数量: %+v", c)
+	}
+}
+
+// 提取不限：总超时默认 0（不限），标签数超过旧上限 1000 不截断。
+func TestProbeURLTagsUnlimited(t *testing.T) {
+	if urlTagsTimeout != 0 {
+		t.Fatalf("提取总超时应默认不限(0)，实际 %v", urlTagsTimeout)
+	}
+	var sb strings.Builder
+	for i := 0; i < 1200; i++ {
+		sb.WriteString(`<a href="/album/` + strings.Repeat("x", 0) + itoa(i) + `">图集` + itoa(i) + `</a>`)
+	}
+	pages := map[string]string{"https://example.com/": sb.String()}
+	old := urlTagsFetchFn
+	t.Cleanup(func() { urlTagsFetchFn = old })
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+		if htmlText, ok := pages[rawURL]; ok {
+			return []byte(htmlText), "text/html", rawURL, nil
+		}
+		return []byte("<html><h1>图集</h1></html>"), "text/html", rawURL, nil
+	}
+	out := probeURLTagsDepth("", "https://example.com/", 0)
+	tags := out["tags"].([]urlTag)
+	if len(tags) != 1200 || out["truncated"] != false {
+		t.Fatalf("1200 个标签不应截断: len=%d truncated=%v", len(tags), out["truncated"])
+	}
+}
+
+func itoa(i int) string {
+	if i == 0 {
+		return "0"
+	}
+	var b []byte
+	for i > 0 {
+		b = append([]byte{byte('0' + i%10)}, b...)
+		i /= 10
+	}
+	return string(b)
 }
