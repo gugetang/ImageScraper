@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -24,6 +25,9 @@ type urlTag struct {
 	Name  string `json:"name"`
 	URL   string `json:"url"`
 	Count int    `json:"count"` // 同一链接在页面出现次数（合并计数）
+	// DeclaredImageCount 名称/锚文本自带张数（如「65张」「[70P]」），0=无。
+	// 图集详情页不在提取深度内时靠它显示数量，优先于详情页实际计数。
+	DeclaredImageCount int `json:"declared_image_count,omitempty"`
 }
 
 // urlTagNode 标签树节点：按页面层级任意深度递归建树（分类→子标签→…→图集名）。
@@ -39,6 +43,9 @@ type urlTagNode struct {
 	// TotalImageCount 本节点+全部子节点图片合计（未知按 0 计）
 	TotalImageCount int           `json:"total_image_count"`
 	Children        []*urlTagNode `json:"children"`
+	// declaredImageCount 名称/锚文本自带张数（65张/[70P]），图集数量优先取它；
+	// 详情页标题回填覆盖名称后仍保留，故不只靠最终 Name 解析。
+	declaredImageCount int
 }
 
 const (
@@ -59,7 +66,26 @@ var (
 	imgTagRe   = regexp.MustCompile(`(?is)<img\b([^>]*)>`)
 	stripTagRe = regexp.MustCompile(`(?is)<[^>]*>`)
 	pageNumRe  = regexp.MustCompile(`(?i)^(\d+|第\s*\d+\s*页|page\s*\d+|[<>\x{00ab}\x{00bb}\x{2039}\x{203a}\x{2190}\x{2192}]+)$`)
+	// declaredCountRe 名称自带张数：「65张」「共57张」「65幅」「[70P]」「(70P)」。
+	// 只认带量词/括号 P 的数字，避免误取 NO.10986、日期、BOL.102 等编号。
+	declaredCountRe = regexp.MustCompile(`(?i)(?:共\s*)?(\d{1,5})\s*(?:张|幅)|[\[\(（]\s*(\d{1,5})\s*p\s*[\]\)）]`)
 )
+
+// declaredAlbumImageCount 从图集名称/锚文本解析自带张数，0=无。
+func declaredAlbumImageCount(name string) int {
+	m := declaredCountRe.FindStringSubmatch(htmlpkg.UnescapeString(name))
+	if m == nil {
+		return 0
+	}
+	for _, g := range m[1:] {
+		if g != "" {
+			if n, err := strconv.Atoi(g); err == nil && n > 0 {
+				return n
+			}
+		}
+	}
+	return 0
+}
 
 // navTagNames 导航/功能词（归一化：小写、去空白后精确匹配）
 var navTagNames = map[string]bool{
@@ -191,22 +217,29 @@ func extractURLTagsRaw(htmlText, pageURL string) ([]urlTag, int, bool) {
 		if samePageURL(clean, pageURL) {
 			continue
 		}
-		name := normalizeTagName(stripTagRe.ReplaceAllString(m[2], ""))
-		if name == "" {
-			name = normalizeTagName(attrs["title"])
+		// 名称候选：锚文本、a title、封面 img alt/title、aria-label。
+		// 张数从全部候选里取（名称选了无张数的那个时，张数可能在 title/alt 里），
+		// 且在 normalizeTagName 截断 60 字之前解析，长标题末尾的「65张」不丢。
+		var imgAlt, imgTitle string
+		if im := imgTagRe.FindStringSubmatch(m[2]); im != nil {
+			ia := parseAttrs(im[1])
+			imgAlt, imgTitle = ia["alt"], ia["title"]
 		}
-		if name == "" {
-			// 封面链接锚文本为空：取内嵌 img 的 alt/title（图集名常在这里）
-			if im := imgTagRe.FindStringSubmatch(m[2]); im != nil {
-				ia := parseAttrs(im[1])
-				name = normalizeTagName(ia["alt"])
-				if name == "" {
-					name = normalizeTagName(ia["title"])
-				}
+		candidates := []string{
+			stripTagRe.ReplaceAllString(m[2], ""),
+			attrs["title"], imgAlt, imgTitle, attrs["aria-label"],
+		}
+		declared := 0
+		for _, c := range candidates {
+			if declared = declaredAlbumImageCount(c); declared > 0 {
+				break
 			}
 		}
-		if name == "" {
-			name = normalizeTagName(attrs["aria-label"])
+		name := ""
+		for _, c := range candidates {
+			if name = normalizeTagName(c); name != "" {
+				break
+			}
 		}
 		if name == "" {
 			name = tagNameFromPath(u)
@@ -221,6 +254,9 @@ func extractURLTagsRaw(htmlText, pageURL string) ([]urlTag, int, bool) {
 		}
 		if i, ok := indexByURL[clean]; ok {
 			tags[i].Count++
+			if tags[i].DeclaredImageCount == 0 {
+				tags[i].DeclaredImageCount = declared
+			}
 			// 重复链接（封面+标题）用更好的名称升级数字 ID 占位名
 			if pageNumRe.MatchString(tags[i].Name) && !pageNumRe.MatchString(name) {
 				tags[i].Name = name
@@ -237,7 +273,7 @@ func extractURLTagsRaw(htmlText, pageURL string) ([]urlTag, int, bool) {
 			continue
 		}
 		indexByURL[clean] = len(tags)
-		tags = append(tags, urlTag{Name: name, URL: clean, Count: 1})
+		tags = append(tags, urlTag{Name: name, URL: clean, Count: 1, DeclaredImageCount: declared})
 	}
 	return tags, total, truncated
 }
@@ -403,6 +439,9 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 		for _, tg := range pageTags {
 			if i, ok := indexByURL[tg.URL]; ok {
 				merged[i].Count += tg.Count
+				if merged[i].DeclaredImageCount == 0 {
+					merged[i].DeclaredImageCount = tg.DeclaredImageCount
+				}
 				continue
 			}
 			if seenTagURL[tg.URL] {
@@ -441,6 +480,9 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 			return nil
 		}
 		n := &urlTagNode{Name: name, URL: nodeURL, Kind: kind, Count: count, ImageCount: -1, Children: []*urlTagNode{}}
+		if kind == "album" {
+			n.declaredImageCount = declaredAlbumImageCount(name)
+		}
 		nodeByURL[strings.TrimSuffix(nodeURL, "/")] = n
 		nodeOrder = append(nodeOrder, n)
 		nodeCount++
@@ -582,6 +624,9 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 			if pageNode != nil && pageNode.Kind != "album" && level > 0 &&
 				currentPageAlbumName(pg.finalURL, pg.htmlText) != "" {
 				pageNode.Kind = "album" // slug 型详情页：抓到后按标题识别为图集
+				if pageNode.declaredImageCount == 0 {
+					pageNode.declaredImageCount = declaredAlbumImageCount(pageNode.Name)
+				}
 			}
 			// 详情页被重定向到首页/其它页时，抓到的站名 title 与首页图片数
 			// 不能回填到图集节点（实测 87 个图集全变站名+图125=根节点值）；
@@ -594,6 +639,9 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 			if pageNode != nil && pageNode.Kind == "album" && level > 0 {
 				if name := extractAlbumNameExcluding(pg.htmlText, siteNames); name != "" {
 					pageNode.Name = name
+					if pageNode.declaredImageCount == 0 {
+						pageNode.declaredImageCount = declaredAlbumImageCount(name)
+					}
 				}
 			}
 			attach := item.attach
@@ -628,6 +676,9 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 					key := visitedKey(tg.URL)
 					if exist, ok := nodeByURL[key]; ok {
 						exist.Count += tg.Count
+						if exist.declaredImageCount == 0 && tg.DeclaredImageCount > 0 {
+							exist.declaredImageCount = tg.DeclaredImageCount
+						}
 						if (pageNumRe.MatchString(exist.Name) || siteNames[exist.Name]) &&
 							!pageNumRe.MatchString(tg.Name) && !siteNames[tg.Name] {
 							exist.Name = tg.Name // 占位名/站名被更好的锚文本/alt 名升级
@@ -639,6 +690,9 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 					child := newNode(tg.Name, tg.URL, kindOf(tg.URL, item.depth+1), tg.Count)
 					if child == nil {
 						continue
+					}
+					if child.declaredImageCount == 0 && tg.DeclaredImageCount > 0 {
+						child.declaredImageCount = tg.DeclaredImageCount
 					}
 					recordDiscovery(child, attach)
 					attach.Children = append(attach.Children, child)
@@ -685,6 +739,19 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 	}
 	// 按路径层级重挂父级：首页直链深层页不再平铺在根下
 	roots = rebuildTagTree(roots, nodeOrder, discoveryParents)
+	// 图集数量：名称/锚文本自带张数优先（详情页不在提取深度内时只有它，
+	// 详情页自有图计数又可能把图片全排除成 0/1）；其次详情页实际计数；
+	// 两者都没有（未抓到/自有图为 0）保持未知 -1，前端不显示「图 0」。
+	for _, n := range nodeOrder {
+		if n.Kind != "album" {
+			continue
+		}
+		if n.declaredImageCount > 0 {
+			n.ImageCount = n.declaredImageCount
+		} else if n.ImageCount == 0 {
+			n.ImageCount = -1
+		}
+	}
 	var fillTotals func(n *urlTagNode) int
 	fillTotals = func(n *urlTagNode) int {
 		total := 0

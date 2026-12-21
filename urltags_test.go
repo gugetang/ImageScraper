@@ -351,8 +351,8 @@ func TestProbeURLTagsTreeAlbumCoverLink(t *testing.T) {
 		"https://example.com/album/hd/": `<a href="/album/23861"><img src="/thumb/23861.jpg"></a>` +
 			`<a href="/album/23862"><img src="/thumb/23862.jpg" alt="王雨纯写真图集"></a>` +
 			`<a href="/album/wang-yuchun/"><img src="/thumb/w.jpg"></a>`,
-		"https://example.com/album/23861":       `<html><head><title>王雨纯- [BoLoli波萝社新刊]高清写真图 BOL.102 野外露出_秀色女神</title></head><body><h1>王雨纯- [BoLoli波萝社新刊]高清写真图 BOL.102 野外露出</h1><img src="/i/1.jpg"></body></html>`,
-		"https://example.com/album/23862":       `<h1>另一套图集</h1><img src="/i/2.jpg">`,
+		"https://example.com/album/23861":        `<html><head><title>王雨纯- [BoLoli波萝社新刊]高清写真图 BOL.102 野外露出_秀色女神</title></head><body><h1>王雨纯- [BoLoli波萝社新刊]高清写真图 BOL.102 野外露出</h1><img src="/i/1.jpg"></body></html>`,
+		"https://example.com/album/23862":        `<h1>另一套图集</h1><img src="/i/2.jpg">`,
 		"https://example.com/album/wang-yuchun/": `<h1>Slug图集名</h1><img src="/i/3.jpg">`,
 	}
 	old := urlTagsFetchFn
@@ -402,13 +402,13 @@ func TestProbeURLTagsTreeXsnvshenShape(t *testing.T) {
 			`<a href="/news/51441">某篇文章</a>` +
 			`<a href="/album/23861"><img src="/thumb/23861.jpg" alt="王雨纯写真"></a>` +
 			`<a href="/girl/18310"><img src="/thumb/g.jpg" alt="模特甲"></a>`,
-		"https://example.com/album/":     `<a href="/album/t108/">岛国美女</a><a href="/album/hd/">高清图集</a>`,
-		"https://example.com/girl/":      `<a href="/girl/t79/">内地女神</a>`,
+		"https://example.com/album/":      `<a href="/album/t108/">岛国美女</a><a href="/album/hd/">高清图集</a>`,
+		"https://example.com/girl/":       `<a href="/girl/t79/">内地女神</a>`,
 		"https://example.com/album/t108/": `<a href="/album/23861"><img src="/thumb/23861.jpg"></a><a href="/album/23862"><img src="/thumb/23862.jpg" alt="图集乙"></a>`,
-		"https://example.com/album/hd/":  `<a href="/album/23863"><img src="/thumb/23863.jpg" alt="图集丙"></a>`,
-		"https://example.com/girl/t79/":  `<a href="/girl/18310"><img src="/thumb/g.jpg"></a>`,
-		"https://example.com/news/":      `<a href="/news/51441">某篇文章</a>`,
-		"https://example.com/news/51441": `<h1>某篇文章</h1><img src="/i/n.jpg">`,
+		"https://example.com/album/hd/":   `<a href="/album/23863"><img src="/thumb/23863.jpg" alt="图集丙"></a>`,
+		"https://example.com/girl/t79/":   `<a href="/girl/18310"><img src="/thumb/g.jpg"></a>`,
+		"https://example.com/news/":       `<a href="/news/51441">某篇文章</a>`,
+		"https://example.com/news/51441":  `<h1>某篇文章</h1><img src="/i/n.jpg">`,
 		"https://example.com/album/23861": `<h1>王雨纯- 高清写真图</h1><img src="/i/1.jpg"><img src="/i/2.jpg">` +
 			`<a href="/album/23861?p=2">下一页</a><a href="/album/t108/">岛国美女</a>`,
 		"https://example.com/album/23861?p=2": `<h1>王雨纯- 高清写真图</h1><img src="/i/3.jpg">`,
@@ -632,6 +632,72 @@ func TestProbeURLTagsUnlimited(t *testing.T) {
 	tags := out["tags"].([]urlTag)
 	if len(tags) != 1200 || out["truncated"] != false {
 		t.Fatalf("1200 个标签不应截断: len=%d truncated=%v", len(tags), out["truncated"])
+	}
+}
+
+// 线上实测形态（子链2）：图集只在标签页被发现、详情页不在提取深度内未抓到，
+// 名称/锚文本自带张数（65张/57张/[70P]）。数量应优先取名称张数，
+// 不能显示图0/图1；名称无张数且详情未抓到时数量未知（-1，前端不显示）。
+func TestProbeURLTagsAlbumDeclaredCountDepth2(t *testing.T) {
+	pages := map[string]string{
+		"https://example.com/":       `<h1>秀色女神</h1><a href="/album/">高清套图</a>`,
+		"https://example.com/album/": `<a href="/album/t1/">爱蜜社</a>`,
+		"https://example.com/album/t1/": `<a href="/album/101"><img src="/thumb_205x308/101.jpg" alt="[秀人XIUREN] NO.10986 小童 65张"></a>` +
+			`<a href="/album/102">[秀人XIUREN] NO.11027 袁圆 共57张</a>` +
+			`<a href="/album/103" title="[秀人XIUREN] NO.11045 陆萱雅 [70P]"><img src="/thumb_205x308/103.jpg" alt="[秀人XIUREN] NO.11045 陆萱雅"></a>` +
+			`<a href="/album/104">[秀人XIUREN] NO.11110 小童</a>`,
+		// 详情页存在但子链2深度内不应抓到（抓到也只有封面/模板图，自有图为 0/1）
+		"https://example.com/album/101": `<h1>[秀人XIUREN] NO.10986 小童</h1><img src="/thumb_205x308/x.jpg">`,
+		"https://example.com/album/102": `<h1>[秀人XIUREN] NO.11027 袁圆</h1><img src="/i/only.jpg">`,
+		"https://example.com/album/103": `<h1>[秀人XIUREN] NO.11045 陆萱雅</h1>`,
+		"https://example.com/album/104": `<h1>[秀人XIUREN] NO.11110 小童</h1>`,
+	}
+	fetched := map[string]bool{}
+	old := urlTagsFetchFn
+	t.Cleanup(func() { urlTagsFetchFn = old })
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+		fetched[rawURL] = true
+		htmlText, ok := pages[rawURL]
+		if !ok {
+			return []byte("<html></html>"), "text/html", rawURL, nil
+		}
+		return []byte(htmlText), "text/html", rawURL, nil
+	}
+	out := probeURLTagsDepth("", "https://example.com/", 2)
+	tree := out["tree"].([]*urlTagNode)
+	byURL := map[string]*urlTagNode{}
+	var walk func(n *urlTagNode)
+	walk = func(n *urlTagNode) {
+		byURL[n.URL] = n
+		for _, c := range n.Children {
+			walk(c)
+		}
+	}
+	walk(tree[0])
+	want := map[string]int{
+		"https://example.com/album/101": 65,
+		"https://example.com/album/102": 57,
+		"https://example.com/album/103": 70,
+		"https://example.com/album/104": -1, // 无张数、详情未抓：未知不显示 0
+	}
+	for u, n := range want {
+		node := byURL[u]
+		if node == nil || node.Kind != "album" || node.ImageCount != n {
+			t.Fatalf("%s 图集数量应为 %d（名称张数优先）: %+v", u, n, node)
+		}
+		if fetched[u] {
+			t.Fatalf("子链2不应抓到图集详情页 %s", u)
+		}
+	}
+	// 详情页抓到但自有图计数为 0/1（图片被排除）时，名称张数仍优先；
+	// 无名称张数且自有图为 0 时未知，不显示图0。
+	out = probeURLTagsDepth("", "https://example.com/", -1)
+	byURL = map[string]*urlTagNode{}
+	walk(out["tree"].([]*urlTagNode)[0])
+	for u, n := range want {
+		if node := byURL[u]; node == nil || node.ImageCount != n {
+			t.Fatalf("详情已抓 %s 数量应为 %d（名称张数优先于实际计数 0/1）: %+v", u, n, node)
+		}
 	}
 }
 
