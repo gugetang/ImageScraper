@@ -29,10 +29,10 @@ type urlTag struct {
 // kind: category=分类/列表页，tag=子标签页，album=图集详情页（标题作图集名）。
 // 同一 URL 全树只出现一次（首次发现的父级为准），环/重复引用只累加 Count。
 type urlTagNode struct {
-	Name     string        `json:"name"`
-	URL      string        `json:"url"`
-	Kind     string        `json:"kind"`
-	Count    int           `json:"count"`
+	Name  string `json:"name"`
+	URL   string `json:"url"`
+	Kind  string `json:"kind"`
+	Count int    `json:"count"`
 	// ImageCount 本节点页面图片数（分页页图片并入所属节点）；-1=未抓到该页未知
 	ImageCount int `json:"image_count"`
 	// TotalImageCount 本节点+全部子节点图片合计（未知按 0 计）
@@ -625,8 +625,9 @@ func probeURLTagsDepth(proxyStr, rawURL string, depth int) map[string]any {
 // probeURLTagsFn 可替换的抓取入口（测试注入，避免真实网络）
 var probeURLTagsFn = probeURLTagsDepth
 
-// handleURLTags POST /api/url-tags {urls:[...], proxy:"__config__"|"", depth:-1|0|1|2|3, crawl_all:bool}
+// handleURLTags POST /api/url-tags {urls:[...], proxy:"__config__"|"", depth:-2|-1|0|1|2|3, crawl_all:bool}
 // depth 按采集模式：-1/ crawl_all=所有页面递归子链，0=当前页面，1~3=子链层数；
+// -2=选中页面：提取按所有页面递归建树供勾选（采集时只采勾选节点）。
 // 未传 depth 的旧前端保持只抓当前页。
 
 // 鉴权/CSRF/JSON 校验由 handle/handlePOST 统一处理（与其它 api 一致）。
@@ -656,9 +657,12 @@ func handleURLTags(w http.ResponseWriter, body map[string]any) {
 	}
 	depth := 0
 	if boolOf(body["crawl_all"]) {
-		depth = -1
+		depth = depthAll
 	} else if rawDepth, ok := body["depth"]; ok {
 		depth = normalizeDepth(rawDepth, true)
+		if depth == depthSelected {
+			depth = depthAll // 选中页面提取标签：递归建树供勾选
+		}
 	}
 	proxyStr := str(body["proxy"])
 	if proxyStr == "__config__" {

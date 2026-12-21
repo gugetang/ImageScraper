@@ -171,6 +171,12 @@ func buildCrawlOpts(body map[string]any) (*crawlOpts, string, string) {
 	opts.ClassifyMode = normalizeClassifyMode(str(body["classify_mode"]))
 	depthRaw, depthPresent := body["depth"]
 	opts.Depth = normalizeDepth(depthRaw, depthPresent)
+	if boolOf(body["selected_only"]) {
+		opts.Depth = depthSelected
+	}
+	if opts.Depth == depthSelected {
+		opts.CrawlAll = false // 选中页面只采勾选节点，不整站递归
+	}
 	opts.RetryCount = int(num(body["retry_count"]))
 	if opts.RetryCount < 0 {
 		opts.RetryCount = 0

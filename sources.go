@@ -51,8 +51,15 @@ func sourceEnabled(sources []string, key string) bool {
 	return false
 }
 
-// normalizeDepth 解析采集模式 depth：-1=所有页面，0=当前页面，N=当前页面+子链N（最多 N+1 页）。
-// 缺失/非法默认 -1（所有页面）；旧值 0/1/2/3 直接对应；上限封顶 10。
+// 采集模式 depth 哨兵：-1=所有页面，-2=选中页面（标签树勾选节点本身+同图集分页），
+// 0=当前页面，N=当前页面+子链N（最多 N+1 页）。
+const (
+	depthAll      = -1
+	depthSelected = -2
+)
+
+// normalizeDepth 解析采集模式 depth。缺失/非法默认 -1（所有页面）；
+// 旧值 0/1/2/3 直接对应；上限封顶 10。
 func normalizeDepth(v any, present bool) int {
 	if !present || v == nil {
 		return -1
@@ -84,8 +91,8 @@ func normalizeDepth(v any, present bool) int {
 		return -1
 	}
 	d := int(f)
-	if d < -1 {
-		return -1
+	if d < depthSelected {
+		return depthAll
 	}
 	if d > 10 {
 		return 10
@@ -93,18 +100,23 @@ func normalizeDepth(v any, present bool) int {
 	return d
 }
 
-// depthPageLimit 采集模式对应的翻页上限：全部模式不兜底，
-// 所有页面（depth<0）返回 0=不限，翻到无新图为止；
-// 当前页面只采第 1 页，当前页面+子链N 最多采 N+1 页（深度语义保留）。
+// depthPageLimit 关键词数据源翻页上限：全部模式不兜底，
+// 所有页面（depth=-1）返回 0=不限，翻到无新图为止；
+// 当前页面/选中页面只采第 1 页，当前页面+子链N 最多采 N+1 页（深度语义保留）。
 func depthPageLimit(depth int) int {
-	if depth < 0 {
+	if depth == depthAll {
 		return 0
+	}
+	if depth == depthSelected {
+		return 1
 	}
 	return depth + 1
 }
 
 func depthModeName(depth int) string {
 	switch {
+	case depth == depthSelected:
+		return "选中页面"
 	case depth < 0:
 		return "所有页面"
 	case depth == 0:

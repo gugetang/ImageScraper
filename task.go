@@ -1946,14 +1946,16 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 			forcedSub := forcedURLSub(newOpts, pageURL)
 			onFound := task.foundCallback(true, forcedSub, host)
 			var found []imgItem
-			if strings.Contains(host, "konachan.net") {
+			if newOpts.Depth == depthSelected {
+				found = collectFromURL(pageURL, depthSelected, 0, task.log, task, forcedSub, onFound, sharedPages)
+			} else if strings.Contains(host, "konachan.net") {
 				found = collectKonachan(pageURL, newOpts.Count, task.log, task, onFound)
 			} else if strings.Contains(host, "veil.ortlinde.com") {
 				found = collectVeilAPI(pageURL, newOpts.Count, task.log, task, onFound)
 			} else {
 				depth := newOpts.Depth
-				if newOpts.CrawlAll || depth < 0 {
-					depth = -1 // 所有页面：无限递归到叶子页
+				if newOpts.CrawlAll || depth == depthAll {
+					depth = depthAll // 所有页面：无限递归到叶子页；选中页面(-2)不外扩
 				}
 				// 全部模式页数不兜底（0=不限），深度语义保留
 				found = collectFromURL(pageURL, depth, 0, task.log, task, forcedSub, onFound, sharedPages)
@@ -2110,7 +2112,12 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 		forcedSub := forcedURLSub(opts, pageURL)
 		onFound := task.foundCallback(true, forcedSub, host)
 		var found []imgItem
-		if strings.Contains(host, "konachan.net") {
+		if opts.Depth == depthSelected {
+			// 选中页面（标签树勾选）：只采勾选页面本身+同图集分页，
+			// 不走整站/API 外扩，推荐/兄弟不采。
+			task.log(fmt.Sprintf("选中页面采集 %s（只采勾选页面及同图集分页）", pageURL))
+			found = collectFromURL(pageURL, depthSelected, 0, task.log, task, forcedSub, onFound, sharedPages)
+		} else if strings.Contains(host, "konachan.net") {
 			task.log("konachan API 采集（post.json 分页）")
 			found = collectKonachan(pageURL, opts.Count, task.log, task, onFound)
 		} else if strings.Contains(host, "veil.ortlinde.com") {
@@ -2121,7 +2128,7 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 				task.log(fmt.Sprintf("veil API 采集 %s（抽 %d 套）", pageURL, n))
 			}
 			found = collectVeilAPI(pageURL, n, task.log, task, onFound)
-		} else if opts.CrawlAll || opts.Depth < 0 {
+		} else if opts.CrawlAll || opts.Depth == depthAll {
 			task.log(fmt.Sprintf("整站采集 %s（递归该域名下所有后缀链接页面，详情页优先，页数不限、总量不兜底）", pageURL))
 			if opts.CrawlAll {
 				found = collectGenericOnce(pageURL, host, onFound)
@@ -2129,7 +2136,7 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 			// 所有页面必须采该网址下所有后缀子链接：自适应 API 有结果
 			// 也不能短路子链接采集（详情页整套图只在子链接里），
 			// 同站共享去重保证全站页面只抓一遍，重复图片全局去重。
-			found = append(found, collectFromURL(pageURL, -1, 0, task.log, task, forcedSub, onFound, sharedPages)...)
+			found = append(found, collectFromURL(pageURL, depthAll, 0, task.log, task, forcedSub, onFound, sharedPages)...)
 		} else {
 			task.log("采集 " + pageURL)
 			found = collectFromURL(pageURL, opts.Depth, 0, task.log, task, forcedSub, onFound, sharedPages) // 页数不兜底，深度语义保留

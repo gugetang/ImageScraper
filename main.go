@@ -1216,6 +1216,63 @@ func (s *sharedVisitedPages) waitLinks(e *sharedPageEntry, task *Task) ([]string
 	return e.links, true
 }
 
+// isPaginationLink 同一图集分页链接：同域名同路径，仅分页参数
+// （p/page/pageno/page_no）不同，如 /album/23861 与 /album/23861?p=2。
+// 选中页面模式只跟这类链接（同图集不算子链外扩），推荐/兄弟不跟。
+func isPaginationLink(startURL, candidate string) bool {
+	su, err1 := url.Parse(startURL)
+	cu, err2 := url.Parse(candidate)
+	if err1 != nil || err2 != nil || su.Host != cu.Host {
+		return false
+	}
+	norm := func(path string) string {
+		if len(path) > 1 {
+			path = strings.TrimSuffix(path, "/")
+		}
+		return path
+	}
+	if norm(su.Path) != norm(cu.Path) {
+		return false
+	}
+	pageKeys := map[string]bool{"p": true, "page": true, "pageno": true, "page_no": true}
+	// 候选必须带数字分页参数，或是去掉分页参数的第 1 页
+	hasPage := false
+	for k, vs := range cu.Query() {
+		if !pageKeys[strings.ToLower(k)] {
+			continue
+		}
+		for _, v := range vs {
+			if v == "" {
+				continue
+			}
+			numeric := true
+			for _, c := range v {
+				if c < '0' || c > '9' {
+					numeric = false
+					break
+				}
+			}
+			if numeric {
+				hasPage = true
+			}
+		}
+	}
+	if !hasPage && len(cu.Query()) > 0 {
+		return false
+	}
+	// 非分页参数必须与起始页一致，避免把同路径的其它筛选页当分页
+	strip := func(q url.Values) url.Values {
+		out := url.Values{}
+		for k, vs := range q {
+			if !pageKeys[strings.ToLower(k)] {
+				out[k] = vs
+			}
+		}
+		return out
+	}
+	return strip(su.Query()).Encode() == strip(cu.Query()).Encode()
+}
+
 // collectFromURL forcedSub 非 nil 时为选中一级标签的强制子目录（host/标签名，
 // 当前页面为 host）：该页及 depth 内所有子页面图片统一归入，不被页面自身标签覆盖。
 // forcedSub 为 nil 时保持旧行为（每页用自身第一个标签命名）。
@@ -1309,7 +1366,7 @@ func collectFromURLFetchFoundShared(startURL string, depth, maxPages int, log fu
 		entry, fetch, expand := shared.encounter(p.url, p.level)
 		if !fetch {
 			sharedSkipped++
-			if expand && (depth < 0 || p.level < depth) { // depth<0 所有页面：无限递归到叶子页
+			if expand && depth != depthSelected && (depth < 0 || p.level < depth) { // depth=-1 所有页面：无限递归到叶子页；选中页面不展开他人子链
 				if links, ok := shared.waitLinks(entry, task); ok {
 					enqueueLinks(links, p.level+1)
 				}
@@ -1374,9 +1431,9 @@ func collectFromURLFetchFoundShared(startURL string, depth, maxPages int, log fu
 		album := ""
 		if linkPriority(finalURL) == 0 {
 			album = extractAlbumName(htmlText)
-		} else if depth == 0 && p.level == 0 {
-			// 当前页面模式：优先识别标题名称分组（slug 型详情页也建图集层，
-			// 列表页不建）
+		} else if (depth == 0 && p.level == 0) || depth == depthSelected {
+			// 当前页面/选中页面模式：优先识别标题名称分组（slug 型详情页
+			// 及其分页也建图集层，列表页不建）
 			album = currentPageAlbumName(finalURL, htmlText)
 		}
 		pageSub, hasSub := "", false
@@ -1422,7 +1479,17 @@ func collectFromURLFetchFoundShared(startURL string, depth, maxPages int, log fu
 			childLinks = append(childLinks, strings.Split(abs, "#")[0])
 		}
 		shared.finish(entry, childLinks)
-		if depth < 0 || p.level < depth { // depth<0 无限递归子链的子链，同站共享去重防环
+		if depth == depthSelected {
+			// 选中页面：只采勾选页面本身，不跟子链；同图集分页
+			// （?p=N）仍采，推荐/兄弟链接不入队。
+			var pageLinks []string
+			for _, clean := range childLinks {
+				if isPaginationLink(startURL, clean) {
+					pageLinks = append(pageLinks, clean)
+				}
+			}
+			enqueueLinks(pageLinks, p.level+1)
+		} else if depth < 0 || p.level < depth { // depth=-1 无限递归子链的子链，同站共享去重防环
 			enqueueLinks(childLinks, p.level+1)
 		}
 	}

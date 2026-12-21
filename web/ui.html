@@ -381,7 +381,8 @@ label{margin:6px 0 2px}
         <option value="0">当前页面</option>
         <option value="1">当前页面+子链1</option>
         <option value="2">当前页面+子链2</option>
-        <option value="3">当前页面+子链3</option></select></div>
+        <option value="3">当前页面+子链3</option>
+        <option value="selected">选中页面</option></select></div>
       <div><label>重试次数（0=不重试）</label><input id="retryCount" type="number" value="0" min="0" max="50"></div>
       <div><label>封禁等待（0=不等）</label><input id="banWait" type="number" value="30" min="0" max="86400"></div>
       <div><label>采集频率（空/0=不限）</label><div style="display:flex;gap:6px;align-items:center"><input id="freqSec" type="number" value="0" min="0" style="min-width:0;flex:1"><span class="hint" style="margin:0;flex:0 0 auto">秒 /</span><input id="freqCount" type="number" value="0" min="0" style="min-width:0;flex:1"><span class="hint" style="margin:0;flex:0 0 auto">次</span></div></div>
@@ -818,13 +819,19 @@ return sec>0&&cnt>0?sec+'s/'+cnt+'次':''}
 function setFreq(v){const m=String(v||'').match(/^\s*(\d+(?:\.\d+)?)\s*s?\s*\/\s*(\d+)\s*(?:次)?\s*$/);
 document.getElementById('freqSec').value=m?m[1]:0;
 document.getElementById('freqCount').value=m?m[2]:0}
+// 采集模式四档：all=所有页面(-1) / 0=当前页面 / 1~3=当前页面+子链N / selected=选中页面(-2，标签树勾选节点)
+function crawlModeDepth(){const v=document.getElementById('crawlMode').value;
+return v==='all'?-1:(v==='selected'?-2:+v)}
+function crawlModeFromDepth(d,crawlAll){if(+d===-2)return 'selected';
+if(crawlAll||d===undefined||d===null||+d===-1)return 'all';
+return String(Math.min(3,Math.max(0,+d||0)))}
 function applyPrefs(p){
 if(Array.isArray(p.categories))curCats=new Set(p.categories);
 if(Array.isArray(p.sources))curSources=new Set(p.sources.filter(k=>SRC_DEFS.some(s=>s[0]===k)));
 renderSources();
 const set=(id,v)=>{if(v!==undefined&&v!==null)document.getElementById(id).value=v};
 set('url',p.urls);set('count',p.count);
-classifyMode=p.classify_mode==='tag'?'tag':'keyword';renderClassifyMode();set('crawlMode',p.depth===undefined||p.depth===null||+p.depth<0?'all':String(Math.min(3,Math.max(0,+p.depth||0))));set('retryCount',p.retry_count);if(p.freq!==undefined&&p.freq!==null)setFreq(p.freq);set('banWait',p.ban_wait);
+classifyMode=p.classify_mode==='tag'?'tag':'keyword';renderClassifyMode();set('crawlMode',crawlModeFromDepth(p.depth,p.crawl_all));set('retryCount',p.retry_count);if(p.freq!==undefined&&p.freq!==null)setFreq(p.freq);set('banWait',p.ban_wait);
 set('minsize',p.minsize);set('minsizeUnit',p.minsize_unit);
 if(p.proxy_on!==undefined)document.getElementById('proxyOn').checked=!!p.proxy_on;
 set('maxsize',p.maxsize);set('maxsizeUnit',p.maxsize_unit);
@@ -839,7 +846,7 @@ function collectPrefs(){return{categories:[...curCats],sources:[...curSources],
 urls:urlBoxValueForSave(),
 count:document.getElementById('count').value,
 classify_mode:classifyMode,
-depth:document.getElementById('crawlMode').value==='all'?-1:+document.getElementById('crawlMode').value,
+depth:crawlModeDepth(),selected_only:document.getElementById('crawlMode').value==='selected',
 ban_wait:document.getElementById('banWait').value,
 minsize:document.getElementById('minsize').value,
 minsize_unit:document.getElementById('minsizeUnit').value,
@@ -892,7 +899,7 @@ return{urls:urls,body:{
 categories:[...curCats],sources:[...curSources],keyword:'',urls:urls,source_urls:urls,
 count:document.getElementById('count').value===''?null:
 +document.getElementById('count').value,
-depth:document.getElementById('crawlMode').value==='all'?-1:+document.getElementById('crawlMode').value,
+depth:crawlModeDepth(),selected_only:document.getElementById('crawlMode').value==='selected',
 classify_mode:classifyMode,
 min_size_kb:minSizeKb('minsize','minsizeUnit'),
 max_size_kb:minSizeKb('maxsize','maxsizeUnit'),
@@ -919,7 +926,7 @@ document.getElementById('defaultTags').style.display=isUrlTagMode?'none':'';
 document.getElementById('urlTags').style.display=isUrlTagMode?'':'none';
 const eb=document.getElementById('extractBtn');
 if(eb&&!eb.disabled)eb.textContent=isUrlTagMode?(urlTagState.stale?'重新提取':'提取标签'):'提取标签'}
-function backToDefaultTags(){tagMode='default';if(tagModalOpen)closeTagModal();setClassifyMode('keyword');renderTagArea();
+function backToDefaultTags(){tagMode='default';syncCrawlModeLock();if(tagModalOpen)closeTagModal();setClassifyMode('keyword');renderTagArea();
 toast('已切回默认关键词，采集按默认关键词+网址进行')}
 async function extractTags(){
 if(crawlLocked)return;
@@ -963,10 +970,21 @@ function treeWalk(nodes,fn,depth){(nodes||[]).forEach(n=>{fn(n,depth||0);treeWal
 function treeTotal(nodes){let t=0;treeWalk(nodes,()=>t++);return t}
 function subtreeChecked(n){let c=n.selfOn?1:0,t=1;(n.children||[]).forEach(ch=>{const r=subtreeChecked(ch);c+=r[0];t+=r[1]});return[c,t]}
 function findTreeNode(id){let found=null;treeWalk(urlTagState&&urlTagState.tree,n=>{if(n._id===id)found=n});return found}
+function treeHasChecked(){let on=false;treeWalk(urlTagState&&urlTagState.tree,n=>{if(n.selfOn)on=true});return on}
+// 标签树勾选与采集模式互斥：树上有勾选即锁定「选中页面」，其它模式不可选；
+// 取消全部勾选（或切回默认关键词）后下拉恢复可选。
+function syncCrawlModeLock(){const el=document.getElementById('crawlMode');if(!el)return;
+const treeOn=tagMode==='url'&&!!urlTagState&&!urlTagState.stale&&
+Array.isArray(urlTagState.tree)&&urlTagState.tree.length>0&&treeHasChecked();
+if(treeOn){el.value='selected';el.disabled=true;
+el.title='已选标签树（选中页面模式），取消全部勾选后可改采集模式'}
+else{el.disabled=typeof crawlLocked!=='undefined'&&!!crawlLocked;el.title=''}}
 function setSubtreeOn(n,on){n.selfOn=on;(n.children||[]).forEach(ch=>setSubtreeOn(ch,on))}
 function toggleTreeNode(id){if(!urlTagState||urlTagState.stale||crawlLocked)return;
 const n=findTreeNode(id);if(!n)return;
-const[c,t]=subtreeChecked(n);setSubtreeOn(n,c<t);renderUrlTags()}
+const[c,t]=subtreeChecked(n);setSubtreeOn(n,c<t);
+// 标签树勾选即「选中页面」模式：只采勾选节点
+document.getElementById('crawlMode').value='selected';renderUrlTags()}
 function toggleTreeExpand(id){const n=findTreeNode(id);if(!n)return;n.expanded=!n.expanded;renderUrlTags()}
 // 采集清单：勾选且非部分勾选的节点；图集节点归最近的非图集祖先标签目录
 function effectiveTreeItems(){const out=[];const multi=(urlTagState.tree||[]).length>1;
@@ -1004,7 +1022,7 @@ async function probeUrlTags(urls){
 const btn=document.getElementById('extractBtn');const old=btn.textContent;
 btn.disabled=true;btn.textContent='提取中…';
 const mode=document.getElementById('crawlMode').value;
-const r=await api('/api/url-tags',{urls:urls,depth:mode==='all'?-1:+mode,crawl_all:mode==='all',
+const r=await api('/api/url-tags',{urls:urls,depth:mode==='all'||mode==='selected'?-1:+mode,crawl_all:mode==='all',
 proxy:document.getElementById('proxyOn').checked?'__config__':''});
 btn.disabled=false;btn.textContent=old;
 if(!r||r.error||!Array.isArray(r.results)){toast('标签抓取失败：'+((r&&r.error)||'未知错误'));return}
@@ -1027,6 +1045,7 @@ const tagN=urlTagState.tagTotal||items.filter(i=>!i.isPage).length;
 toast(errors.length&&!items.length?'标签提取失败，看标签区提示':
 '提取完成：发现标签 '+tagN+' 个，勾选后点「开始采集」只采选中的')}
 function renderUrlTags(){
+syncCrawlModeLock();
 const box=document.getElementById('urlTags');if(!box)return;
 if(!urlTagState){if(tagModalOpen)closeTagModal();renderTagArea();return}
 box.classList.toggle('stale',!!urlTagState.stale);
@@ -1061,13 +1080,18 @@ function toggleUrlTag(i){if(!urlTagState||urlTagState.stale||crawlLocked)return;
 urlTagState.items[i].on=!urlTagState.items[i].on;renderUrlTags()}
 function selectAllUrlTags(all){if(!urlTagState||urlTagState.stale||crawlLocked)return;
 urlTagState.items.forEach(it=>it.on=all);
-if(Array.isArray(urlTagState.tree))treeWalk(urlTagState.tree,n=>n.selfOn=all);
+if(Array.isArray(urlTagState.tree)&&urlTagState.tree.length){treeWalk(urlTagState.tree,n=>n.selfOn=all);
+document.getElementById('crawlMode').value='selected'}
 renderUrlTags()}
 // 添加任务/测试/定时/保存编辑时套用：提取态只采选中标签(清关键词)；
 // 默认态/失效/未提取则按原网址+默认关键词照常采集
 function applyTagSelection(body,urls){
 if(tagMode==='url'&&urlTagState&&!urlTagState.stale&&sameUrlList(typedUrls(),urlTagState.source)){
 body.categories=[];body.keyword='';
+if(Array.isArray(urlTagState.tree)&&urlTagState.tree.length&&treeHasChecked()){
+// 标签树就是选中页面模式：只采勾选节点（+同图集分页），不跟子链
+body.depth=-2;body.crawl_all=false;body.selected_only=true;
+document.getElementById('crawlMode').value='selected'}
 const sel=(Array.isArray(urlTagState.tree)&&urlTagState.tree.length)
 ?effectiveTreeItems():urlTagState.items.filter(i=>i.on);
 if(sel.length){
@@ -1152,6 +1176,7 @@ function lockCrawlSettings(lock){
     if(['pauseBtn','modifyBtn','deleteBtn','clearBtn'].includes(el.id)||el.id.startsWith('sched'))return;
     el.disabled=lock;});
   if(lock)document.querySelectorAll('.mselPanel.open').forEach(p=>p.classList.remove('open'));
+  syncCrawlModeLock();
   renderTagArea();
 }
 
@@ -1212,7 +1237,7 @@ document.getElementById('crawlMode').value='all';
 Object.entries(snap.fields||{}).forEach(([id,v])=>{const el=document.getElementById(id);
 if(!el)return;if(el.type==='checkbox')el.checked=!!v;else el.value=v});
 if(snap.fields&&snap.fields.depth!==undefined&&snap.fields.crawlMode===undefined)
-document.getElementById('crawlMode').value=+snap.fields.depth<0||snap.fields.depth==='all'?'all':String(Math.min(3,Math.max(0,+snap.fields.depth||0)));
+document.getElementById('crawlMode').value=snap.fields.depth==='selected'?'selected':crawlModeFromDepth(snap.fields.depth,snap.fields.depth==='all');
 if(snap.fields&&snap.fields.freq!==undefined&&snap.fields.freqSec===undefined)setFreq(snap.fields.freq);
 ['extPick','resPick','orientPick'].forEach(c=>
 document.querySelectorAll('.'+c).forEach(x=>x.checked=((snap.picks||{})[c]||[]).includes(x.value)));
@@ -1377,7 +1402,7 @@ renderSources();
 const set=(i,v)=>{if(v!==undefined&&v!==null)document.getElementById(i).value=v};
 set('url',(b.urls||[]).join('\n'));
 set('count',b.count===null||b.count===undefined?0:b.count);
-classifyMode=b.classify_mode==='tag'?'tag':'keyword';renderClassifyMode();set('crawlMode',b.crawl_all||b.depth===undefined||b.depth===null||+b.depth<0?'all':String(Math.min(3,Math.max(0,+b.depth||0))));
+classifyMode=b.classify_mode==='tag'?'tag':'keyword';renderClassifyMode();set('crawlMode',crawlModeFromDepth(b.selected_only?-2:b.depth,b.crawl_all));
 set('retryCount',b.retry_count===undefined?0:b.retry_count);
 setFreq(b.freq||'');set('banWait',b.ban_wait===undefined||b.ban_wait===null?30:b.ban_wait);
 set('minsize',b.min_size_kb?Math.round(b.min_size_kb/1024*100)/100:0);set('minsizeUnit','MB');
