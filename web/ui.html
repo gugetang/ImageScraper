@@ -1234,7 +1234,7 @@ const downloadBar=finished&&!t.total
 <div class="bar"><i style="width:${pct}%"></i></div></div>`;
 const uploadBar=!t.upload_total
 ?`<div class="progRow">上传进度：${finished?'无上传':'待上传'}</div>`
-:`<div class="progRow">上传进度：${t.upload_done||0}/${t.upload_total}（${uPct}%）· <span style="color:#2ecc71">成功 ${t.uploaded}</span> · <span style="color:#e74c3c">失败 ${t.upload_failed||0}</span> · 跳过 ${t.upload_skipped||0} · 本地删除 ${t.deleted||0}
+:`<div class="progRow">上传进度：${t.upload_done||0}/${t.upload_total}（${uPct}%）· <span style="color:#2ecc71">成功 ${t.uploaded}</span> · <span style="color:#e74c3c">失败 ${t.upload_failed||0}</span> · 跳过 ${t.upload_skipped||0} · 本地删除 ${t.deleted||0}${(t.upload_delay_min>0&&(t.upload_total-(t.upload_done||0))>0)?' · 延迟上传 '+t.upload_delay_min+' 分钟，'+(t.upload_total-(t.upload_done||0))+' 张本地保留等待中':''}
 <div class="bar upload"><i style="width:${uPct}%"></i></div></div>`;
 const oldLogs=box.querySelector('.logs');const logScroll=oldLogs?oldLogs.scrollTop:null;const logAtBottom=oldLogs?(oldLogs.scrollHeight-oldLogs.scrollTop-oldLogs.clientHeight<20):true;
 box.innerHTML=`<div class="task" style="margin-top:0;border-radius:12px">
@@ -1247,7 +1247,7 @@ ${collectBar}${downloadBar}${uploadBar}
 const newLogs=box.querySelector('.logs');if(newLogs){newLogs.scrollTop=logAtBottom?newLogs.scrollHeight:(logScroll||0)}
 // 画廊跟随采集状态：选中任务已下载数/状态变化时才刷新，避免每秒全量拉
 const gt=selectedTaskId?tasks.find(x=>x.id===selectedTaskId):null;
-const gkey=selectedTaskId?(selectedTaskId+':'+(gt?gt.ok+':'+((gt.files||[]).length)+':'+gt.status:'gone')):'all';
+const gkey=selectedTaskId?(selectedTaskId+':'+(gt?gt.ok+':'+((gt.files||[]).length)+':'+(gt.deleted||0)+':'+(gt.uploaded||0)+':'+gt.status:'gone')):'all';
 if(window._galleryKey!==undefined&&window._galleryKey!==gkey)loadFiles();
 window._galleryKey=gkey}
 

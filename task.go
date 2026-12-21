@@ -393,6 +393,7 @@ type Task struct {
 	failed         int
 	uploaded       int
 	uploadTotal    int
+	uploadDelayMin int // 最近一次入队时读到的延迟上传分钟数（运行中改设置也生效，进度条显示用）
 	uploadDone     int
 	uploadFailed   int
 	uploadSkipped  int
@@ -977,7 +978,7 @@ func (t *Task) toDict() map[string]any {
 		"collect_found": t.collectFound, "collect_target": collectTarget, "phase": phase,
 		"id": t.ID, "title": truncateTitle(t.Title), "status": status,
 		"total": t.total, "done": t.done, "ok": t.ok, "skipped": t.skipped,
-		"failed": t.failed, "uploaded": t.uploaded, "upload_total": t.uploadTotal,
+		"failed": t.failed, "uploaded": t.uploaded, "upload_total": t.uploadTotal, "upload_delay_min": t.uploadDelayMin,
 		"upload_done": t.uploadDone, "upload_failed": t.uploadFailed,
 		"upload_skipped": t.uploadSkipped, "deduped": t.deduped,
 		"deleted": t.deleted, "nsfw_deleted": t.nsfwDeleted, "ocr_deleted": t.ocrDeleted,
@@ -1155,7 +1156,17 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 		readyAt              time.Time
 	}
 	uploadQueue := make(chan uploadItem, 1024)
-	uploadDelay := time.Duration(uploadDelayMinOf(olCfg)) * time.Minute
+	// 延迟上传入队时实时读配置：任务运行中改设置也对新采到的图生效，
+	// 不用等任务重启（启动时快照会让中途改的延迟一直不生效）
+	currentUploadDelay := func() time.Duration {
+		cfgMu.RLock()
+		m := uploadDelayMinOf(cfg.OpenList)
+		cfgMu.RUnlock()
+		task.mu.Lock()
+		task.uploadDelayMin = m
+		task.mu.Unlock()
+		return time.Duration(m) * time.Minute
+	}
 	uploadEnabled := opts.Upload
 	olEnabled, _ := olCfg["enabled"].(bool)
 	olURL, _ := olCfg["url"].(string)
@@ -1223,7 +1234,7 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 						task.uploadTotal++
 						task.mu.Unlock()
 						select {
-						case uploadQueue <- uploadItem{path: path, url: item.URL, readyAt: time.Now().Add(uploadDelay)}:
+						case uploadQueue <- uploadItem{path: path, url: item.URL, readyAt: time.Now().Add(currentUploadDelay())}:
 							queued = true
 						case <-task.cancelCh:
 							task.mu.Lock()
@@ -1545,7 +1556,7 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 			task.uploadTotal++
 			task.mu.Unlock()
 			select {
-			case uploadQueue <- uploadItem{path: path, url: item.URL, remoteDir: remoteDirOverride, readyAt: time.Now().Add(uploadDelay)}:
+			case uploadQueue <- uploadItem{path: path, url: item.URL, remoteDir: remoteDirOverride, readyAt: time.Now().Add(currentUploadDelay())}:
 				queued = true
 			case <-task.cancelCh:
 				task.mu.Lock()
@@ -1570,8 +1581,8 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 		}
 		remoteBase = strings.TrimSuffix(remoteBase, "/")
 		deleteAfter, _ := olCfg["delete_after_upload"].(bool)
-		if uploadDelay > 0 {
-			task.log(fmt.Sprintf("延迟上传 %d 分钟：图片先留本地，到期再上传", uploadDelayMinOf(olCfg)))
+		if d := currentUploadDelay(); d > 0 {
+			task.log(fmt.Sprintf("延迟上传 %d 分钟：图片先留本地，到期再上传（运行中改设置对新图生效）", int(d/time.Minute)))
 		}
 		uploaderDone = make(chan struct{})
 		go func() {
