@@ -209,6 +209,41 @@ func TestClassifyRemoteDirAndTag(t *testing.T) {
 	}
 }
 
+func TestClassifyMode(t *testing.T) {
+	// 模式归一：只接受 tag，其余默认 keyword
+	for in, want := range map[string]string{"tag": "tag", "keyword": "keyword", "": "keyword", "bogus": "keyword"} {
+		if got := normalizeClassifyMode(in); got != want {
+			t.Errorf("normalizeClassifyMode(%q)=%s want %s", in, got, want)
+		}
+	}
+	// buildCrawlOpts 解析 classify_mode
+	opts, _, errStr := buildCrawlOpts(map[string]any{"classify_mode": "tag", "categories": []any{"scenery"}})
+	if errStr != "" || opts.ClassifyMode != "tag" {
+		t.Fatalf("classify_mode=tag 解析: %+v %s", opts, errStr)
+	}
+	opts, _, _ = buildCrawlOpts(map[string]any{"classify_mode": "bogus", "categories": []any{"scenery"}})
+	if opts.ClassifyMode != "keyword" {
+		t.Fatalf("非法 classify_mode 应默认 keyword: %s", opts.ClassifyMode)
+	}
+	opts, _, _ = buildCrawlOpts(map[string]any{"categories": []any{"scenery"}})
+	if opts.ClassifyMode != "keyword" {
+		t.Fatalf("缺失 classify_mode 应默认 keyword: %s", opts.ClassifyMode)
+	}
+	// 按标签：category=标签、tag=来源站，路径 {标签}/{网站}
+	cat, tag := tagModeCategoryTag(imgItem{URL: "https://www.xiurenwang.cc/a/1.jpg"}, "www.xiurenwang.cc/杏子Yada", true)
+	if cat != "杏子Yada" || tag != "xiurenwang" {
+		t.Fatalf("按标签分类: %s/%s", cat, tag)
+	}
+	if got := classifyRemoteDir(filterSettings{}, "/WebDAV/picapi", cat, tag, tag); got != "/WebDAV/picapi/杏子Yada/xiurenwang" {
+		t.Fatalf("按标签路径: %s", got)
+	}
+	// 关键词图按标签：category=关键词名
+	cat, tag = tagModeCategoryTag(imgItem{URL: "https://www.pexels.com/a/1.jpg"}, "美女", true)
+	if cat != "美女" || tag != "pexels" {
+		t.Fatalf("关键词图按标签: %s/%s", cat, tag)
+	}
+}
+
 func TestParseFilterSettingsDefaults(t *testing.T) {
 	fs := parseFilterSettings(nil)
 	if fs.NSFWEnabled || fs.OCREnabled || fs.ClassifyEnabled || fs.RandomIDEnabled || fs.NSFWThreshold != 0.7 || fs.OCRMinChars != 8 {

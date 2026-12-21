@@ -433,6 +433,25 @@ func tagForItem(item imgItem, sub string, hasSub bool) string {
 	return "other"
 }
 
+// normalizeClassifyMode 分类模式：只接受 keyword/tag，缺失/非法默认 keyword（按关键词）
+func normalizeClassifyMode(m string) string {
+	if m == "tag" {
+		return "tag"
+	}
+	return "keyword"
+}
+
+// tagModeCategoryTag 按标签分类：category=该图标签（网址图一级标签/关键词图关键词名），
+// tag=来源站主名；上传路径 remote_dir/{标签}/{网站}/
+func tagModeCategoryTag(item imgItem, sub string, hasSub bool) (string, string) {
+	category := tagForItem(item, sub, hasSub)
+	tag := "other"
+	if u, err := url.Parse(item.URL); err == nil && u.Host != "" {
+		tag = displayHostMain(u.Host)
+	}
+	return category, tag
+}
+
 // classifyRemoteDir 自动分类上传目录：默认 remote_dir/{category}/{tag}；
 // 配了 upload_path_template 则替换 {remote_dir}/{category}/{tag}/{host} 占位符
 func classifyRemoteDir(fs filterSettings, remoteBase, category, tag, host string) string {

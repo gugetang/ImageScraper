@@ -42,7 +42,7 @@ var registerHTML string
 type crawlOpts struct {
 	Count, URLCount, Depth, MinSizeKB, MaxSizeKB, RetryCount int
 	Upload, TestOnly, CrawlAll, URLParallel                  bool
-	Sorting, Keyword, Subdir, SaveDir                        string
+	Sorting, Keyword, Subdir, SaveDir, ClassifyMode          string
 	Categories, URLs, Sources                                []string
 	URLTagSubs                                               map[string]string // 选中一级标签: 网址 -> 强制保存子目录(host/标签名, 当前页面为 host)
 	Tiers                                                    map[int]bool
@@ -169,6 +169,7 @@ func buildCrawlOpts(body map[string]any) (*crawlOpts, string, string) {
 	if opts.Sorting == "relevance" {
 		opts.Sorting = "" // 旧「相关」并入综合
 	}
+	opts.ClassifyMode = normalizeClassifyMode(str(body["classify_mode"]))
 	opts.Depth = int(num(body["depth"]))
 	if opts.Depth < 0 {
 		opts.Depth = 0
@@ -2351,6 +2352,7 @@ func handleTaskControl(w http.ResponseWriter, body map[string]any) {
 					merged.Proxy = newOpts.Proxy
 					merged.Count, merged.Depth = newOpts.Count, newOpts.Depth
 					merged.URLParallel, merged.Sorting = newOpts.URLParallel, newOpts.Sorting
+					merged.ClassifyMode = newOpts.ClassifyMode
 					merged.FreqWindow, merged.FreqLimit = newOpts.FreqWindow, newOpts.FreqLimit
 					merged.MinSizeKB, merged.MaxSizeKB = newOpts.MinSizeKB, newOpts.MaxSizeKB
 					merged.AllowedExts, merged.Tiers, merged.Orientations = newOpts.AllowedExts, newOpts.Tiers, newOpts.Orientations

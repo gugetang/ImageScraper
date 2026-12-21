@@ -1491,8 +1491,13 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 			w, h, known := imageDimensions(data)
 			category, source := "", ""
 			tag := tagForItem(item, sub, hasSub)
+			if opts.ClassifyMode == "tag" {
+				// 按标签分类：category=标签、tag=来源站，不调 AI
+				category, tag = tagModeCategoryTag(item, sub, hasSub)
+				source = "tag"
+			}
 			// 按关键词分类：预设关键词用其 Key 作分类、中文名作标签；自由关键词用关键词作分类
-			if hasSub && sub != "" {
+			if category == "" && hasSub && sub != "" {
 				for _, preset := range allCategories() {
 					if sub == cleanTagRe.ReplaceAllString(preset.Name, "_") {
 						category, source, tag = preset.Key, "keyword", preset.Name
