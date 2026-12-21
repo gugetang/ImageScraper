@@ -600,16 +600,47 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 	// 后续被标签链接发现建了节点，要回填队列项，否则抓到该页时
 	// 子标签挂祖先而非本分类（台湾图集挂到女神图集的根因之一）。
 	queued := map[string]*probeQueueItem{}
+	// fetchedTags 已抓页面的子标签：页面先被导航链接抓到（无节点）时，
+	// 子标签挂了祖先；后来该页被标签链接发现建节点，已抓过不会重抓，
+	// 要回放子标签发现关系到本节点，否则图集永远挂祖先/首页。
+	type fetchedPageTags struct {
+		tags  []urlTag
+		level int
+	}
+	fetchedTags := map[string]fetchedPageTags{}
+	replayFetchedTags := func(node *urlTagNode, key string, depth int) {
+		fp, ok := fetchedTags[key]
+		if !ok || node == nil {
+			return
+		}
+		for _, tg := range fp.tags {
+			ck := visitedKey(tg.URL)
+			child, ok := nodeByURL[ck]
+			if !ok {
+				child = newNode(tg.Name, tg.URL, kindOf(tg.URL, depth+1), tg.Count)
+				if child == nil {
+					continue
+				}
+				node.Children = append(node.Children, child)
+			}
+			if child.declaredImageCount == 0 && tg.DeclaredImageCount > 0 {
+				child.declaredImageCount = tg.DeclaredImageCount
+			}
+			recordDiscovery(child, node, fp.level)
+		}
+	}
 	startHost := ""
 	pagesFetched, pageErrors := 0, 0
 	timedOut := false
 	for level := 0; len(queue) > 0; level++ {
-		// 子链模式多抓一层分类页：分类层级常比子链层数深一层
-		//（高清套图→女神图集→地域→台湾，子链2 抓不到台湾页，
-		// 其图集子链接就进不了树）。深度外一层只抓分类/列表页，
-		// 不抓图集/文章详情页，详情节点靠名称张数显示数量。
-		extraCategoryLevel := depth >= 1 && level == depth+1
-		if depth >= 0 && level > depth && !extraCategoryLevel {
+		// 子链模式深度外继续抓分类/标签节点页，直到分类树展开完：
+		// 分类层级常比子链层数深得多（首页→女神图集→岛国美女→地域
+		// →台湾，台湾节点在深度外才被发现，只多抓一层时台湾页本身
+		// 永不抓取，其图集子链接进不了树，实测右侧无图集标签）。
+		// 深度外只抓分类/标签节点页，不抓图集/文章详情页（靠名称
+		// 张数显示数量），也不抓分页/导航等非节点页（防列表分页爆炸）。
+		extraCategoryLevel := depth >= 1 && level > depth
+		if depth == 0 && level > 0 {
 			break
 		}
 		if ctx.Err() != nil {
@@ -621,8 +652,8 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 		if extraCategoryLevel {
 			kept := batch[:0]
 			for _, item := range batch {
-				if item.node != nil && item.node.Kind == "album" {
-					continue
+				if item.node == nil || item.node.Kind == "album" {
+					continue // 非节点页（分页/导航）与图集详情页深度外不抓
 				}
 				if isDetailLikeURL(item.url) {
 					continue
@@ -709,9 +740,15 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 			}
 			// 本页节点：起始页建根；图集页抓到后用标题作图集名（album_group 逻辑）
 			pageNode := item.node
+			// slug 型详情页识别：有 h1 且有自有图片。列表/分类页
+			// （/album/new/ 最新美女图片、地域筛选页）也有 h1，但图片
+			// 全是包在链接里的封面/缩略图，自有图为 0；误判为图集
+			// 会被排除为父级，其文章/图集子链接挂不到本分类下。
+			slugAlbum := currentPageAlbumName(pg.finalURL, pg.htmlText) != "" &&
+				countOwnPageImages(pg.htmlText, pg.finalURL, map[string]bool{}) > 0
 			if level == 0 && pageNode == nil {
 				kind := kindOf(pg.finalURL, 0)
-				if kind != "album" && currentPageAlbumName(pg.finalURL, pg.htmlText) != "" {
+				if kind != "album" && slugAlbum {
 					kind = "album"
 				}
 				name := extractAlbumName(pg.htmlText)
@@ -728,8 +765,7 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 				}
 				item.attach = pageNode
 			}
-			if pageNode != nil && pageNode.Kind != "album" && level > 0 &&
-				currentPageAlbumName(pg.finalURL, pg.htmlText) != "" {
+			if pageNode != nil && pageNode.Kind != "album" && level > 0 && slugAlbum {
 				pageNode.Kind = "album" // slug 型详情页：抓到后按标题识别为图集
 				if pageNode.declaredImageCount == 0 {
 					pageNode.declaredImageCount = declaredAlbumImageCount(pageNode.Name)
@@ -772,6 +808,8 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 				attach.ImageCount += imgCount // 分页页图片并入所属图集/分类节点（跨页去重）
 			}
 			pageTags, pageTotal, pageTruncated := extractURLTagsRaw(pg.htmlText, pg.finalURL)
+			fetchedTags[visitedKey(pg.finalURL)] = fetchedPageTags{tags: pageTags, level: level}
+			fetchedTags[visitedKey(item.url)] = fetchedPageTags{tags: pageTags, level: level}
 			mergeTags(pageTags, pageTotal, pageTruncated)
 			if progress != nil {
 				progress(pagesFetched, tagTotal)
@@ -807,14 +845,17 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 					recordDiscovery(child, attach, level)
 					attach.Children = append(attach.Children, child)
 					childNodes[key] = child
+					if child.Kind != "album" {
+						replayFetchedTags(child, key, item.depth+1)
+					}
 					if qi, ok := queued[key]; ok && qi.node == nil {
 						qi.node, qi.attach = child, child
 					}
 				}
 			}
-			// 子链模式在 level==depth 时也入队下一层，深度外一层只抓分类页
+			// 子链模式持续入队，深度外批次只抓分类/标签节点页
 			//（见 extraCategoryLevel）；当前页面 depth=0 不跟任何子链。
-			if depth < 0 || (depth >= 1 && level <= depth) {
+			if depth != 0 {
 				for _, link := range probeFollowLinks(pg.htmlText, pg.finalURL, startHost) {
 					if visited[visitedKey(link)] {
 						continue

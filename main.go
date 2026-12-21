@@ -969,7 +969,8 @@ func currentPageAlbumName(rawURL, html string) string {
 	listSegs := map[string]bool{"album": true, "girl": true, "category": true,
 		"categories": true, "tag": true, "tags": true, "list": true,
 		"index": true, "home": true, "search": true, "find": true,
-		"news": true, "about": true}
+		"news": true, "about": true, "new": true, "hot": true,
+		"latest": true, "top": true, "rank": true, "region": true}
 	if listSegs[last] {
 		return ""
 	}
