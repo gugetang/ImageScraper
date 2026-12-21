@@ -980,9 +980,15 @@ if(treeOn){el.value='selected';el.disabled=true;
 el.title='已选标签树（选中页面模式），取消全部勾选后可改采集模式'}
 else{el.disabled=typeof crawlLocked!=='undefined'&&!!crawlLocked;el.title=''}}
 function setSubtreeOn(n,on){n.selfOn=on;(n.children||[]).forEach(ch=>setSubtreeOn(ch,on))}
+// 逐级勾选展开：勾选某级自动展开该级列表（显示子节点），勾 2 级展开 2 级、
+// 勾 3 级展开图集列表，直到图集名叶子；取消勾选收起该级。
 function toggleTreeNode(id){if(!urlTagState||urlTagState.stale||crawlLocked)return;
 const n=findTreeNode(id);if(!n)return;
-const[c,t]=subtreeChecked(n);setSubtreeOn(n,c<t);
+const[c,t]=subtreeChecked(n);
+// 已全勾但收起（勾上级带下来的）：先展开本级列表，不取消勾选，可继续逐级往下看
+if(c===t&&(n.children||[]).length&&!n.expanded){n.expanded=true;renderUrlTags();return}
+const on=c<t;setSubtreeOn(n,on);
+n.expanded=on;
 // 标签树勾选即「选中页面」模式：只采勾选节点
 document.getElementById('crawlMode').value='selected';renderUrlTags()}
 function toggleTreeExpand(id){const n=findTreeNode(id);if(!n)return;n.expanded=!n.expanded;renderUrlTags()}
@@ -1090,7 +1096,7 @@ function toggleUrlTag(i){if(!urlTagState||urlTagState.stale||crawlLocked)return;
 urlTagState.items[i].on=!urlTagState.items[i].on;renderUrlTags()}
 function selectAllUrlTags(all){if(!urlTagState||urlTagState.stale||crawlLocked)return;
 urlTagState.items.forEach(it=>it.on=all);
-if(Array.isArray(urlTagState.tree)&&urlTagState.tree.length){treeWalk(urlTagState.tree,n=>n.selfOn=all);
+if(Array.isArray(urlTagState.tree)&&urlTagState.tree.length){treeWalk(urlTagState.tree,(n,d)=>{n.selfOn=all;n.expanded=all?d<1:false});
 document.getElementById('crawlMode').value='selected'}
 renderUrlTags()}
 // 添加任务/测试/定时/保存编辑时套用：提取态只采选中标签(清关键词)；
