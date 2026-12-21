@@ -2367,6 +2367,9 @@ func handleTaskControl(w http.ResponseWriter, body map[string]any) {
 		sendJSON(w, map[string]any{"ok": true, "removed_files": removed}, 200)
 		return
 	case "delete":
+		// 关闭任务标签走此接口：先 cancel 结束所有动作（采集/下载/上传队列，
+		// paused 是 running/queued 上的标记，cancel 一并解除暂停），再删任务记录；
+		// 已完成/失败任务直接删记录。未关闭任务仍在列表中，刷新后恢复标签。
 		task.mu.Lock()
 		st := task.status
 		task.mu.Unlock()

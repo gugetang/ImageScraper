@@ -1206,13 +1206,29 @@ function renderUrlStatus(act){
   }
 }
 let lastTasks=[];let editingTaskId=null;let selectedTaskId=null;
-let closedTabs=new Set(JSON.parse(localStorage.getItem('closedTabs')||'[]'));
-function saveClosedTabs(){localStorage.setItem('closedTabs',JSON.stringify([...closedTabs]))}
+// 关闭任务标签 = 结束该任务所有动作：后端 delete 先 cancel（停采集/下载/上传队列）再删记录，
+// 已完成/失败任务关闭即删除记录。closedTabs 仅本次会话防轮询闪回，不持久化：
+// 未关闭的任务刷新后从后端任务列表恢复全部标签。
+let closedTabs=new Set();
+try{localStorage.removeItem('closedTabs')}catch(e){}
+function saveClosedTabs(){}
 function unhideTab(id){if(id&&closedTabs.delete(id))saveClosedTabs()}
-function closeTab(id,ev){ev.stopPropagation();closedTabs.add(id);saveClosedTabs();
+function closeTabConfirmText(t){
+const name=t?('#'+t.id+'「'+(t.title||'')+'」'):'该任务';
+if(t&&['running','queued','paused'].includes(t.status))
+return '关闭标签将结束任务 '+name+' 的所有动作：停止采集、下载和上传队列，并删除任务记录。已下载图片保留。确定？';
+return '关闭标签将删除任务记录 '+name+'。已下载图片保留。确定？'}
+async function closeTab(id,ev){ev.stopPropagation();
+const t=lastTasks.find(x=>x.id===id);
+if(!confirm(closeTabConfirmText(t)))return;
+const r=await api('/api/task-control',{id,action:'delete'});
+if(!r.ok){toast('关闭失败：'+(r.error||''));return}
+closedTabs.add(id);saveClosedTabs();
+lastTasks=lastTasks.filter(x=>x.id!==id);
 if(selectedTaskId===id){selectedTaskId=null;editingTaskId=null;
-ensureDefaultPage();const pg=defaultPages.find(x=>x.id===activePageId);if(pg&&pg.snap)applySnapshot(pg.snap);else clearDefaultForm();loadFiles()}
-loadTasks()}
+ensureDefaultPage();const pg=defaultPages.find(x=>x.id===activePageId);if(pg&&pg.snap)applySnapshot(pg.snap);else clearDefaultForm()}
+toast(t&&['running','queued','paused'].includes(t.status)?'任务已停止，标签已关闭':'任务记录已删除');
+loadTasks();loadFiles()}
 // 多个默认页（浏览器标签式）：每页独立参数，localStorage 持久化
 let defaultPages=[];let activePageId=null;let pageSeq=0;
 try{const saved=JSON.parse(localStorage.getItem('defaultPagesV1')||'null');
@@ -1291,12 +1307,23 @@ document.addEventListener('DOMContentLoaded',()=>applySnapshot(pg.snap))}})();
 function pageTabName(pg,i){const u=pg.snap&&pg.snap.fields?String(pg.snap.fields.url||'').split('\n').map(x=>x.trim()).filter(Boolean)[0]:'';
 if(u){try{return mainHostName(new URL(/^https?:\/\//i.test(u)?u:'https://'+u).host)}catch(e){return mainHostName(u)}}
 return '默认页'+(defaultPages.length>1?(i+1):'')}
+function orderTaskTabs(tasks,closed){
+const rank=t=>t.status==='running'?0:t.status==='queued'?1:t.status==='paused'?2:3;
+return tasks.filter(t=>!closed.has(t.id)).slice().sort((a,b)=>rank(a)-rank(b))}
+function taskStatusSummary(tasks){
+if(!tasks.length)return '暂无任务';
+const run=tasks.filter(t=>t.status==='running'),q=tasks.filter(t=>t.status==='queued');
+const parts=[];
+if(run.length)parts.push(run.map(t=>'#'+t.id+' 采集中（已发现 '+(t.collect_found||t.total||0)+' 张，成功 '+(t.ok||0)+'）').join('；'));
+if(q.length)parts.push(q.length+' 个排队中');
+parts.push('共 '+tasks.length+' 个任务，点上方任务标签查看');
+return parts.join(' · ')}
 function tabBarHtml(tasks,dotOf){
-const vis=tasks.filter(t=>!closedTabs.has(t.id));
+const vis=orderTaskTabs(tasks,closedTabs);
 return '<div class="taskTabs">'
 +defaultPages.map((pg,i)=>{const on=selectedTaskId===null&&pg.id===activePageId;
 return `<span class="taskTabWrap${tabColorClass('page'+pg.id)}${on?' on':''}"><button type="button" class="taskTab${on?' on':''}" onclick="selectDefaultPage(${pg.id})"><span style="color:#4f8cff">●</span> ${esc(pageTabName(pg,i))}</button><button type="button" class="tabClose" title="关闭这个默认页" onclick="closeDefaultPage(${pg.id},event)">×</button></span>`}).join('')
-+vis.map(t=>`<span class="taskTabWrap${tabColorClass(t.id)}${t.id===selectedTaskId?' on':''}"><button class="taskTab${t.id===selectedTaskId?' on':''}" title="${esc(t.title)}" onclick="selectTask('${t.id}')"><span style="color:${dotOf(t)}">●</span> #${t.id}</button><button class="tabClose" title="关闭标签（任务继续运行）" onclick="closeTab('${t.id}',event)">×</button></span>`).join('')
++vis.map(t=>`<span class="taskTabWrap${tabColorClass(t.id)}${t.id===selectedTaskId?' on':''}"><button class="taskTab${t.id===selectedTaskId?' on':''}" title="${esc(t.title)}" onclick="selectTask('${t.id}')"><span style="color:${dotOf(t)}">●</span> #${t.id}</button><button class="tabClose" title="关闭标签（结束任务所有动作并删除记录）" onclick="closeTab('${t.id}',event)">×</button></span>`).join('')
 +'<button type="button" class="addTabBtn" title="新采集" aria-label="新采集" onclick="newDefaultPage()">+新采集</button></div>'}
 async function selectTask(id){if(id===null){ensureDefaultPage();
 await selectDefaultPage(activePageId);return}
@@ -1361,7 +1388,7 @@ if(window._tabSig!==tabSig){window._tabSig=tabSig;listBox.innerHTML=tabBarHtml(t
 const testTask=all.find(t=>t.body&&t.body.test_only);
 if(!tasks.length&&!testTask){box.innerHTML='<div class="hint">暂无任务</div>';return}
 const t=sel;
-if(!t){box.innerHTML='<div class="hint">暂无任务</div>';return}
+if(!t){box.innerHTML='<div class="hint">'+esc(taskStatusSummary(tasks))+'</div>';return}
 const pct=t.total?Math.round(t.done/t.total*100):0;
 const finished=['done','failed','cancelled'].includes(t.status);
 const cFound=t.collect_found||t.total||0,cTarget=t.collect_target||0;
