@@ -1141,7 +1141,7 @@ const s=await api('/api/url-tags/status',{job_id:r.job_id});
 if(!s||s.error){if(++fails>=5){r=s;break}continue}
 fails=0;
 if(s.status==='done'){r=s;break}
-btn.textContent='提取中… 已采 '+(s.pages_fetched||0)+' 页 · 标签 '+(s.tag_total||0)+' 个'}}
+btn.textContent='提取中… 第'+(s.round||1)+'轮 · 已采 '+(s.pages_fetched||0)+' 页 · 标签 '+(s.tag_total||0)+' 个'}}
 btn.disabled=false;btn.textContent=old;
 if(!r||r.error||!Array.isArray(r.results)){toast('标签抓取失败：'+((r&&r.error)||'未知错误'));return}
 const items=[],errors=[],trees=[];
@@ -1164,7 +1164,7 @@ const tagN=urlTagState.tagTotal||items.filter(i=>!i.isPage).length;
 const pagesN=r.results.reduce((a,x)=>a+(x.pages_fetched||0),0);
 const pageErrN=r.results.reduce((a,x)=>a+(x.page_errors||0),0);
 toast(errors.length&&!items.length?'标签提取失败，看标签区提示':
-'提取完成：已采 '+pagesN+' 页'+(pageErrN?'，失败 '+pageErrN+' 页':'')+'，发现标签 '+tagN+' 个，勾选后点「开始采集」只采选中的')}
+'提取完成：共 '+Math.max(...r.results.map(x=>x.rounds||1))+' 轮，已采 '+pagesN+' 页'+(pageErrN?'，失败 '+pageErrN+' 页':'')+'，发现标签 '+tagN+' 个，勾选后点「开始采集」只采选中的')}
 function renderUrlTags(){
 syncCrawlModeLock();
 const box=document.getElementById('urlTags');if(!box)return;

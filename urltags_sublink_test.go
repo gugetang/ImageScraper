@@ -602,3 +602,63 @@ func TestSafeProbeErrForLogRedactsProxyCredentials(t *testing.T) {
 		t.Fatalf("代理凭据应脱敏: %s", got)
 	}
 }
+
+// 逐轮提取：第1轮填写网址，第2轮子链接，第3轮再下级，直到图片页为止
+func TestProbeURLTagsRoundsToImages(t *testing.T) {
+	pages := map[string]string{
+		"https://www.example.com/":        `<a href="/cat/">分类</a>`,
+		"https://www.example.com/cat/":    `<a href="/cat/sub/">子类</a>`,
+		"https://www.example.com/cat/sub/": `<a href="/pic/1">图片页一</a><a href="https://other.example.com/x">跨域</a>`,
+		"https://www.example.com/pic/1":   `<img src="/img/a.jpg"><img src="/img/b.jpg">`,
+	}
+	old := urlTagsFetchFn
+	t.Cleanup(func() { urlTagsFetchFn = old })
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+		if htmlText, ok := pages[rawURL]; ok {
+			return []byte(htmlText), "text/html", rawURL, nil
+		}
+		return nil, "", rawURL, errors.New("not found")
+	}
+	var roundsSeen []int
+	out := probeURLTagsDepthProgress("", "https://www.example.com/", depthSublink, func(round, pagesFetched, tagTotal int) {
+		if len(roundsSeen) == 0 || roundsSeen[len(roundsSeen)-1] != round {
+			roundsSeen = append(roundsSeen, round)
+		}
+	})
+	if out["rounds"].(int) < 4 {
+		t.Fatalf("应逐轮提到图片页（>=4轮），实际 rounds=%v pages=%v", out["rounds"], out["pages_fetched"])
+	}
+	if len(roundsSeen) < 4 || roundsSeen[0] != 1 {
+		t.Fatalf("进度应逐轮回报 1,2,3...，实际 %v", roundsSeen)
+	}
+}
+
+// 图片少于2张不列标签
+func TestProbeURLTagsSmallAlbumNotListed(t *testing.T) {
+	pages := map[string]string{
+		"https://www.example.com/": `<a href="/album/111">单图图集 1张</a><a href="/album/222">多图图集 5张</a>`,
+	}
+	old := urlTagsFetchFn
+	t.Cleanup(func() { urlTagsFetchFn = old })
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+		if htmlText, ok := pages[rawURL]; ok {
+			return []byte(htmlText), "text/html", rawURL, nil
+		}
+		return []byte("<html></html>"), "text/html", rawURL, nil
+	}
+	out := probeURLTagsDepth("", "https://www.example.com/", depthSublink)
+	for _, tg := range out["tags"].([]urlTag) {
+		if strings.Contains(tg.URL, "/album/111") {
+			t.Fatalf("1张图集不应列标签: %+v", tg)
+		}
+	}
+	found := false
+	for _, tg := range out["tags"].([]urlTag) {
+		if strings.Contains(tg.URL, "/album/222") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("5张图集应列标签")
+	}
+}

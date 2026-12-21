@@ -831,7 +831,7 @@ func probeURLTagsDepth(proxyStr, rawURL string, depth int) map[string]any {
 
 // probeURLTagsDepthProgress 同 probeURLTagsDepth，progress 非空时每处理完一页
 // 回报累计已采页数/标签总数（异步提取任务的进度显示用）。
-func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func(pagesFetched, tagTotal int)) map[string]any {
+func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func(round, pagesFetched, tagTotal int)) map[string]any {
 	depth = normalizeDepthValue(depth)
 	if depth == depthSelected {
 		depth = depthSublink // 选中页面提取：不限深度建树供勾选
@@ -839,7 +839,7 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 	out := map[string]any{
 		"url": rawURL, "final_url": "", "image_count": 0,
 		"tags": []urlTag{}, "tree": []*urlTagNode{}, "tag_total": 0, "truncated": false, "timeout": false,
-		"pages_fetched": 0, "page_errors": 0, "depth": depth, "error": "",
+		"pages_fetched": 0, "page_errors": 0, "rounds": 0, "depth": depth, "error": "",
 	}
 	u := strings.TrimSpace(rawURL)
 	if parsed, err := url.Parse(u); err != nil || parsed.Scheme == "" {
@@ -1007,7 +1007,7 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 		}
 	}
 	startHost := ""
-	pagesFetched, pageErrors := 0, 0
+	pagesFetched, pageErrors, rounds := 0, 0, 0
 	timedOut := false
 	for level := 0; len(queue) > 0; level++ {
 		if depth == depthCurrent && level > 0 {
@@ -1016,6 +1016,10 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 		if ctx.Err() != nil {
 			timedOut = true
 			break
+		}
+		rounds = level + 1
+		if progress != nil {
+			progress(rounds, pagesFetched, tagTotal) // 第N轮开始：前端显示轮次
 		}
 		batch := queue
 		queue = nil
@@ -1197,7 +1201,7 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 			fetchedTags[visitedKey(item.url)] = fetchedPageTags{tags: pageTags, level: level}
 			mergeTags(pageTags, pageTotal, pageTruncated)
 			if progress != nil {
-				progress(pagesFetched, tagTotal)
+				progress(level+1, pagesFetched, tagTotal)
 			}
 			// 导航链接是全站 chrome：顶行链接父级=根，下拉链接父级=
 			// 所属顶导航项，不按当前页 attach 记录（否则每页的导航
@@ -1307,7 +1311,7 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 			}
 		}
 		if progress != nil {
-			progress(pagesFetched, tagTotal)
+			progress(level+1, pagesFetched, tagTotal)
 		}
 		if urlTagsMaxTags > 0 && nodeCount >= urlTagsMaxTags && len(merged) >= urlTagsMaxTags && len(queue) > 0 {
 			// 树节点与平铺标签都已达返回上限：再抓也只是计数，提前停并以截断明示，
@@ -1329,6 +1333,35 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 	}
 	// 按路径层级重挂父级：首页直链深层页不再平铺在根下
 	roots = rebuildTagTree(roots, nodeOrder, discoveryParents, topNavNodes, hasNavInfo)
+	// 图片少于 2 张不列标签（Lang）：已知张数（名称自带或详情页实际）<2 的图集节点剔除
+	removedTagURLs := map[string]bool{}
+	var pruneSmallAlbums func(nodes []*urlTagNode) []*urlTagNode
+	pruneSmallAlbums = func(nodes []*urlTagNode) []*urlTagNode {
+		kept := nodes[:0]
+		for _, n := range nodes {
+			known := n.declaredImageCount
+			if n.Kind == "album" && known > 0 && known < 2 {
+				removedTagURLs[canonicalTagURLKey(n.URL)] = true
+				continue
+			}
+			n.Children = pruneSmallAlbums(n.Children)
+			kept = append(kept, n)
+		}
+		return kept
+	}
+	roots = pruneSmallAlbums(roots)
+	{
+		keptTags := merged[:0]
+		for _, tg := range merged {
+			if tg.DeclaredImageCount > 0 && tg.DeclaredImageCount < 2 {
+				continue // 图片少于2张不列标签
+			}
+			if !removedTagURLs[canonicalTagURLKey(tg.URL)] {
+				keptTags = append(keptTags, tg)
+			}
+		}
+		merged = keptTags
+	}
 	// 图集数量：名称/锚文本自带张数优先（详情页不在提取深度内时只有它，
 	// 详情页自有图计数又可能把图片全排除成 0/1）；其次详情页实际计数；
 	// 两者都没有（未抓到/自有图为 0）保持未知 -1，前端不显示「图 0」。
@@ -1367,6 +1400,7 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 	out["timeout"] = timedOut
 	out["pages_fetched"] = pagesFetched
 	out["page_errors"] = pageErrors
+	out["rounds"] = rounds
 	return out
 }
 
@@ -1788,7 +1822,7 @@ func handleURLTags(w http.ResponseWriter, body map[string]any) {
 }
 
 // runURLTags 并发提取多个网址；progress 非空时回报全部网址合计已采页数/标签数。
-func runURLTags(proxyStr string, urls []string, depth int, progress func(pagesFetched, tagTotal int)) []map[string]any {
+func runURLTags(proxyStr string, urls []string, depth int, progress func(round, pagesFetched, tagTotal int)) []map[string]any {
 	results := make([]map[string]any, len(urls))
 	workers := urlTagsWorkers
 	if len(urls) < workers {
@@ -1797,8 +1831,8 @@ func runURLTags(proxyStr string, urls []string, depth int, progress func(pagesFe
 	var progMu sync.Mutex
 	lastPages := make([]int, len(urls))
 	lastTags := make([]int, len(urls))
-	totalPages, totalTags := 0, 0
-	report := func(i, pages, tags int) {
+	totalPages, totalTags, maxRound := 0, 0, 0
+	report := func(i, round, pages, tags int) {
 		if progress == nil {
 			return
 		}
@@ -1807,8 +1841,12 @@ func runURLTags(proxyStr string, urls []string, depth int, progress func(pagesFe
 		totalTags += tags - lastTags[i]
 		lastPages[i], lastTags[i] = pages, tags
 		p, t := totalPages, totalTags
+		if round > maxRound {
+			maxRound = round
+		}
+		r := maxRound
 		progMu.Unlock()
-		progress(p, t)
+		progress(r, p, t)
 	}
 	jobs := make(chan int)
 	var wg sync.WaitGroup
@@ -1831,14 +1869,15 @@ func runURLTags(proxyStr string, urls []string, depth int, progress func(pagesFe
 					// 单个超时/失败只记该条 error；probeURLTagsFn 被测试替换时无进度回调，
 					// 完成时按结果补报一次进度
 					if progress != nil && probeURLTagsFnIsDefault() {
-						results[i] = probeURLTagsDepthProgress(proxyStr, u, depth, func(p, t int) { report(i, p, t) })
+						results[i] = probeURLTagsDepthProgress(proxyStr, u, depth, func(rd, p, t int) { report(i, rd, p, t) })
 					} else {
 						results[i] = probeURLTagsFn(proxyStr, u, depth)
 					}
 					if progress != nil {
 						pages, _ := results[i]["pages_fetched"].(int)
 						tags, _ := results[i]["tag_total"].(int)
-						report(i, pages, tags)
+						rounds, _ := results[i]["rounds"].(int)
+					report(i, rounds, pages, tags)
 					}
 				}()
 			}
@@ -1865,6 +1904,7 @@ type urlTagsJob struct {
 	done         bool
 	pagesFetched int
 	tagTotal     int
+	round        int
 	results      []map[string]any
 	createdAt    time.Time
 	doneAt       time.Time
@@ -1893,9 +1933,9 @@ func startURLTagsJob(proxyStr string, urls []string, depth int) *urlTagsJob {
 	urlTagsJobs[job.id] = job
 	urlTagsJobsMu.Unlock()
 	go func() {
-		results := runURLTags(proxyStr, urls, depth, func(pages, tags int) {
+		results := runURLTags(proxyStr, urls, depth, func(round, pages, tags int) {
 			job.mu.Lock()
-			job.pagesFetched, job.tagTotal = pages, tags
+			job.round, job.pagesFetched, job.tagTotal = round, pages, tags
 			job.mu.Unlock()
 		})
 		job.mu.Lock()
@@ -1922,7 +1962,7 @@ func handleURLTagsStatus(w http.ResponseWriter, body map[string]any) {
 	defer job.mu.Unlock()
 	out := map[string]any{
 		"ok": true, "job_id": job.id,
-		"pages_fetched": job.pagesFetched, "tag_total": job.tagTotal,
+		"pages_fetched": job.pagesFetched, "tag_total": job.tagTotal, "round": job.round,
 	}
 	if job.done {
 		out["status"] = "done"
