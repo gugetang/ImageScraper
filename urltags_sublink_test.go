@@ -688,7 +688,7 @@ func TestProbeURLTagsRoundsToImages(t *testing.T) {
 		return nil, "", rawURL, errors.New("not found")
 	}
 	var roundsSeen []int
-	out := probeURLTagsDepthProgress("", "https://www.example.com/", depthSublink, func(round, pagesFetched, tagTotal int) {
+	out := probeURLTagsDepthProgress("", "https://www.example.com/", depthSublink, func(round, pagesFetched, tagTotal int, current string) {
 		if len(roundsSeen) == 0 || roundsSeen[len(roundsSeen)-1] != round {
 			roundsSeen = append(roundsSeen, round)
 		}
@@ -1213,7 +1213,9 @@ func TestProbeURLTagsRoundsActualLevel(t *testing.T) {
 	}
 	var progressRounds []int
 	out := probeURLTagsDepthProgress("", "https://www.example.com/", -1,
-		func(round, pagesFetched, tagTotal int) { progressRounds = append(progressRounds, round) })
+		func(round, pagesFetched, tagTotal int, current string) {
+			progressRounds = append(progressRounds, round)
+		})
 	// 首页(1轮)→女神图集(2轮)→台湾(3轮)→图集(4轮)，首页推荐图集被过滤不计轮
 	if out["rounds"].(int) != 4 {
 		t.Fatalf("轮次应按实际层级=4，实际 rounds=%v diag_rounds=%v", out["rounds"], out["diag_rounds"])
@@ -1242,5 +1244,51 @@ func TestProbeURLTagsRoundsActualLevel(t *testing.T) {
 	alb := find(out["tree"].([]*urlTagNode)[0], "https://www.example.com/album/91005")
 	if alb == nil || alb.ImageCount != 50 || alb.DeclaredImageCount != 50 {
 		t.Fatalf("图集标签应带数量 50，实际 %+v", alb)
+	}
+}
+
+// 线上实测：子页 HTML 是真实页面（样本 63817B、真实标题），
+// 但无新标签——解析/过滤把图集链接全丢了。真实图集链接形态
+// 多样：相对链接、封面图锚点（无文字/无 alt）、锚文本是导航词、
+// 卡片用 data-href/onclick 跳转。规格：记录所有同域名链接为标签，
+// 图片少于2张不列。
+func TestExtractURLTagsAllSameDomainLinks(t *testing.T) {
+	htmlText := `<html><body>
+<a href="58672">相对图集 50张</a>
+<a href="../29425.html">上级相对 28张</a>
+<a href="/album/23533"><img src="/thumb/a.jpg"></a>
+<a href="/album/23534">更多</a>
+<a href="/album/23535">下一页</a>
+<div class="card" data-href="/album/23536" title="卡片图集 33张"><img src="/thumb/b.jpg" alt="卡片图集"></div>
+<div class="card" onclick="location.href='/album/23537'" title="点击图集 21张"></div>
+<a href="/album/23538">单图 1张</a>
+<a href="https://other.com/album/1">外站</a>
+</body></html>`
+	tags, _, _ := extractURLTagsRaw(htmlText, "https://www.example.com/album/t165/")
+	byURL := map[string]urlTag{}
+	for _, tg := range tags {
+		byURL[tg.URL] = tg
+	}
+	for _, u := range []string{
+		"https://www.example.com/album/t165/58672",
+		"https://www.example.com/album/29425.html",
+		"https://www.example.com/album/23533",
+		"https://www.example.com/album/23534",
+		"https://www.example.com/album/23535",
+		"https://www.example.com/album/23536",
+		"https://www.example.com/album/23537",
+	} {
+		if _, ok := byURL[u]; !ok {
+			t.Fatalf("同域名链接应记录为标签 %s，实际 %+v", u, tags)
+		}
+	}
+	if _, ok := byURL["https://other.com/album/1"]; ok {
+		t.Fatalf("跨域链接不应记录: %+v", tags)
+	}
+	if _, ok := byURL["https://www.example.com/album/23538"]; ok {
+		t.Fatalf("图片少于2张不应列标签: %+v", tags)
+	}
+	if tg := byURL["https://www.example.com/album/23536"]; tg.DeclaredImageCount != 33 {
+		t.Fatalf("data-href 卡片应带张数 33: %+v", tg)
 	}
 }

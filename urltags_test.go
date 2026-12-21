@@ -40,12 +40,11 @@ func TestExtractURLTags(t *testing.T) {
 	for _, tg := range tags {
 		byURL[tg.URL] = tg
 	}
-	// 导航/外站/图片/当前页/页码应被过滤
+	// 记录所有同域名链接为标签（导航/分页/账号页也记录，只在入队
+	// 抓取环节跳过）；外站/图片文件/当前页仍过滤
 	for _, bad := range []string{
-		"https://example.com/", "https://example.com/login", "https://example.com/register",
-		"https://example.com/page/2", "https://example.com/page/3",
 		"https://other.com/photo", "https://example.com/img/1.jpg",
-		"https://example.com/gallery", "https://example.com/about", "https://example.com/next",
+		"https://example.com/gallery",
 	} {
 		if _, ok := byURL[bad]; ok {
 			t.Fatalf("应过滤 %s，实际标签: %+v", bad, tags)
@@ -72,8 +71,8 @@ func TestExtractURLTags(t *testing.T) {
 	if a.Name == b.Name || !strings.Contains(a.Name, "/tag/a") || !strings.Contains(b.Name, "/tag/b") {
 		t.Fatalf("同名区分错误: %+v %+v", a, b)
 	}
-	if len(tags) != 6 {
-		t.Fatalf("标签数应为 6，实际 %d: %+v", len(tags), tags)
+	if len(tags) != 13 {
+		t.Fatalf("同域名链接应全部记录为 13 个标签，实际 %d: %+v", len(tags), tags)
 	}
 }
 

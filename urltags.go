@@ -590,6 +590,89 @@ func scanAnchors(htmlText string) [][2]string {
 	return out
 }
 
+var (
+	genericTagRe = regexp.MustCompile(`(?is)<([a-z][\w-]*)\b((?:[^>"']|"[^"]*"|'[^']*')*?)>`)
+	onclickURLRe = regexp.MustCompile(`(?is)(?:location\.href|window\.open|location\.assign|location\.replace)\s*(?:=|\()\s*['"]([^'"]+)['"]`)
+)
+
+// isAccountPath 账号/功能页路径：提取照样记录为标签，但不入队抓取
+// （登录/注册页没有图集子链接，抓了只会带来导航重复链接）。
+func isAccountPath(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	lpath := strings.ToLower(u.Path)
+	for _, hint := range navPathHints {
+		if strings.Contains(lpath, hint) {
+			return true
+		}
+	}
+	return false
+}
+
+// pageLinkCandidates 页面全部链接候选：<a href> 之外，真实站图集卡片
+// 常用 div/span 的 data-href/data-url 或 onclick 跳转，<area href> 也是链接。
+// 只扫 <a> 会把这类图集整批丢掉（子页真实 HTML 却无新标签）。
+// 返回 [href, 属性串, 内文片段]。
+func pageLinkCandidates(htmlText string) [][3]string {
+	var out [][3]string
+	for _, m := range scanAnchors(htmlText) {
+		href := strings.TrimSpace(parseAttrs(m[0])["href"])
+		out = append(out, [3]string{href, m[0], m[1]})
+	}
+	locs := genericTagRe.FindAllStringSubmatchIndex(htmlText, -1)
+	for i, loc := range locs {
+		tag := strings.ToLower(htmlText[loc[2]:loc[3]])
+		if tag == "a" || tag == "img" || tag == "source" || tag == "link" ||
+			tag == "meta" || tag == "script" || tag == "style" {
+			continue
+		}
+		attrsRaw := htmlText[loc[4]:loc[5]]
+		attrs := parseAttrs(attrsRaw)
+		href := ""
+		for _, k := range []string{"data-href", "data-url", "data-link", "data-target-url"} {
+			if attrs[k] != "" {
+				href = attrs[k]
+				break
+			}
+		}
+		if href == "" && tag == "area" {
+			href = attrs["href"]
+		}
+		if href == "" && attrs["onclick"] != "" {
+			if m := onclickURLRe.FindStringSubmatch(attrs["onclick"]); m != nil {
+				href = m[1]
+			}
+		}
+		if strings.TrimSpace(href) == "" {
+			continue
+		}
+		innerEnd := len(htmlText)
+		// 内文片段到本元素闭合标签或下一个链接候选前，避免串到
+		// 后面卡片的名称/张数（串到「1张」会把本卡片误杀）。
+		if ci := strings.Index(strings.ToLower(htmlText[loc[1]:]), "</"+tag+">"); ci >= 0 {
+			innerEnd = loc[1] + ci
+		}
+		for j := i + 1; j < len(locs); j++ {
+			ntag := strings.ToLower(htmlText[locs[j][2]:locs[j][3]])
+			na := parseAttrs(htmlText[locs[j][4]:locs[j][5]])
+			if ntag == "a" || na["data-href"] != "" || na["data-url"] != "" ||
+				na["data-link"] != "" || na["onclick"] != "" {
+				if locs[j][0] < innerEnd {
+					innerEnd = locs[j][0]
+				}
+				break
+			}
+		}
+		if innerEnd > loc[1]+2000 {
+			innerEnd = loc[1] + 2000
+		}
+		out = append(out, [3]string{href, attrsRaw, htmlText[loc[1]:innerEnd]})
+	}
+	return out
+}
+
 // extractURLTagsRaw 同 extractURLTags 但不做同名区分（多页合并后统一区分，避免跨页同名冲突）。
 func extractURLTagsRaw(htmlText, pageURL string) ([]urlTag, int, bool) {
 	page, err := url.Parse(pageURL)
@@ -605,9 +688,9 @@ func extractURLTagsRaw(htmlText, pageURL string) ([]urlTag, int, bool) {
 	seenValid := map[string]bool{}
 	total := 0
 	truncated := false
-	for _, m := range scanAnchors(htmlText) {
-		attrs := parseAttrs(m[0])
-		href := strings.TrimSpace(attrs["href"])
+	for _, m := range pageLinkCandidates(htmlText) {
+		attrs := parseAttrs(m[1])
+		href := strings.TrimSpace(m[0])
 		if href == "" || strings.HasPrefix(href, "#") {
 			continue
 		}
@@ -628,17 +711,6 @@ func extractURLTagsRaw(htmlText, pageURL string) ([]urlTag, int, bool) {
 		if imageExts[strings.ToLower(filepath.Ext(u.Path))] {
 			continue
 		}
-		lpath := strings.ToLower(u.Path)
-		navPath := false
-		for _, hint := range navPathHints {
-			if strings.Contains(lpath, hint) {
-				navPath = true
-				break
-			}
-		}
-		if navPath {
-			continue
-		}
 		u.Fragment = ""
 		clean := u.String()
 		if samePageURL(clean, pageURL) {
@@ -648,28 +720,41 @@ func extractURLTagsRaw(htmlText, pageURL string) ([]urlTag, int, bool) {
 		// 张数从全部候选里取（名称选了无张数的那个时，张数可能在 title/alt 里），
 		// 且在 normalizeTagName 截断 60 字之前解析，长标题末尾的「65张」不丢。
 		var imgAlt, imgTitle string
-		if im := imgTagRe.FindStringSubmatch(m[1]); im != nil {
+		if im := imgTagRe.FindStringSubmatch(m[2]); im != nil {
 			ia := parseAttrs(im[1])
 			imgAlt, imgTitle = ia["alt"], ia["title"]
 		}
 		candidates := []string{
-			stripTagRe.ReplaceAllString(m[1], ""),
-			attrs["title"], imgAlt, imgTitle, attrs["aria-label"],
+			stripTagRe.ReplaceAllString(m[2], ""),
+			attrs["title"], attrs["data-title"], imgAlt, imgTitle, attrs["aria-label"],
 		}
 		declared := 0
-		for _, c := range candidates {
+		for _, c := range []string{attrs["title"], attrs["data-title"], imgAlt, imgTitle, attrs["aria-label"], candidates[0]} {
 			if declared = declaredAlbumImageCount(c); declared > 0 {
 				break
 			}
 		}
+		// 名称取第一个非导航词候选；全是导航词时用路径名，
+		// 但链接本身照样记录（锚文本「更多/下一页」的图集不能丢）。
 		name := ""
 		for _, c := range candidates {
-			if name = normalizeTagName(c); name != "" {
+			if n := normalizeTagName(c); n != "" && !isNavTagName(n) {
+				name = n
 				break
 			}
 		}
 		if name == "" {
 			name = tagNameFromPath(u)
+		}
+		if name == "" {
+			for _, c := range candidates {
+				if name = normalizeTagName(c); name != "" {
+					break
+				}
+			}
+		}
+		if name == "" {
+			name = u.Host
 		}
 		// 详情页（图集）链接不按导航词过滤：封面链接名回退为数字 ID 时
 		// 会被分页数字规则误杀，图集节点根本不建；先以 ID 占位，
@@ -678,13 +763,12 @@ func extractURLTagsRaw(htmlText, pageURL string) ([]urlTag, int, bool) {
 		// 上一页/下一页，图集锚带图集名/张数/封面图。旧逻辑只看
 		// URL 形态，/album/t165/58672 这类图集被当分页整批过滤，
 		// 分类页只剩导航已知链接（线上 209 标签、台湾下 0）。
-		hasCoverImg := imgTagRe.MatchString(m[1])
-		if isListPaginationURL(clean) && declared == 0 && !hasCoverImg && isNavTagName(name) {
-			continue // 真列表分页不建标签节点（/album/hd/102/ 不是图集）
-		}
-		isDetail := (isDetailPageURL(clean) || (isListPaginationURL(clean) && (declared > 0 || hasCoverImg))) &&
-			pageNumRe.MatchString(name) && !isPaginationLink(pageURL, clean)
-		if name == "" || (isNavTagName(name) && !isDetail) {
+		// 记录所有同域名链接为标签（Lang）：不再按导航词/分页形态/
+		// 账号路径过滤——真实图集链接形态多样，过滤规则把图集整批
+		// 丢掉（子页真实 HTML 63817B 却无新标签、总数停在 220）。
+		// 分页/账号页只在入队抓取环节跳过，不在这里丢记录。
+		// 图片少于2张不列标签：名称自带张数为 1 的不记录。
+		if declared > 0 && declared < 2 {
 			continue
 		}
 		if i, ok := indexByURL[canonicalTagURLKey(clean)]; ok {
@@ -905,7 +989,7 @@ func probeURLTagsDepth(proxyStr, rawURL string, depth int) map[string]any {
 
 // probeURLTagsDepthProgress 同 probeURLTagsDepth，progress 非空时每处理完一页
 // 回报累计已采页数/标签总数（异步提取任务的进度显示用）。
-func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func(round, pagesFetched, tagTotal int)) map[string]any {
+func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func(round, pagesFetched, tagTotal int, currentURL string)) map[string]any {
 	depth = normalizeDepthValue(depth)
 	if depth == depthSelected {
 		depth = depthSublink // 选中页面提取：不限深度建树供勾选
@@ -1119,6 +1203,7 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 	}
 	startHost := ""
 	pagesFetched, pageErrors, rounds := 0, 0, 0
+	lastCurrentURL := u
 	timedOut := false
 	for level := 0; len(queue) > 0; level++ {
 		if depth == depthCurrent && level > 0 {
@@ -1227,6 +1312,7 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 				continue
 			}
 			pagesFetched++
+			lastCurrentURL = pg.finalURL
 			diag["html_bytes"] += pg.htmlBytes
 			if level > 0 && !samePagePath(item.url, pg.finalURL) {
 				diag["redirected"]++ // 子页被重定向到别的页（常见回首页）：内容不是本页
@@ -1350,7 +1436,7 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 				}
 			}
 			if progress != nil {
-				progress(round, pagesFetched, tagTotal)
+				progress(round, pagesFetched, tagTotal, pg.finalURL)
 			}
 			// 导航链接是全站 chrome：顶行链接父级=根，下拉链接父级=
 			// 所属顶导航项，不按当前页 attach 记录（否则每页的导航
@@ -1386,6 +1472,10 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 			childNodes := map[string]*urlTagNode{}
 			if attach != nil {
 				for _, tg := range pageTags {
+					if (isListPaginationURL(tg.URL) && tg.DeclaredImageCount == 0) ||
+						isPaginationLink(pg.finalURL, tg.URL) {
+						continue // 分页记录为标签但不建树节点（图集分页图片并入本图集）
+					}
 					key := visitedKey(tg.URL)
 					if exist, ok := nodeByURL[key]; ok {
 						exist.Count += tg.Count
@@ -1448,6 +1538,10 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 			}
 			if depth != depthCurrent {
 				for _, tg := range pageTags {
+					if (isListPaginationURL(tg.URL) && tg.DeclaredImageCount == 0) || isAccountPath(tg.URL) {
+						diag["pagination_skip"]++
+						continue // 分页/账号页已记录为标签，不入队抓取防爆炸
+					}
 					// 记录到的网址每个都再提取（Lang 逻辑）：不依赖
 					// attach/childNodes 是否建好，节点缺失也入队，
 					// 否则记录了却不往下提，标签总数停在第一页。
@@ -1455,7 +1549,10 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 					if node == nil {
 						node = nodeByURL[visitedKey(tg.URL)]
 					}
-					if node != nil {
+					if isPaginationLink(pg.finalURL, tg.URL) {
+						// 图集分页挂本图集节点计数，不建分页节点
+						enqueueOnce(tg.URL, pg.finalURL, nil, attach, item.depth, level+1)
+					} else if node != nil {
 						enqueueOnce(tg.URL, pg.finalURL, node, node, item.depth+1, level+1)
 					} else {
 						enqueueOnce(tg.URL, pg.finalURL, nil, attach, item.depth+1, level+1)
@@ -1492,7 +1589,7 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 		delete(roundDiag, "tags_before")
 		delete(roundDiag, "pages_before")
 		if progress != nil {
-			progress(round, pagesFetched, tagTotal)
+			progress(round, pagesFetched, tagTotal, lastCurrentURL)
 		}
 		if urlTagsMaxTags > 0 && nodeCount >= urlTagsMaxTags && len(merged) >= urlTagsMaxTags && len(queue) > 0 {
 			// 树节点与平铺标签都已达返回上限：再抓也只是计数，提前停并以截断明示，
@@ -2015,7 +2112,7 @@ func handleURLTags(w http.ResponseWriter, body map[string]any) {
 }
 
 // runURLTags 并发提取多个网址；progress 非空时回报全部网址合计已采页数/标签数。
-func runURLTags(proxyStr string, urls []string, depth int, progress func(round, pagesFetched, tagTotal int)) []map[string]any {
+func runURLTags(proxyStr string, urls []string, depth int, progress func(round, pagesFetched, tagTotal int, currentURL string)) []map[string]any {
 	results := make([]map[string]any, len(urls))
 	workers := urlTagsWorkers
 	if len(urls) < workers {
@@ -2025,7 +2122,7 @@ func runURLTags(proxyStr string, urls []string, depth int, progress func(round, 
 	lastPages := make([]int, len(urls))
 	lastTags := make([]int, len(urls))
 	totalPages, totalTags, maxRound := 0, 0, 0
-	report := func(i, round, pages, tags int) {
+	report := func(i, round, pages, tags int, current string) {
 		if progress == nil {
 			return
 		}
@@ -2039,7 +2136,7 @@ func runURLTags(proxyStr string, urls []string, depth int, progress func(round, 
 		}
 		r := maxRound
 		progMu.Unlock()
-		progress(r, p, t)
+		progress(r, p, t, current)
 	}
 	jobs := make(chan int)
 	var wg sync.WaitGroup
@@ -2062,7 +2159,7 @@ func runURLTags(proxyStr string, urls []string, depth int, progress func(round, 
 					// 单个超时/失败只记该条 error；probeURLTagsFn 被测试替换时无进度回调，
 					// 完成时按结果补报一次进度
 					if progress != nil && probeURLTagsFnIsDefault() {
-						results[i] = probeURLTagsDepthProgress(proxyStr, u, depth, func(rd, p, t int) { report(i, rd, p, t) })
+						results[i] = probeURLTagsDepthProgress(proxyStr, u, depth, func(rd, p, t int, cur string) { report(i, rd, p, t, cur) })
 					} else {
 						results[i] = probeURLTagsFn(proxyStr, u, depth)
 					}
@@ -2070,7 +2167,7 @@ func runURLTags(proxyStr string, urls []string, depth int, progress func(round, 
 						pages, _ := results[i]["pages_fetched"].(int)
 						tags, _ := results[i]["tag_total"].(int)
 						rounds, _ := results[i]["rounds"].(int)
-						report(i, rounds, pages, tags)
+						report(i, rounds, pages, tags, "")
 					}
 				}()
 			}
@@ -2098,6 +2195,7 @@ type urlTagsJob struct {
 	pagesFetched int
 	tagTotal     int
 	round        int
+	currentURL   string
 	results      []map[string]any
 	createdAt    time.Time
 	doneAt       time.Time
@@ -2126,9 +2224,12 @@ func startURLTagsJob(proxyStr string, urls []string, depth int) *urlTagsJob {
 	urlTagsJobs[job.id] = job
 	urlTagsJobsMu.Unlock()
 	go func() {
-		results := runURLTags(proxyStr, urls, depth, func(round, pages, tags int) {
+		results := runURLTags(proxyStr, urls, depth, func(round, pages, tags int, current string) {
 			job.mu.Lock()
 			job.round, job.pagesFetched, job.tagTotal = round, pages, tags
+			if current != "" {
+				job.currentURL = current
+			}
 			job.mu.Unlock()
 		})
 		job.mu.Lock()
@@ -2155,7 +2256,7 @@ func handleURLTagsStatus(w http.ResponseWriter, body map[string]any) {
 	defer job.mu.Unlock()
 	out := map[string]any{
 		"ok": true, "job_id": job.id,
-		"pages_fetched": job.pagesFetched, "tag_total": job.tagTotal, "round": job.round,
+		"pages_fetched": job.pagesFetched, "tag_total": job.tagTotal, "round": job.round, "current_url": job.currentURL,
 	}
 	if job.done {
 		out["status"] = "done"
