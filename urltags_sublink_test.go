@@ -1740,3 +1740,97 @@ func TestProbeURLTagsAlbumsFilteredByDiscoveryCategory(t *testing.T) {
 		}
 	}
 }
+
+// Lang：加代理出口，提取默认走代理，限流时换代理/直连轮换。
+// 代理出口子页回限流文案（200 脚本提示）→ 换直连拿到真实分类页；
+// 直连图集页再限流 → 换回代理。成功出口沿用，限流文案不进标签。
+func TestProbeURLTagsRateLimitExitRotation(t *testing.T) {
+	home := `<html><head><title>站名</title></head><body><a href="/album/t165/">台湾</a></body></html>`
+	limited := `<html><body><script>alert("您的请求过于频繁，请稍后再试")</script></body></html>`
+	pages := map[string]string{
+		"https://www.example.com/": home,
+		"https://www.example.com/album/t165/": `<html><head><title>台湾女神</title></head><body>` +
+			`<a href="/album/9001"><img src="/thumb/9001.jpg" alt="台湾图集甲 50张"></a></body></html>`,
+		"https://www.example.com/album/9001": `<h1>台湾图集甲</h1><img src="/i/1.jpg"><img src="/i/2.jpg">`,
+	}
+	old, oldSlow, oldBypass := urlTagsFetchFn, urlTagsSlowDelay, urlTagsBypassDelay
+	t.Cleanup(func() { urlTagsFetchFn, urlTagsSlowDelay, urlTagsBypassDelay = old, oldSlow, oldBypass })
+	urlTagsSlowDelay, urlTagsBypassDelay = 0, 0
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64, variant fetchVariant) ([]byte, string, string, error) {
+		// 代理出口：分类页限流；直连：图集页限流。两出口各限一段，须来回轮换
+		if proxyStr != "" && rawURL == "https://www.example.com/album/t165/" {
+			return []byte(limited), "text/html", rawURL, nil
+		}
+		if proxyStr == "" && rawURL == "https://www.example.com/album/9001" {
+			return nil, "", rawURL, &httpStatusError{Code: 429}
+		}
+		if htmlText, ok := pages[rawURL]; ok {
+			return []byte(htmlText), "text/html", rawURL, nil
+		}
+		return []byte("<html></html>"), "text/html", rawURL, nil
+	}
+	out := probeURLTagsDepth("socks5://127.0.0.1:1080", "https://www.example.com/", depthSublink)
+	diag := out["diag"].(map[string]int)
+	if diag["rate_limited_pages"] < 2 || diag["exit_rotations"] < 2 || diag["bypass_success"] < 2 {
+		t.Fatalf("限流应换出口轮换两次（代理→直连→代理），diag=%v", diag)
+	}
+	if out["fetch_strategy"] != "代理+桌面UA" {
+		t.Fatalf("最后应轮换回代理并沿用，实际 %v diag=%v", out["fetch_strategy"], diag)
+	}
+	for _, tg := range out["tags"].([]urlTag) {
+		if strings.Contains(tg.Name, "过于频繁") {
+			t.Fatalf("限流文案不应进标签: %+v", tg)
+		}
+	}
+	found := false
+	var walk func(n *urlTagNode)
+	walk = func(n *urlTagNode) {
+		if n.URL == "https://www.example.com/album/9001" && n.Kind == "album" {
+			found = true
+		}
+		for _, c := range n.Children {
+			walk(c)
+		}
+	}
+	for _, r := range out["tree"].([]*urlTagNode) {
+		walk(r)
+	}
+	if !found {
+		t.Fatalf("轮换后图集应进树，diag=%v tree=%+v", diag, out["tree"])
+	}
+}
+
+// 提取默认走配置代理：proxy 未传/空/__config__ 用 cfg.Proxy，
+// 只有显式 __direct__ 强制直连。
+func TestHandleURLTagsDefaultProxyExit(t *testing.T) {
+	oldFn := probeURLTagsFn
+	cfgMu.Lock()
+	oldProxy := cfg.Proxy
+	cfg.Proxy = "socks5://127.0.0.1:1080"
+	cfgMu.Unlock()
+	t.Cleanup(func() {
+		probeURLTagsFn = oldFn
+		cfgMu.Lock()
+		cfg.Proxy = oldProxy
+		cfgMu.Unlock()
+	})
+	var got []string
+	probeURLTagsFn = func(proxyStr, rawURL string, depth int) map[string]any {
+		got = append(got, proxyStr)
+		return map[string]any{"url": rawURL, "tags": []urlTag{}, "tag_total": 0}
+	}
+	for _, body := range []map[string]any{
+		{"urls": []any{"https://www.example.com/"}},
+		{"urls": []any{"https://www.example.com/"}, "proxy": ""},
+		{"urls": []any{"https://www.example.com/"}, "proxy": "__config__"},
+		{"urls": []any{"https://www.example.com/"}, "proxy": "__direct__"},
+	} {
+		handleURLTags(httptest.NewRecorder(), body)
+	}
+	want := []string{"socks5://127.0.0.1:1080", "socks5://127.0.0.1:1080", "socks5://127.0.0.1:1080", ""}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("第 %d 次提取出口应为 %q，实际 %q（全部 %v）", i, want[i], got[i], got)
+		}
+	}
+}

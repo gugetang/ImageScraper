@@ -104,6 +104,28 @@ type fetchStrategy struct {
 	label   string
 }
 
+// rateLimitPhrases 站点限流页文案（HTTP 200 回脚本提示也算，
+// 线上实测「您的请求过于频繁」被当标签提取出来）。
+var rateLimitPhrases = []string{
+	"请求过于频繁", "访问过于频繁", "操作过于频繁", "访问太频繁",
+	"too many requests", "rate limit", "rate-limit",
+}
+
+// pageRateLimited 本页是否被站点限流：403/429/503 状态码或限流文案。
+func pageRateLimited(pg probeFetchedPage) bool {
+	if se, ok := pg.err.(*httpStatusError); ok &&
+		(se.Code == 403 || se.Code == 429 || se.Code == 503) {
+		return true
+	}
+	lower := strings.ToLower(pg.htmlText)
+	for _, phrase := range rateLimitPhrases {
+		if strings.Contains(lower, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
 var (
 	anchorOpenRe  = regexp.MustCompile(`(?is)<a\b((?:[^>"']|"[^"]*"|'[^']*')*?)>`)
 	anchorCloseRe = regexp.MustCompile(`(?is)</a\s*>`)
@@ -591,7 +613,6 @@ func parseNavAnchors(htmlText, pageURL string) map[string]navAnchorInfo {
 	}
 	return out
 }
-
 
 // chromeClassHintRe 推荐区 class/id 提示：只认明确的推荐/相关/侧栏。
 // widget/rank/guess/rec 等太宽，真实站主列表容器常用这些词，
@@ -1567,39 +1588,53 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 			}
 			reportProgress(round, pagesFetched, tagTotal, item.url)
 			pg := fetchProbePage(ctx, strat, item.url, item.referer)
-			// 子页内容与首页逐字相同 = 被站点回首页（代理出口/指纹风控），
-			// 换请求方式逐个试：直连、手机UA、无指纹头、无 Referer；
-			// 哪种拿到真实子页，后续全程沿用那种方式。
-			if level > 0 && pg.err == nil && homeHash != "" && pg.contentHash == homeHash {
+			// 出口轮换（Lang：提取默认走代理，限流/回首页时换代理/直连轮换）：
+			// 子页内容与首页逐字相同=被回首页，或本页被限流（403/429/503/
+			// 限流文案，含起始页），换出口逐个试：另一出口（代理↔直连）
+			// 桌面/手机/无指纹头，再本出口换指纹、无 Referer。
+			// 哪种拿到真实页，后续全程沿用；再被限流时反向轮换回来。
+			homeShell := level > 0 && pg.err == nil && homeHash != "" && pg.contentHash == homeHash
+			rateLimited := pageRateLimited(pg)
+			if homeShell || rateLimited {
 				slowed = true
+				if rateLimited {
+					diag["rate_limited_pages"]++
+				}
 				if bypassFails >= 3 {
-					diag["bypass_gave_up"] = 1 // 换遍方式仍回首页：不再逐页重试
+					diag["bypass_gave_up"] = 1 // 换遍出口仍不行：不再逐页重试刷站
 				} else {
 					type attempt struct {
 						strat   fetchStrategy
 						referer string
 					}
 					var attempts []attempt
+					seenAttempt := map[string]bool{}
 					addAttempt := func(proxy string, v fetchVariant, referer string) {
 						if proxy == strat.proxy && v == strat.variant && referer == item.referer {
 							return
 						}
+						key := proxy + "|" + fmt.Sprint(v) + "|" + referer
+						if seenAttempt[key] {
+							return
+						}
+						seenAttempt[key] = true
 						attempts = append(attempts, attempt{
 							strat:   fetchStrategy{proxy: proxy, variant: v, label: stratLabel(proxy, v)},
 							referer: referer,
 						})
 					}
-					if proxyStr != "" {
-						addAttempt("", fetchNormal, item.referer) // 先试直连：代理出口可能被标记
+					// 另一出口：当前走代理就试直连，当前直连就试配置代理
+					otherExit := proxyStr
+					if strat.proxy != "" {
+						otherExit = ""
 					}
-					addAttempt(proxyStr, fetchMobileUA, item.referer)
-					if proxyStr != "" {
-						addAttempt("", fetchMobileUA, item.referer)
+					if otherExit != strat.proxy {
+						addAttempt(otherExit, fetchNormal, item.referer)
+						addAttempt(otherExit, fetchMobileUA, item.referer)
+						addAttempt(otherExit, fetchPlainUA, item.referer)
 					}
-					addAttempt(proxyStr, fetchPlainUA, item.referer)
-					if proxyStr != "" {
-						addAttempt("", fetchPlainUA, item.referer)
-					}
+					addAttempt(strat.proxy, fetchMobileUA, item.referer)
+					addAttempt(strat.proxy, fetchPlainUA, item.referer)
 					addAttempt(strat.proxy, strat.variant, "") // 无 Referer 直达
 					bypassed := false
 					for _, att := range attempts {
@@ -1608,15 +1643,20 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 						}
 						sleepCtx(urlTagsBypassDelay)
 						diag["bypass_attempts"]++
+						if att.strat.proxy != strat.proxy {
+							diag["exit_rotations"]++
+						}
 						alt := fetchProbePage(ctx, att.strat, item.url, att.referer)
 						if alt.err == nil && !alt.isImage && alt.jsonImgs < 0 &&
-							alt.contentHash != "" && alt.contentHash != homeHash {
+							!pageRateLimited(alt) &&
+							(level == 0 || homeHash == "" ||
+								(alt.contentHash != "" && alt.contentHash != homeHash)) {
 							pg = alt
-							strat = att.strat // 成功方式后续全程沿用
+							strat = att.strat // 成功出口后续全程沿用
 							diag["bypass_success"]++
 							bypassFails = 0
 							bypassed = true
-							log.Printf("标签提取子页回首页已绕过: url=%s 方式=%s",
+							log.Printf("标签提取换出口已绕过: url=%s 方式=%s",
 								safeURLForLog(item.url), strat.label)
 							break
 						}
@@ -1625,6 +1665,22 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 						bypassFails++
 					}
 				}
+			}
+			// 换遍出口仍限流：限流页不提取（文案会被当标签），跳过本页；
+			// 起始页全出口限流直接报错，不返回假标签。
+			if pageRateLimited(pg) {
+				diag["rate_limited_skip"]++
+				if level == 0 {
+					out["final_url"] = pg.finalURL
+					out["error"] = "站点限流，代理与直连出口均被限，请稍后再提取"
+					out["diag"] = diag
+					out["fetch_strategy"] = strat.label
+					return out
+				}
+				pageErrors++
+				log.Printf("标签提取子页抓取失败（限流跳过）: url=%s level=%d err=%s",
+					safeURLForLog(item.url), level, safeProbeErrForLog(pg.err))
+				continue
 			}
 			if pg.err != nil {
 				if level == 0 {
@@ -2100,11 +2156,12 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 	out["diag_rounds"] = diagRounds
 	out["diag_samples"] = diagSamples
 	out["fetch_strategy"] = strat.label
-	log.Printf("标签提取完成: url=%s rounds=%d pages=%d errors=%d tags=%d enqueued=%d visited_skip=%d pagination_skip=%d home_album_skip=%d redirected=%d zero_new_tag_pages=%d same_title_as_home=%d same_content_as_home=%d zero_new_same_title=%d bypass_attempts=%d bypass_success=%d bypass_gave_up=%d strategy=%s html_bytes=%d zero_new_html_bytes=%d samples=%v",
+	log.Printf("标签提取完成: url=%s rounds=%d pages=%d errors=%d tags=%d enqueued=%d visited_skip=%d pagination_skip=%d home_album_skip=%d redirected=%d zero_new_tag_pages=%d same_title_as_home=%d same_content_as_home=%d zero_new_same_title=%d rate_limited=%d exit_rotations=%d bypass_attempts=%d bypass_success=%d bypass_gave_up=%d strategy=%s html_bytes=%d zero_new_html_bytes=%d samples=%v",
 		safeURLForLog(u), rounds, pagesFetched, pageErrors, tagTotal,
 		diag["enqueued"], diag["visited_skip"], diag["pagination_skip"],
 		diag["home_album_skip"], diag["redirected"], diag["zero_new_tag_pages"],
 		diag["same_title_as_home_pages"], diag["same_content_as_home_pages"], diag["zero_new_same_title_pages"],
+		diag["rate_limited_pages"], diag["exit_rotations"],
 		diag["bypass_attempts"], diag["bypass_success"], diag["bypass_gave_up"], strat.label,
 		diag["html_bytes"], diag["zero_new_html_bytes"], diagSamples)
 	return out
@@ -2517,7 +2574,10 @@ func rebuildTagTree(roots, order []*urlTagNode, discovery map[*urlTagNode][]disc
 // probeURLTagsFn 可替换的抓取入口（测试注入，避免真实网络）
 var probeURLTagsFn = probeURLTagsDepth
 
-// handleURLTags POST /api/url-tags {urls:[...], proxy:"__config__"|"", depth:-2|-1|0, crawl_all:bool}
+// handleURLTags POST /api/url-tags {urls:[...], proxy:"__config__"|"__direct__"|"", depth:-2|-1|0, crawl_all:bool}
+// 提取默认走配置代理出口（Lang：加代理出口，限流/回首页时换代理/直连轮换）：
+// proxy 未传/空/__config__ 都用 cfg.Proxy（未配置则直连），
+// 只有显式 "__direct__" 才强制直连。
 // depth 按采集模式：-1/旧 crawl_all/旧 1~3=当前页面+子链不限深度，0=当前页面；
 // -2=选中页面：提取按子链不限深度建树供勾选（采集时只采勾选节点）。
 // 未传 depth 且无 crawl_all 的旧前端保持只抓当前页。
@@ -2557,7 +2617,9 @@ func handleURLTags(w http.ResponseWriter, body map[string]any) {
 		}
 	}
 	proxyStr := str(body["proxy"])
-	if proxyStr == "__config__" {
+	if proxyStr == "__direct__" {
+		proxyStr = ""
+	} else if proxyStr == "" || proxyStr == "__config__" {
 		cfgMu.RLock()
 		proxyStr = cfg.Proxy
 		cfgMu.RUnlock()

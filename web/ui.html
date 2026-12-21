@@ -1136,7 +1136,7 @@ showCurrent(urls[0]||'');
 const mode=normalizeCrawlModeValue(document.getElementById('crawlMode').value);
 // 异步提取+轮询进度：子链不限深度递归提取是长任务，同步请求会被反向代理超时 504 掐断
 let r=await api('/api/url-tags',{urls:urls,depth:mode==='0'?0:-1,crawl_all:mode==='sublink',async:true,
-proxy:document.getElementById('proxyOn').checked?'__config__':''});
+proxy:'__config__'});
 if(r&&r.job_id&&!Array.isArray(r.results)){
 let fails=0;
 while(true){
@@ -1170,7 +1170,7 @@ const pageErrN=r.results.reduce((a,x)=>a+(x.page_errors||0),0);
 const diagN=k=>r.results.reduce((a,x)=>a+((x.diag||{})[k]||0),0);
 const diagSample=(r.results.find(x=>(x.diag_samples||[]).length)||{diag_samples:[]}).diag_samples[0];
 const diagLinks=((diagSample&&diagSample.links)||[]).slice(0,10).map(l=>l.href+'['+l.reason+']').join(' ');
-const diagTxt='（入队'+diagN('enqueued')+'，跳过已访'+diagN('visited_skip')+'/分页'+diagN('pagination_skip')+'/首页图集'+diagN('home_album_skip')+'，重定向'+diagN('redirected')+'，无新标签页'+diagN('zero_new_tag_pages')+'，同首页标题'+diagN('same_title_as_home_pages')+'页/同首页内容'+diagN('same_content_as_home_pages')+'页'+(diagN('bypass_attempts')?'，回首页换方式重试'+diagN('bypass_attempts')+'次/成功'+diagN('bypass_success')+'次'+((r.results.find(x=>x.fetch_strategy)||{}).fetch_strategy?'（现用'+(r.results.find(x=>x.fetch_strategy)||{}).fetch_strategy+'）':''):'')+'，子页HTML共'+Math.round(diagN('html_bytes')/1024)+'KB'+(diagSample?'，无新标签样本 '+diagSample.html_bytes+'B《'+(diagSample.title||'无标题')+'》'+(diagSample.title_same_as_home?'标题同首页':'标题不同于首页')+'，图片'+(diagSample.image_count||0)+'张/首页'+(diagSample.home_image_count||0)+'张，链接'+(diagSample.link_count||0)+'个，脚本'+(diagSample.script_count||0)+'个/内嵌链接'+(diagSample.embedded_links||0)+'个':'')+(diagLinks?'，样本链接 '+diagLinks:'')+'）';
+const diagTxt='（入队'+diagN('enqueued')+'，跳过已访'+diagN('visited_skip')+'/分页'+diagN('pagination_skip')+'/首页图集'+diagN('home_album_skip')+'，重定向'+diagN('redirected')+'，无新标签页'+diagN('zero_new_tag_pages')+'，同首页标题'+diagN('same_title_as_home_pages')+'页/同首页内容'+diagN('same_content_as_home_pages')+'页'+(diagN('bypass_attempts')?'，限流'+diagN('rate_limited_pages')+'页，换出口重试'+diagN('bypass_attempts')+'次（换代理/直连'+diagN('exit_rotations')+'次）/成功'+diagN('bypass_success')+'次'+((r.results.find(x=>x.fetch_strategy)||{}).fetch_strategy?'（现用'+(r.results.find(x=>x.fetch_strategy)||{}).fetch_strategy+'）':''):'')+'，子页HTML共'+Math.round(diagN('html_bytes')/1024)+'KB'+(diagSample?'，无新标签样本 '+diagSample.html_bytes+'B《'+(diagSample.title||'无标题')+'》'+(diagSample.title_same_as_home?'标题同首页':'标题不同于首页')+'，图片'+(diagSample.image_count||0)+'张/首页'+(diagSample.home_image_count||0)+'张，链接'+(diagSample.link_count||0)+'个，脚本'+(diagSample.script_count||0)+'个/内嵌链接'+(diagSample.embedded_links||0)+'个':'')+(diagLinks?'，样本链接 '+diagLinks:'')+'）';
 toast(errors.length&&!items.length?'标签提取失败，看标签区提示':
 '提取完成：共 '+Math.max(...r.results.map(x=>x.rounds||1))+' 轮，已采 '+pagesN+' 页'+(pageErrN?'，失败 '+pageErrN+' 页':'')+'，发现标签 '+tagN+' 个'+diagTxt+'，勾选后点「开始采集」只采选中的')}
 function renderUrlTags(){
