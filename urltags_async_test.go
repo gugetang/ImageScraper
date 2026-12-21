@@ -282,6 +282,10 @@ func TestExtractStatePerTabIsolationUI(t *testing.T) {
 		"levelLabel(s.round||1)+'标签 '+(s.tag_total||0)+'个 '+job.current+' '+job.percent+'%'",
 		"function levelLabel(n)",
 		"id=\"extractBarFill\"",
+		"progEl.style.display=job&&job.progress?'block':'none'", // CSS 默认 none，显式 block 才显示
+		"barEl.style.display=job&&job.progress?'block':'none'",
+		"'extractBtn'].includes(el.id)", // 任务页锁定不禁提取按钮
+		"else{btn.disabled=false;",
 		// 标签树照参考图：左表头+动态层级页签，右相册+全选+搜索+两列卡片
 		"☰ 标签树",
 		"for(let lv=1;lv<=maxLevel;lv++)",

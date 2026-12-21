@@ -973,16 +973,16 @@ function syncExtractUI(){
 const job=currentExtractJob();
 const progEl=document.getElementById('extractProgress');
 // 进度一行：当前层级标签+数量+当前网址+百分比，层级按轮次动态生成不写死
-if(progEl){progEl.style.display=job&&job.progress?'':'none';
+if(progEl){progEl.style.display=job&&job.progress?'block':'none'; // CSS 默认 none，须显式 block，'' 会被样式表盖掉不显示
 progEl.textContent=job?job.progress:''}
 const barEl=document.getElementById('extractBar');
-if(barEl){barEl.style.display=job&&job.progress?'':'none';
+if(barEl){barEl.style.display=job&&job.progress?'block':'none';
 document.getElementById('extractBarFill').style.width=(job?Math.max(0,Math.min(100,job.percent||0)):0)+'%'}
 const btn=document.getElementById('extractBtn');if(!btn)return;
 btn.classList.toggle('extracting',!!job&&!job.paused);
 btn.classList.toggle('paused',!!job&&job.paused);
 if(job){btn.disabled=!!job.starting;btn.textContent=job.starting?'提取标签':(job.paused?'继续提取':'暂停提取')}
-else{btn.disabled=!!crawlLocked;
+else{btn.disabled=false; // 任务页参数锁定也不禁提取按钮，点了必须有反应
 btn.textContent=tagMode==='url'&&urlTagState&&urlTagState.stale?'重新提取':'提取标签'}}
 let urlTagState=null; // {source:[网址],items:[{name,url,isPage,imgCount,linkCount,on}],errors:[],stale:bool}
 function renderTagArea(){
@@ -1003,7 +1003,7 @@ const r=await api('/api/url-tags/pause',{job_id:job.id,paused:wantPaused});
 if(r&&!r.error){job.paused=!!r.paused;syncExtractUI()}
 else toast('暂停/继续失败：'+((r&&r.error)||'未知错误'));
 return}
-if(crawlLocked)return;
+// 参数锁定（任务页）仍可提取标签，不静默吞点击
 if(isAutoUrlBox()){toast('网址框是自动填入的搜索网址，采集直接按关键词+数据源进行；填自己的网址后可提取标签');return}
 const urls=typedUrls();
 if(!urls.length){toast('请先填网址，再提取标签');return}
@@ -1465,7 +1465,7 @@ function lockCrawlSettings(lock){
   const card=document.getElementById('crawlCard');if(!card)return;
   card.classList.toggle('locked',lock);
   card.querySelectorAll('input,select,textarea,button').forEach(el=>{
-    if(['pauseBtn','modifyBtn','deleteBtn','clearBtn'].includes(el.id)||el.id.startsWith('sched'))return;
+    if(['pauseBtn','modifyBtn','deleteBtn','clearBtn','extractBtn'].includes(el.id)||el.id.startsWith('sched'))return;
     el.disabled=lock;});
   if(lock)document.querySelectorAll('.mselPanel.open').forEach(p=>p.classList.remove('open'));
   syncCrawlModeLock();
