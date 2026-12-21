@@ -246,7 +246,7 @@ func TestClassifyMode(t *testing.T) {
 
 func TestParseFilterSettingsDefaults(t *testing.T) {
 	fs := parseFilterSettings(nil)
-	if fs.NSFWEnabled || fs.OCREnabled || fs.ClassifyEnabled || fs.RandomIDEnabled || fs.NSFWThreshold != 0.7 || fs.OCRMinChars != 8 {
+	if fs.NSFWEnabled || fs.OCREnabled || fs.ClassifyEnabled || fs.RandomIDEnabled || !fs.WatermarkCrop || fs.NSFWThreshold != 0.7 || fs.OCRMinChars != 8 {
 		t.Fatalf("默认应全关、阈值 0.7: %+v", fs)
 	}
 	fs = parseFilterSettings(map[string]any{"nsfw_enabled": true, "nsfw_threshold": 1.5})
@@ -342,7 +342,8 @@ func installFakeTesseract(t *testing.T) {
 		"if [ -n \"$MOCK_OCR_ARGS_FILE\" ]; then echo \"$@\" > \"$MOCK_OCR_ARGS_FILE\"; fi\n" +
 		"cat > /dev/null\n" +
 		"if [ \"$MOCK_OCR_FAIL\" = \"1\" ]; then echo 'mock ocr error' >&2; exit 1; fi\n" +
-		"printf '%s' \"$MOCK_OCR_TEXT\"\n"
+		"printf 'level\\tpage_num\\tblock_num\\tpar_num\\tline_num\\tword_num\\tleft\\ttop\\twidth\\theight\\tconf\\ttext\\n'\n" +
+		"printf '5\\t1\\t1\\t1\\t1\\t1\\t10\\t10\\t100\\t20\\t90\\t%s\\n' \"$MOCK_OCR_TEXT\"\n"
 	if err := os.WriteFile(filepath.Join(dir, "tesseract"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -362,7 +363,7 @@ func TestOCRCharCountMockTesseract(t *testing.T) {
 		t.Fatalf("带字图: count=%d err=%v", count, err)
 	}
 	args, _ := os.ReadFile(argsFile)
-	if got := strings.TrimSpace(string(args)); got != "stdin stdout -l eng+chi_sim --psm 11" {
+	if got := strings.TrimSpace(string(args)); got != "stdin stdout -l eng+chi_sim --psm 11 tsv" {
 		t.Fatalf("tesseract 参数: %q", got)
 	}
 
@@ -384,5 +385,69 @@ func TestOCRCharCountNoTesseract(t *testing.T) {
 	t.Setenv("PATH", t.TempDir()) // 空目录，无 tesseract
 	if _, err := ocrCharCount(context.Background(), []byte("x")); err == nil {
 		t.Fatal("无 tesseract 应返回 error（调用方放行）")
+	}
+}
+
+func TestWatermarkCropRect(t *testing.T) {
+	// 底部版权行 -> 裁下边（裁到文字顶 -2）
+	words := []ocrWord{{Text: "Copyright xiuren.com", Left: 50, Top: 1930, Width: 600, Height: 40, Conf: 90}}
+	rect, ok := watermarkCropRect(words, 1000, 2000, 8)
+	if !ok || rect != image.Rect(0, 0, 1000, 1928) {
+		t.Fatalf("底部版权: rect=%v ok=%v", rect, ok)
+	}
+	// 右上角水印 + 底部版权 -> 同时裁上、裁下
+	words = append(words, ocrWord{Text: "TuQu8.Com", Left: 850, Top: 10, Width: 140, Height: 30, Conf: 90})
+	rect, ok = watermarkCropRect(words, 1000, 2000, 8)
+	if !ok || rect != image.Rect(0, 42, 1000, 1928) {
+		t.Fatalf("右上+底部: rect=%v ok=%v", rect, ok)
+	}
+	// 中间有文字 -> 不裁
+	words = append(words, ocrWord{Text: "中间水印文字", Left: 400, Top: 900, Width: 200, Height: 40, Conf: 90})
+	if _, ok := watermarkCropRect(words, 1000, 2000, 8); ok {
+		t.Fatal("中间文字不应裁剪")
+	}
+	// 字数不足 -> 不裁（原样保留）
+	if _, ok := watermarkCropRect([]ocrWord{{Text: "hi", Left: 10, Top: 1960, Width: 30, Height: 20}}, 1000, 2000, 8); ok {
+		t.Fatal("字数不足不应裁剪")
+	}
+	// 超限：小图顶部文字裁剪量含余量超过 12% -> 不裁
+	if _, ok := watermarkCropRect([]ocrWord{{Text: "watermark", Left: 5, Top: 0, Width: 80, Height: 2}}, 100, 30, 8); ok {
+		t.Fatal("裁剪超 12% 不应裁剪")
+	}
+	// 左侧竖排水印 -> 裁左边
+	rect, ok = watermarkCropRect([]ocrWord{{Text: "watermark", Left: 5, Top: 900, Width: 40, Height: 200}}, 1000, 2000, 8)
+	if !ok || rect != image.Rect(47, 0, 1000, 2000) {
+		t.Fatalf("左侧水印: rect=%v ok=%v", rect, ok)
+	}
+}
+
+func TestCropWatermarkImage(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 100, 200))
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 90}); err != nil {
+		t.Fatal(err)
+	}
+	out, ok := cropWatermarkImage(buf.Bytes(), image.Rect(0, 10, 100, 190))
+	if !ok {
+		t.Fatal("JPEG 裁剪应成功")
+	}
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(out))
+	if err != nil || format != "jpeg" || cfg.Width != 100 || cfg.Height != 180 {
+		t.Fatalf("JPEG 裁剪后: %dx%d %s err=%v", cfg.Width, cfg.Height, format, err)
+	}
+	// WebP/垃圾数据不裁
+	if _, ok := cropWatermarkImage([]byte("RIFFxxxxWEBPVP8 not really"), image.Rect(0, 0, 10, 10)); ok {
+		t.Fatal("解不了的格式不应裁剪")
+	}
+}
+
+func TestParseOCRTSV(t *testing.T) {
+	out := "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n" +
+		"1\t1\t0\t0\t0\t0\t0\t0\t1000\t2000\t-1\t\n" +
+		"5\t1\t1\t1\t1\t1\t850\t10\t140\t30\t88.5\tTuQu8.Com\n" +
+		"5\t1\t1\t1\t2\t1\t50\t1930\t600\t40\t92\tCopyright\n"
+	words := parseOCRTSV(out)
+	if len(words) != 2 || words[0].Text != "TuQu8.Com" || words[0].Left != 850 || words[1].Top != 1930 {
+		t.Fatalf("TSV 解析: %+v", words)
 	}
 }

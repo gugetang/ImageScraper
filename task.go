@@ -381,35 +381,36 @@ type Task struct {
 	Body      map[string]any
 	Opts      *crawlOpts
 
-	mu             sync.Mutex
-	status         string
-	paused         bool
-	cancelled      bool
-	resumeCh       chan struct{}
-	total, done    int
-	collectFound   int  // 已发现图片数（流水线边采边下，total 随采集动态增长）
-	collecting     bool // 主采集/追加采集进行中（phase 判定，total>0 也不误报下载阶段）
-	ok, skipped    int
-	failed         int
-	uploaded       int
-	uploadTotal    int
-	uploadDelayMin int // 最近一次入队时读到的延迟上传分钟数（运行中改设置也生效，进度条显示用）
-	uploadDone     int
-	uploadFailed   int
-	uploadSkipped  int
-	deduped        int
-	deleted        int
-	nsfwDeleted    int
-	ocrDeleted     int
-	categoryCounts map[string]int
-	retrying       int
-	logs           []string
-	urls           []map[string]string
-	current        string
-	proxy          string
-	files          []string
-	waiters        map[int]*waitInfo
-	waitSeq        int
+	mu               sync.Mutex
+	status           string
+	paused           bool
+	cancelled        bool
+	resumeCh         chan struct{}
+	total, done      int
+	collectFound     int  // 已发现图片数（流水线边采边下，total 随采集动态增长）
+	collecting       bool // 主采集/追加采集进行中（phase 判定，total>0 也不误报下载阶段）
+	ok, skipped      int
+	failed           int
+	uploaded         int
+	uploadTotal      int
+	uploadDelayMin   int // 最近一次入队时读到的延迟上传分钟数（运行中改设置也生效，进度条显示用）
+	uploadDone       int
+	uploadFailed     int
+	uploadSkipped    int
+	deduped          int
+	deleted          int
+	nsfwDeleted      int
+	ocrDeleted       int
+	watermarkCropped int
+	categoryCounts   map[string]int
+	retrying         int
+	logs             []string
+	urls             []map[string]string
+	current          string
+	proxy            string
+	files            []string
+	waiters          map[int]*waitInfo
+	waitSeq          int
 
 	cancelCh  chan struct{}
 	ctx       context.Context
@@ -981,7 +982,7 @@ func (t *Task) toDict() map[string]any {
 		"failed": t.failed, "uploaded": t.uploaded, "upload_total": t.uploadTotal, "upload_delay_min": t.uploadDelayMin,
 		"upload_done": t.uploadDone, "upload_failed": t.uploadFailed,
 		"upload_skipped": t.uploadSkipped, "deduped": t.deduped,
-		"deleted": t.deleted, "nsfw_deleted": t.nsfwDeleted, "ocr_deleted": t.ocrDeleted,
+		"deleted": t.deleted, "nsfw_deleted": t.nsfwDeleted, "ocr_deleted": t.ocrDeleted, "watermark_cropped": t.watermarkCropped,
 		"category_counts": catCounts, "body": body, "retrying": t.retrying,
 		"logs": append([]string{}, logs...), "urls": urls,
 		"current": t.current, "created_at": t.CreatedAt,
@@ -1390,14 +1391,29 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 		}
 		if filterCfg.OCREnabled {
 			// 先鉴黄后 OCR：露点图已删就不花算力识别文字
-			count, err := ocrCharCount(task.ctx, data)
+			words, ow, oh, err := ocrRecognize(task.ctx, data)
 			if err != nil {
 				// 无 tesseract/超时/失败放行，不卡任务
 				task.log(fmt.Sprintf("OCR 检查失败，放行 %s (%v)", item.URL, err))
-			} else if ocrBlocked(count, filterCfg.OCRMinChars) {
-				bump(func() { task.ocrDeleted++ })
-				return fmt.Sprintf("带字删除（OCR 识别 %d 字 >= %d）%s",
-					count, filterCfg.OCRMinChars, item.URL), false
+			} else if count := ocrWordsCharCount(words); ocrBlocked(count, filterCfg.OCRMinChars) {
+				// 边缘水印自动裁剪：文字全在边缘带就裁掉边缘保留图片（裁剪后内容走去重/保存）
+				cropped := false
+				if filterCfg.WatermarkCrop {
+					if rect, ok := watermarkCropRect(words, ow, oh, filterCfg.OCRMinChars); ok {
+						if out, ok := cropWatermarkImage(data, rect); ok {
+							data = out
+							cropped = true
+							bump(func() { task.watermarkCropped++ })
+							task.log(fmt.Sprintf("水印裁剪（边缘文字 %d 字，裁剪后 %dx%d %dKB）%s",
+								count, rect.Dx(), rect.Dy(), len(data)/1024, item.URL))
+						}
+					}
+				}
+				if !cropped {
+					bump(func() { task.ocrDeleted++ })
+					return fmt.Sprintf("带字删除（OCR 识别 %d 字 >= %d）%s",
+						count, filterCfg.OCRMinChars, item.URL), false
+				}
 			}
 		}
 		sum := md5.Sum(data)
@@ -2283,6 +2299,7 @@ func applyRestoreEntry(task *Task, entry map[string]any) {
 	task.deleted = int(num(entry["deleted"]))
 	task.nsfwDeleted = int(num(entry["nsfw_deleted"]))
 	task.ocrDeleted = int(num(entry["ocr_deleted"]))
+	task.watermarkCropped = int(num(entry["watermark_cropped"]))
 	if raw, ok := entry["category_counts"].(map[string]any); ok {
 		task.categoryCounts = map[string]int{}
 		for k, v := range raw {

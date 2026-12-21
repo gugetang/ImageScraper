@@ -1,6 +1,6 @@
 package main
 
-// 鉴黄（NSFW 过滤）、OCR 带字删除、自动识别分类上传、随机 ID 文件名。
+// 鉴黄（NSFW 过滤）、OCR 带字删除/边缘水印裁剪、自动识别分类上传、随机 ID 文件名。
 // 四组功能默认全关，配置在 config.json 的 filter 段，系统设置里可改。
 
 import (
@@ -12,8 +12,9 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/draw"
 	"image/jpeg"
-	_ "image/png"
+	"image/png"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -22,6 +23,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -39,6 +41,7 @@ type filterSettings struct {
 	NSFWThreshold      float64
 	OCREnabled         bool
 	OCRMinChars        int
+	WatermarkCrop      bool // 边缘水印自动裁剪（跟随 OCR，默认开）
 	ClassifyEnabled    bool
 	UploadPathTemplate string
 	AIAPIURL           string
@@ -49,22 +52,23 @@ type filterSettings struct {
 
 func defaultFilterMap() map[string]any {
 	return map[string]any{
-		"nsfw_enabled":         false,
-		"nsfw_api_url":         "",
-		"nsfw_threshold":       0.7,
-		"ocr_enabled":          false,
-		"ocr_min_chars":        8,
-		"classify_enabled":     false,
-		"upload_path_template": "",
-		"ai_api_url":           "",
-		"ai_api_key":           "",
-		"ai_model":             "",
-		"random_id_enabled":    false,
+		"nsfw_enabled":           false,
+		"nsfw_api_url":           "",
+		"nsfw_threshold":         0.7,
+		"ocr_enabled":            false,
+		"ocr_min_chars":          8,
+		"watermark_crop_enabled": true,
+		"classify_enabled":       false,
+		"upload_path_template":   "",
+		"ai_api_url":             "",
+		"ai_api_key":             "",
+		"ai_model":               "",
+		"random_id_enabled":      false,
 	}
 }
 
 func parseFilterSettings(m map[string]any) filterSettings {
-	fs := filterSettings{NSFWThreshold: 0.7, OCRMinChars: 8}
+	fs := filterSettings{NSFWThreshold: 0.7, OCRMinChars: 8, WatermarkCrop: true}
 	if m == nil {
 		return fs
 	}
@@ -80,6 +84,9 @@ func parseFilterSettings(m map[string]any) filterSettings {
 		if n := int(num(v)); n >= 1 && n <= 1000 {
 			fs.OCRMinChars = n
 		}
+	}
+	if v, ok := m["watermark_crop_enabled"]; ok {
+		fs.WatermarkCrop = boolOf(v)
 	}
 	fs.ClassifyEnabled = boolOf(m["classify_enabled"])
 	fs.UploadPathTemplate = strings.TrimSpace(str(m["upload_path_template"]))
@@ -207,21 +214,28 @@ func ocrBlocked(count, minChars int) bool {
 // prepareOCRImage jpg/png 先缩到最长边 800 再喂 tesseract（省算力，与原流水线一致）；
 // webp/avif/gif 等标准库解不了的原样返回，tesseract 识别不了时调用方放行
 func prepareOCRImage(data []byte) []byte {
+	out, _, _, _, _ := prepareOCRImageScaled(data)
+	return out
+}
+
+// prepareOCRImageScaled 同 prepareOCRImage，另返回原图与送识别图尺寸，
+// 供把 tesseract 词框坐标按比例还原到原图；解不了/过大时尺寸为 0（坐标不可用）
+func prepareOCRImageScaled(data []byte) (out []byte, origW, origH, prepW, prepH int) {
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
-		return data
+		return data, 0, 0, 0, 0
 	}
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
 	if w <= 0 || h <= 0 || int64(w)*int64(h) > 64<<20 {
-		return data
+		return data, 0, 0, 0, 0
 	}
 	longest := w
 	if h > longest {
 		longest = h
 	}
 	if longest <= 800 {
-		return data
+		return data, w, h, w, h
 	}
 	nw, nh := w*800/longest, h*800/longest
 	if nw < 1 {
@@ -239,27 +253,58 @@ func prepareOCRImage(data []byte) []byte {
 	}
 	var buf bytes.Buffer
 	if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: 80}); err != nil {
-		return data
+		return data, w, h, w, h
 	}
-	return buf.Bytes()
+	return buf.Bytes(), w, h, nw, nh
 }
 
-// ocrCharCount 跑 tesseract 识别并返回有效字数；无 tesseract/超时/失败返回 error（调用方放行）
-func ocrCharCount(ctx context.Context, data []byte) (int, error) {
+// ocrWord tesseract TSV 的一个词框（坐标已还原到原图）
+type ocrWord struct {
+	Text                     string
+	Left, Top, Width, Height int
+	Conf                     float64
+}
+
+// parseOCRTSV 解析 tesseract tsv 输出，只取 level=5 的词行
+func parseOCRTSV(out string) []ocrWord {
+	var words []ocrWord
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Split(strings.TrimRight(line, "\r"), "\t")
+		if len(f) < 12 || f[0] != "5" {
+			continue
+		}
+		text := strings.Join(f[11:], " ")
+		if strings.TrimSpace(text) == "" {
+			continue
+		}
+		atoi := func(s string) int { n, _ := strconv.Atoi(strings.TrimSpace(s)); return n }
+		conf, _ := strconv.ParseFloat(strings.TrimSpace(f[10]), 64)
+		words = append(words, ocrWord{
+			Text: text, Left: atoi(f[6]), Top: atoi(f[7]),
+			Width: atoi(f[8]), Height: atoi(f[9]), Conf: conf,
+		})
+	}
+	return words
+}
+
+// ocrRecognize 跑 tesseract（tsv 输出）返回词框与原图尺寸；
+// 无 tesseract/超时/失败返回 error（调用方放行）
+func ocrRecognize(ctx context.Context, data []byte) ([]ocrWord, int, int, error) {
 	select {
 	case ocrSem <- struct{}{}:
 		defer func() { <-ocrSem }()
 	case <-ctx.Done():
-		return 0, ctx.Err()
+		return nil, 0, 0, ctx.Err()
 	}
 	bin, err := exec.LookPath("tesseract")
 	if err != nil {
-		return 0, fmt.Errorf("未找到 tesseract: %w", err)
+		return nil, 0, 0, fmt.Errorf("未找到 tesseract: %w", err)
 	}
+	prepared, origW, origH, prepW, prepH := prepareOCRImageScaled(data)
 	reqCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(reqCtx, bin, "stdin", "stdout", "-l", "eng+chi_sim", "--psm", "11")
-	cmd.Stdin = bytes.NewReader(prepareOCRImage(data))
+	cmd := exec.CommandContext(reqCtx, bin, "stdin", "stdout", "-l", "eng+chi_sim", "--psm", "11", "tsv")
+	cmd.Stdin = bytes.NewReader(prepared)
 	cmd.Env = append(os.Environ(), "OMP_THREAD_LIMIT=1")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -269,9 +314,147 @@ func ocrCharCount(ctx context.Context, data []byte) (int, error) {
 		if len(msg) > 200 {
 			msg = msg[:200]
 		}
-		return 0, fmt.Errorf("tesseract 失败: %v %s", err, msg)
+		return nil, 0, 0, fmt.Errorf("tesseract 失败: %v %s", err, msg)
 	}
-	return countOCRChars(string(out)), nil
+	words := parseOCRTSV(string(out))
+	if origW > 0 && prepW > 0 && (origW != prepW || origH != prepH) {
+		sx := float64(origW) / float64(prepW)
+		sy := float64(origH) / float64(prepH)
+		for i := range words {
+			words[i].Left = int(float64(words[i].Left) * sx)
+			words[i].Width = int(float64(words[i].Width) * sx)
+			words[i].Top = int(float64(words[i].Top) * sy)
+			words[i].Height = int(float64(words[i].Height) * sy)
+		}
+	}
+	return words, origW, origH, nil
+}
+
+// ocrWordsCharCount 词框有效字数合计（与 countOCRChars 同口径）
+func ocrWordsCharCount(words []ocrWord) int {
+	n := 0
+	for _, w := range words {
+		n += countOCRChars(w.Text)
+	}
+	return n
+}
+
+// ocrCharCount 跑 tesseract 识别并返回有效字数；无 tesseract/超时/失败返回 error（调用方放行）
+func ocrCharCount(ctx context.Context, data []byte) (int, error) {
+	words, _, _, err := ocrRecognize(ctx, data)
+	if err != nil {
+		return 0, err
+	}
+	return ocrWordsCharCount(words), nil
+}
+
+// watermarkCropRect 边缘水印判定：有效文字全部落在边缘带（上/下各 8% 高、
+// 左/右各 8% 宽）内时返回应保留的裁剪矩形（裁到文字框外留 2px 余量）；
+// 字数不足、任一文字在中间区域、或裁剪超限（任一边 >12% / 结果任一边 <原图 70%）返回 false
+func watermarkCropRect(words []ocrWord, w, h, minChars int) (image.Rectangle, bool) {
+	if w <= 0 || h <= 0 || !ocrBlocked(ocrWordsCharCount(words), minChars) {
+		return image.Rectangle{}, false
+	}
+	bandX := float64(w) * 0.08
+	bandY := float64(h) * 0.08
+	cropTop, cropBottom, cropLeft, cropRight := 0, 0, 0, 0
+	for _, word := range words {
+		if countOCRChars(word.Text) == 0 {
+			continue
+		}
+		left, top := word.Left, word.Top
+		right, bottom := left+word.Width, top+word.Height
+		// 候选边：词框整体落在该边边缘带内；选裁剪比例最小的一边
+		type cand struct {
+			side   int // 0上 1下 2左 3右
+			extent int
+			frac   float64
+		}
+		var cands []cand
+		if float64(bottom) <= bandY {
+			cands = append(cands, cand{0, bottom + 2, float64(bottom) / float64(h)})
+		}
+		if float64(top) >= float64(h)-bandY {
+			cands = append(cands, cand{1, h - top + 2, float64(h-top) / float64(h)})
+		}
+		if float64(right) <= bandX {
+			cands = append(cands, cand{2, right + 2, float64(right) / float64(w)})
+		}
+		if float64(left) >= float64(w)-bandX {
+			cands = append(cands, cand{3, w - left + 2, float64(w-left) / float64(w)})
+		}
+		if len(cands) == 0 {
+			return image.Rectangle{}, false // 中间区域有文字，不裁
+		}
+		best := cands[0]
+		for _, c := range cands[1:] {
+			if c.frac < best.frac {
+				best = c
+			}
+		}
+		switch best.side {
+		case 0:
+			if best.extent > cropTop {
+				cropTop = best.extent
+			}
+		case 1:
+			if best.extent > cropBottom {
+				cropBottom = best.extent
+			}
+		case 2:
+			if best.extent > cropLeft {
+				cropLeft = best.extent
+			}
+		case 3:
+			if best.extent > cropRight {
+				cropRight = best.extent
+			}
+		}
+	}
+	if cropTop == 0 && cropBottom == 0 && cropLeft == 0 && cropRight == 0 {
+		return image.Rectangle{}, false
+	}
+	// 安全边界：任一边裁掉超过 12% 不裁，避免误裁主体
+	if float64(cropTop) > float64(h)*0.12 || float64(cropBottom) > float64(h)*0.12 ||
+		float64(cropLeft) > float64(w)*0.12 || float64(cropRight) > float64(w)*0.12 {
+		return image.Rectangle{}, false
+	}
+	rect := image.Rect(cropLeft, cropTop, w-cropRight, h-cropBottom)
+	if rect.Dx() <= 0 || rect.Dy() <= 0 ||
+		float64(rect.Dx()) < float64(w)*0.7 || float64(rect.Dy()) < float64(h)*0.7 {
+		return image.Rectangle{}, false
+	}
+	return rect, true
+}
+
+// cropWatermarkImage 按 rect 裁剪 JPEG/PNG：JPEG 质量 100 重编码，PNG 原样编码；
+// WebP/AVIF/GIF 等标准库解不了的返回 false（调用方走原删除/保留逻辑）
+func cropWatermarkImage(data []byte, rect image.Rectangle) ([]byte, bool) {
+	img, format, err := image.Decode(bytes.NewReader(data))
+	if err != nil || (format != "jpeg" && format != "png") {
+		return nil, false
+	}
+	b := img.Bounds()
+	if int64(b.Dx())*int64(b.Dy()) > 64<<20 {
+		return nil, false
+	}
+	rect = rect.Add(b.Min).Intersect(b)
+	if rect.Dx() <= 0 || rect.Dy() <= 0 {
+		return nil, false
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, rect.Dx(), rect.Dy()))
+	draw.Draw(dst, dst.Bounds(), img, rect.Min, draw.Src)
+	var buf bytes.Buffer
+	if format == "jpeg" {
+		if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: 100}); err != nil {
+			return nil, false
+		}
+	} else {
+		if err := png.Encode(&buf, dst); err != nil {
+			return nil, false
+		}
+	}
+	return buf.Bytes(), true
 }
 
 // ---------------------------------------------------------------- 分类

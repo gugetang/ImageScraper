@@ -402,6 +402,14 @@ func ocrMinCharsOf(flt map[string]any) int {
 	return 8
 }
 
+// watermarkCropEnabledOf 边缘水印自动裁剪默认开：配置里没存过按开回显
+func watermarkCropEnabledOf(flt map[string]any) bool {
+	if v, ok := flt["watermark_crop_enabled"]; ok {
+		return boolOf(v)
+	}
+	return true
+}
+
 // ---------------------------------------------------------------- Telegram
 
 var tgKeyboard = map[string]any{"inline_keyboard": []any{[]any{
@@ -1384,17 +1392,18 @@ func handleGET(w http.ResponseWriter, r *http.Request, path string) {
 				"allowed_user_ids": str(tg["allowed_user_ids"]),
 			},
 			"filter": map[string]any{
-				"nsfw_enabled":         flt["nsfw_enabled"],
-				"nsfw_api_url":         str(flt["nsfw_api_url"]),
-				"nsfw_threshold":       num(flt["nsfw_threshold"]),
-				"ocr_enabled":          flt["ocr_enabled"],
-				"ocr_min_chars":        ocrMinCharsOf(flt),
-				"classify_enabled":     flt["classify_enabled"],
-				"upload_path_template": str(flt["upload_path_template"]),
-				"ai_api_url":           str(flt["ai_api_url"]),
-				"ai_api_key":           map[bool]string{true: "********", false: ""}[str(flt["ai_api_key"]) != ""],
-				"ai_model":             str(flt["ai_model"]),
-				"random_id_enabled":    flt["random_id_enabled"],
+				"nsfw_enabled":           flt["nsfw_enabled"],
+				"nsfw_api_url":           str(flt["nsfw_api_url"]),
+				"nsfw_threshold":         num(flt["nsfw_threshold"]),
+				"ocr_enabled":            flt["ocr_enabled"],
+				"ocr_min_chars":          ocrMinCharsOf(flt),
+				"watermark_crop_enabled": watermarkCropEnabledOf(flt),
+				"classify_enabled":       flt["classify_enabled"],
+				"upload_path_template":   str(flt["upload_path_template"]),
+				"ai_api_url":             str(flt["ai_api_url"]),
+				"ai_api_key":             map[bool]string{true: "********", false: ""}[str(flt["ai_api_key"]) != ""],
+				"ai_model":               str(flt["ai_model"]),
+				"random_id_enabled":      flt["random_id_enabled"],
 			},
 			"config_path": configPath,
 		}
@@ -1943,7 +1952,7 @@ func updateConfig(body map[string]any) (string, bool) {
 		}
 	}
 	if flt, ok := body["filter"].(map[string]any); ok {
-		for _, k := range []string{"nsfw_enabled", "ocr_enabled", "classify_enabled", "random_id_enabled"} {
+		for _, k := range []string{"nsfw_enabled", "ocr_enabled", "watermark_crop_enabled", "classify_enabled", "random_id_enabled"} {
 			if v, has := flt[k].(bool); has {
 				cfg.Filter[k] = v
 			}
@@ -2304,7 +2313,7 @@ func handleTaskControl(w http.ResponseWriter, body map[string]any) {
 		task.ok, task.skipped, task.failed, task.uploaded = 0, 0, 0, 0
 		task.uploadTotal, task.uploadDone, task.uploadFailed, task.uploadSkipped = 0, 0, 0, 0
 		task.deduped, task.deleted, task.retrying = 0, 0, 0
-		task.nsfwDeleted, task.ocrDeleted, task.categoryCounts = 0, 0, nil
+		task.nsfwDeleted, task.ocrDeleted, task.watermarkCropped, task.categoryCounts = 0, 0, 0, nil
 		task.logs, task.urls, task.files, task.current = nil, nil, nil, ""
 		task.pendingItems, task.pendingOrder = nil, nil
 		task.mu.Unlock()
