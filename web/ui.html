@@ -1163,8 +1163,10 @@ tagMode='url';setClassifyMode('tag');renderUrlTags();
 const tagN=urlTagState.tagTotal||items.filter(i=>!i.isPage).length;
 const pagesN=r.results.reduce((a,x)=>a+(x.pages_fetched||0),0);
 const pageErrN=r.results.reduce((a,x)=>a+(x.page_errors||0),0);
+const diagN=k=>r.results.reduce((a,x)=>a+((x.diag||{})[k]||0),0);
+const diagTxt='（入队'+diagN('enqueued')+'，跳过已访'+diagN('visited_skip')+'/分页'+diagN('pagination_skip')+'/首页图集'+diagN('home_album_skip')+'，重定向'+diagN('redirected')+'，无新标签页'+diagN('zero_new_tag_pages')+'）';
 toast(errors.length&&!items.length?'标签提取失败，看标签区提示':
-'提取完成：共 '+Math.max(...r.results.map(x=>x.rounds||1))+' 轮，已采 '+pagesN+' 页'+(pageErrN?'，失败 '+pageErrN+' 页':'')+'，发现标签 '+tagN+' 个，勾选后点「开始采集」只采选中的')}
+'提取完成：共 '+Math.max(...r.results.map(x=>x.rounds||1))+' 轮，已采 '+pagesN+' 页'+(pageErrN?'，失败 '+pageErrN+' 页':'')+'，发现标签 '+tagN+' 个'+diagTxt+'，勾选后点「开始采集」只采选中的')}
 function renderUrlTags(){
 syncCrawlModeLock();
 const box=document.getElementById('urlTags');if(!box)return;

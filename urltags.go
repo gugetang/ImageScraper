@@ -81,8 +81,8 @@ var (
 	anchorOpenRe  = regexp.MustCompile(`(?is)<a\b((?:[^>"']|"[^"]*"|'[^']*')*?)>`)
 	anchorCloseRe = regexp.MustCompile(`(?is)</a\s*>`)
 	imgTagRe      = regexp.MustCompile(`(?is)<img\b([^>]*)>`)
-	stripTagRe = regexp.MustCompile(`(?is)<[^>]*>`)
-	pageNumRe  = regexp.MustCompile(`(?i)^(\d+|第\s*\d+\s*页|page\s*\d+|[<>\x{00ab}\x{00bb}\x{2039}\x{203a}\x{2190}\x{2192}]+)$`)
+	stripTagRe    = regexp.MustCompile(`(?is)<[^>]*>`)
+	pageNumRe     = regexp.MustCompile(`(?i)^(\d+|第\s*\d+\s*页|page\s*\d+|[<>\x{00ab}\x{00bb}\x{2039}\x{203a}\x{2190}\x{2192}]+)$`)
 	// declaredCountRe 名称自带张数：「65张」「共57张」「65幅」「[70P]」「(70P)」。
 	// 只认带量词/括号 P 的数字，避免误取 NO.10986、日期、BOL.102 等编号。
 	declaredCountRe = regexp.MustCompile(`(?i)(?:共\s*)?(\d{1,5})\s*(?:张|幅)|[\[\(（]\s*(\d{1,5})\s*p\s*[\]\)）]`)
@@ -752,14 +752,14 @@ type probeFetchedPage struct {
 
 // fetchProbePage 抓一页（走现有 fetch 通道：SSRF 校验、代理、重定向逐跳校验都不绕过，
 // 并受全局抓取信号量限制）。ctx 为提取总超时，单页再封顶 urlTagsPageTimeout。
-func fetchProbePage(ctx context.Context, proxyStr, rawURL string) probeFetchedPage {
+func fetchProbePage(ctx context.Context, proxyStr, rawURL, referer string) probeFetchedPage {
 	pg := probeFetchedPage{reqURL: rawURL, jsonImgs: -1}
 	release, semErr := globalFetchSem.acquire(ctx)
 	if semErr != nil {
 		pg.err = semErr
 		return pg
 	}
-	data, ctype, finalURL, err := urlTagsFetchFn(ctx, proxyStr, rawURL, "", urlTagsPageTimeout, 0)
+	data, ctype, finalURL, err := urlTagsFetchFn(ctx, proxyStr, rawURL, referer, urlTagsPageTimeout, 0)
 	release()
 	if finalURL == "" {
 		finalURL = rawURL
@@ -896,7 +896,8 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 	seenTagURL := map[string]bool{} // 含超上限未收录的，保证 tag_total 按唯一 URL 计
 	tagTotal := 0
 	truncated := false
-	mergeTags := func(pageTags []urlTag, pageTotal int, pageTruncated bool) {
+	mergeTags := func(pageTags []urlTag, pageTotal int, pageTruncated bool) int {
+		newUnique := 0
 		if pageTruncated {
 			truncated = true
 		}
@@ -918,6 +919,7 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 			}
 			seenTagURL[canonicalTagURLKey(tg.URL)] = true
 			tagTotal++
+			newUnique++
 			if urlTagsMaxTags > 0 && len(merged) >= urlTagsMaxTags {
 				truncated = true
 				continue
@@ -925,6 +927,7 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 			indexByURL[canonicalTagURLKey(tg.URL)] = len(merged)
 			merged = append(merged, tg)
 		}
+		return newUnique
 	}
 
 	// 标签树：任意深度递归，节点按 URL 全树唯一。父级不按首次发现定：
@@ -933,12 +936,17 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 	// 抓完后按 URL 路径层级重挂（rebuildTagTree）：B 级挂 A 级、图集挂最深发现分类。
 	// 分页等非标签页不建节点，其子标签挂到最近的祖先节点下。
 	type probeQueueItem struct {
-		url    string
-		node   *urlTagNode // 本页对应节点（nil=分页等非标签页/起始页未建）
-		attach *urlTagNode // 本页子标签挂载的父节点
-		depth  int         // 节点在树中的层级（根=0）
-		level  int         // BFS 距离（起始页=0，每顺一层网址 +1）
+		url     string
+		referer string      // 发现本页的父页面 URL：抓取带 Referer，像浏览器逐级点进去
+		node    *urlTagNode // 本页对应节点（nil=分页等非标签页/起始页未建）
+		attach  *urlTagNode // 本页子标签挂载的父节点
+		depth   int         // 节点在树中的层级（根=0）
+		level   int         // BFS 距离（起始页=0，每顺一层网址 +1）
 	}
+	// 诊断计数（Lang：提取只剩 209 标签，要看清队列在哪一步停）：
+	// 入队/各原因跳过/重定向/无新标签页，随结果返回并记服务端日志。
+	diag := map[string]int{"enqueued": 1} // 起始页计 1
+	var diagRounds []map[string]int
 	var roots []*urlTagNode
 	nodeByURL := map[string]*urlTagNode{}
 	var nodeOrder []*urlTagNode // 创建顺序（重挂时子节点顺序稳定）
@@ -996,16 +1004,18 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 	// BFS 入队（Lang 逻辑）：提取到网址就记录，再顺网址往下提，
 	// 不只提取填写的网址；相同网址对比去重（canonical 键），
 	// 已记录/已入队/已抓的网址不重复入队，分页归一后不爆炸。
-	enqueue := func(rawURL string, node, attach *urlTagNode, depth, level int) bool {
+	enqueue := func(rawURL, referer string, node, attach *urlTagNode, depth, level int) bool {
 		key := visitedKey(rawURL)
 		if visited[key] {
+			diag["visited_skip"]++
 			if qi, ok := queued[key]; ok && qi.node == nil && node != nil {
 				qi.node, qi.attach = node, node // 已入队待抓：回填节点
 			}
 			return false
 		}
 		visited[key] = true
-		qi := &probeQueueItem{url: rawURL, node: node, attach: attach, depth: depth, level: level}
+		diag["enqueued"]++
+		qi := &probeQueueItem{url: rawURL, referer: referer, node: node, attach: attach, depth: depth, level: level}
 		queue = append(queue, qi)
 		queued[key] = qi
 		return true
@@ -1054,6 +1064,9 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 			break
 		}
 		rounds = level + 1
+		roundDiag := map[string]int{"round": rounds, "batch": len(queue),
+			"enqueued_before": diag["enqueued"], "tags_before": tagTotal, "pages_before": pagesFetched}
+		diagRounds = append(diagRounds, roundDiag)
 		if progress != nil {
 			progress(rounds, pagesFetched, tagTotal) // 第N轮开始：前端显示轮次
 		}
@@ -1076,6 +1089,7 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 						}
 					}
 					if onlyRoot {
+						diag["home_album_skip"]++
 						skippedHomeAlbums[visitedKey(item.url)] = item.node
 						continue
 					}
@@ -1093,20 +1107,32 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 			}
 			return linkPriority(batch[i].url) > linkPriority(batch[j].url)
 		})
-		// 同层并发抓取，结果按队列顺序合并，保证标签顺序稳定
+		// 同层并发抓取，结果按队列顺序合并，保证标签顺序稳定。
+		// 工人池按序取任务：分类页排在详情页前就先抓分类页，
+		// 不让整批 goroutine 抢信号量把顺序打乱（限流时分类页先拿到真实内容）。
 		results := make([]probeFetchedPage, len(batch))
-		sem := make(chan struct{}, urlTagsWorkers)
-		var wg sync.WaitGroup
-		for i, item := range batch {
-			wg.Add(1)
-			go func(i int, pageURL string) {
-				defer wg.Done()
-				sem <- struct{}{}
-				defer func() { <-sem }()
-				results[i] = fetchProbePage(ctx, proxyStr, pageURL)
-			}(i, item.url)
+		{
+			workers := urlTagsWorkers
+			if len(batch) < workers {
+				workers = len(batch)
+			}
+			jobs := make(chan int)
+			var wg sync.WaitGroup
+			for w := 0; w < workers; w++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for i := range jobs {
+						results[i] = fetchProbePage(ctx, proxyStr, batch[i].url, batch[i].referer)
+					}
+				}()
+			}
+			for i := range batch {
+				jobs <- i
+			}
+			close(jobs)
+			wg.Wait()
 		}
-		wg.Wait()
 		for bi, pg := range results {
 			item := batch[bi]
 			if pg.err != nil {
@@ -1126,6 +1152,9 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 				continue
 			}
 			pagesFetched++
+			if level > 0 && !samePagePath(item.url, pg.finalURL) {
+				diag["redirected"]++ // 子页被重定向到别的页（常见回首页）：内容不是本页
+			}
 			visited[visitedKey(pg.finalURL)] = true
 			if level == 0 {
 				out["final_url"] = pg.finalURL
@@ -1235,7 +1264,9 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 			pageTags, pageTotal, pageTruncated := extractURLTagsRaw(pg.htmlText, pg.finalURL)
 			fetchedTags[visitedKey(pg.finalURL)] = fetchedPageTags{tags: pageTags, level: level}
 			fetchedTags[visitedKey(item.url)] = fetchedPageTags{tags: pageTags, level: level}
-			mergeTags(pageTags, pageTotal, pageTruncated)
+			if newTags := mergeTags(pageTags, pageTotal, pageTruncated); newTags == 0 && level > 0 {
+				diag["zero_new_tag_pages"]++ // 抓到了但没带来新网址：空壳/导航页/内容与已见相同
+			}
 			if progress != nil {
 				progress(level+1, pagesFetched, tagTotal)
 			}
@@ -1292,7 +1323,7 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 							delete(skippedHomeAlbums, key)
 							delete(visited, key)
 							delete(queued, key)
-							enqueue(exist.URL, exist, exist, item.depth+1, level+1)
+							enqueue(exist.URL, pg.finalURL, exist, exist, item.depth+1, level+1)
 						}
 						childNodes[key] = exist
 						if qi, ok := queued[key]; ok && qi.node == nil {
@@ -1323,8 +1354,17 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 			// 不依赖 follow-link 过滤是否放行；相同网址去重不重复抓。
 			if depth != depthCurrent {
 				for _, tg := range pageTags {
-					if node := childNodes[visitedKey(tg.URL)]; node != nil {
-						enqueue(tg.URL, node, node, item.depth+1, level+1)
+					// 记录到的网址每个都再提取（Lang 逻辑）：不依赖
+					// attach/childNodes 是否建好，节点缺失也入队，
+					// 否则记录了却不往下提，标签总数停在第一页。
+					node := childNodes[visitedKey(tg.URL)]
+					if node == nil {
+						node = nodeByURL[visitedKey(tg.URL)]
+					}
+					if node != nil {
+						enqueue(tg.URL, pg.finalURL, node, node, item.depth+1, level+1)
+					} else {
+						enqueue(tg.URL, pg.finalURL, nil, attach, item.depth+1, level+1)
 					}
 				}
 			}
@@ -1332,26 +1372,31 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 			// 当前页面 depth=0 不跟任何子链。
 			if depth != depthCurrent {
 				for _, link := range probeFollowLinks(pg.htmlText, pg.finalURL, startHost) {
-					if visited[visitedKey(link)] {
-						continue
-					}
-					// 列表分页归一到分类页本身去重，不单独抓（勾选分类
-					// 采集时程序跟全部分页）；详情分页保留页码。
+					// 列表分页不单独抓（勾选分类采集时程序跟全部分页）；
+					// 详情分页保留页码。分页链接 canonical 键与分类页相同，
+					// 绝不能标 visited——分页先被遇到时会把分类页本身
+					// 误判已访、永不入队（同级网址只提第一个的根因之一）。
 					if isListPaginationURL(link) ||
 						(isPaginationLink(pg.finalURL, link) && !isDetailPageURL(pg.finalURL)) {
-						visited[visitedKey(link)] = true
+						diag["pagination_skip"]++
 						continue
 					}
 					if child, ok := childNodes[visitedKey(link)]; ok {
-						enqueue(link, child, child, item.depth+1, level+1)
+						enqueue(link, pg.finalURL, child, child, item.depth+1, level+1)
 					} else if exist, ok := nodeByURL[visitedKey(link)]; ok {
-						enqueue(link, exist, exist, item.depth+1, level+1)
+						enqueue(link, pg.finalURL, exist, exist, item.depth+1, level+1)
 					} else {
-						enqueue(link, nil, attach, item.depth, level+1)
+						enqueue(link, pg.finalURL, nil, attach, item.depth, level+1)
 					}
 				}
 			}
 		}
+		roundDiag["fetched"] = pagesFetched - roundDiag["pages_before"]
+		roundDiag["new_tags"] = tagTotal - roundDiag["tags_before"]
+		roundDiag["enqueued"] = diag["enqueued"] - roundDiag["enqueued_before"]
+		delete(roundDiag, "enqueued_before")
+		delete(roundDiag, "tags_before")
+		delete(roundDiag, "pages_before")
 		if progress != nil {
 			progress(level+1, pagesFetched, tagTotal)
 		}
@@ -1443,6 +1488,12 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 	out["pages_fetched"] = pagesFetched
 	out["page_errors"] = pageErrors
 	out["rounds"] = rounds
+	out["diag"] = diag
+	out["diag_rounds"] = diagRounds
+	log.Printf("标签提取完成: url=%s rounds=%d pages=%d errors=%d tags=%d enqueued=%d visited_skip=%d pagination_skip=%d home_album_skip=%d redirected=%d zero_new_tag_pages=%d",
+		safeURLForLog(u), rounds, pagesFetched, pageErrors, tagTotal,
+		diag["enqueued"], diag["visited_skip"], diag["pagination_skip"],
+		diag["home_album_skip"], diag["redirected"], diag["zero_new_tag_pages"])
 	return out
 }
 
@@ -1919,7 +1970,7 @@ func runURLTags(proxyStr string, urls []string, depth int, progress func(round, 
 						pages, _ := results[i]["pages_fetched"].(int)
 						tags, _ := results[i]["tag_total"].(int)
 						rounds, _ := results[i]["rounds"].(int)
-					report(i, rounds, pages, tags)
+						report(i, rounds, pages, tags)
 					}
 				}()
 			}

@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -670,10 +672,10 @@ func TestSafeProbeErrForLogRedactsProxyCredentials(t *testing.T) {
 // 逐轮提取：第1轮填写网址，第2轮子链接，第3轮再下级，直到图片页为止
 func TestProbeURLTagsRoundsToImages(t *testing.T) {
 	pages := map[string]string{
-		"https://www.example.com/":        `<a href="/cat/">分类</a>`,
-		"https://www.example.com/cat/":    `<a href="/cat/sub/">子类</a>`,
+		"https://www.example.com/":         `<a href="/cat/">分类</a>`,
+		"https://www.example.com/cat/":     `<a href="/cat/sub/">子类</a>`,
 		"https://www.example.com/cat/sub/": `<a href="/pic/1">图片页一</a><a href="https://other.example.com/x">跨域</a>`,
-		"https://www.example.com/pic/1":   `<img src="/img/a.jpg"><img src="/img/b.jpg">`,
+		"https://www.example.com/pic/1":    `<img src="/img/a.jpg"><img src="/img/b.jpg">`,
 	}
 	old := urlTagsFetchFn
 	t.Cleanup(func() { urlTagsFetchFn = old })
@@ -878,5 +880,170 @@ func TestProbeURLTagsUnclosedAnchorsSiblings(t *testing.T) {
 				t.Fatalf("图集 %s 应挂 %s 下，实际父级 %+v", alb, cat, p)
 			}
 		}
+	}
+}
+
+// 线上形态（2026-12-21）：首页子链提取 3 轮、已采 209 页、标签停在 209，
+// 台湾下 0 图集——子页抓到了却没带来新网址。真实站对无 Referer 的
+// 直达请求常回只有导航的空壳页；逐级提取必须带父页面 Referer，
+// 像浏览器从 1 级网址逐个点进 2 级网址再记录。诊断计数随结果返回，
+// 队列在哪一步停（入队/跳过/重定向/无新标签页）一眼可见。
+func TestProbeURLTagsRefererAndDiag(t *testing.T) {
+	nav := `<div class="nav"><ul><li><a href="/">本站首页</a></li>` +
+		`<li><a href="/album/">女神图集</a><div class="sub"><dl>` +
+		`<dd><a href='/album/t155/'>香港</a></dd><dd><a href='/album/t165/'>台湾</a></dd>` +
+		`</dl></div></li></ul></div>`
+	pages := map[string]string{
+		"https://www.example.com/":       nav + `<h1>秀色女神</h1>`,
+		"https://www.example.com/album/": nav,
+		"https://www.example.com/album/t155/": nav +
+			`<a href="/album/91004"><img src="/thumb/a.jpg" alt="香港图集 40张"></a>`,
+		"https://www.example.com/album/t165/": nav +
+			`<a href="/album/91005"><img src="/thumb/a.jpg" alt="台湾图集甲 50张"></a>` +
+			`<a href="/album/91015"><img src="/thumb/b.jpg" alt="台湾图集乙 28张"></a>`,
+		"https://www.example.com/album/91004": nav + `<h1>香港图集</h1><img src="/i/1.jpg"><img src="/i/2.jpg">`,
+		"https://www.example.com/album/91005": nav + `<h1>台湾图集甲</h1><img src="/i/1.jpg"><img src="/i/2.jpg">`,
+		"https://www.example.com/album/91015": nav + `<h1>台湾图集乙</h1><img src="/i/1.jpg"><img src="/i/2.jpg">`,
+	}
+	old := urlTagsFetchFn
+	t.Cleanup(func() { urlTagsFetchFn = old })
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+		// 无 Referer 直达分类页：只回导航空壳（线上 209 无新标签形态）
+		if referer == "" && strings.Contains(rawURL, "/album/t") {
+			return []byte(nav), "text/html", rawURL, nil
+		}
+		if htmlText, ok := pages[rawURL]; ok {
+			return []byte(htmlText), "text/html", rawURL, nil
+		}
+		return []byte(nav), "text/html", rawURL, nil
+	}
+	out := probeURLTagsDepth("", "https://www.example.com/", -1)
+	byURL := map[string]*urlTagNode{}
+	parentOf := map[string]*urlTagNode{}
+	var walk func(n, p *urlTagNode)
+	walk = func(n, p *urlTagNode) {
+		byURL[n.URL] = n
+		parentOf[n.URL] = p
+		for _, c := range n.Children {
+			walk(c, n)
+		}
+	}
+	walk(out["tree"].([]*urlTagNode)[0], nil)
+	for _, alb := range []string{"https://www.example.com/album/91005", "https://www.example.com/album/91015"} {
+		if byURL[alb] == nil {
+			t.Fatalf("带 Referer 逐级提取应拿到台湾图集 %s，tag_total=%v diag=%v", alb, out["tag_total"], out["diag"])
+		}
+		if p := parentOf[alb]; p == nil || p.URL != "https://www.example.com/album/t165/" {
+			t.Fatalf("台湾图集 %s 应挂台湾下，实际父级 %+v", alb, p)
+		}
+	}
+	diag, ok := out["diag"].(map[string]int)
+	if !ok || diag["enqueued"] < 7 {
+		t.Fatalf("诊断计数应含入队数，实际 diag=%v", out["diag"])
+	}
+	if rounds, ok := out["diag_rounds"].([]map[string]int); !ok || len(rounds) < 3 {
+		t.Fatalf("诊断应含逐轮计数，实际 diag_rounds=%v", out["diag_rounds"])
+	}
+}
+
+// 分页链接先于分类链接被遇到时，绝不能把分类页标 visited：
+// 分页 canonical 键与分类页相同，旧逻辑标 visited 后分类页
+// 永不入队（2 级内只提第一个网址、其余同级整批丢失形态之一）。
+func TestProbeURLTagsPaginationBeforeCategory(t *testing.T) {
+	pages := map[string]string{
+		"https://www.example.com/": `<h1>秀色女神</h1>` +
+			`<a href="/album/t165/?p=2">2</a><a href="/album/t165/">更多</a>` +
+			`<a href="/album/t155/?p=3">3</a><a href="/album/t155/">更多</a>`,
+		"https://www.example.com/album/t165/": `<a href="/album/91005">台湾图集甲 50张</a>`,
+		"https://www.example.com/album/t155/": `<a href="/album/91004">香港图集 40张</a>`,
+		"https://www.example.com/album/91005": `<h1>台湾图集甲</h1><img src="/i/1.jpg"><img src="/i/2.jpg">`,
+		"https://www.example.com/album/91004": `<h1>香港图集</h1><img src="/i/1.jpg"><img src="/i/2.jpg">`,
+	}
+	var mu sync.Mutex
+	fetched := map[string]int{}
+	old := urlTagsFetchFn
+	t.Cleanup(func() { urlTagsFetchFn = old })
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+		mu.Lock()
+		fetched[rawURL]++
+		mu.Unlock()
+		if htmlText, ok := pages[rawURL]; ok {
+			return []byte(htmlText), "text/html", rawURL, nil
+		}
+		return []byte("<html></html>"), "text/html", rawURL, nil
+	}
+	out := probeURLTagsDepth("", "https://www.example.com/", -1)
+	for _, cat := range []string{"https://www.example.com/album/t165/", "https://www.example.com/album/t155/"} {
+		if fetched[cat] == 0 {
+			t.Fatalf("分页先出现时分类页 %s 仍应入队抓取，fetched=%v diag=%v", cat, fetched, out["diag"])
+		}
+	}
+	if diag := out["diag"].(map[string]int); diag["pagination_skip"] < 2 {
+		t.Fatalf("分页跳过应计入诊断，实际 diag=%v", diag)
+	}
+	tags := out["tags"].([]urlTag)
+	found := map[string]bool{}
+	for _, tg := range tags {
+		found[tg.URL] = true
+	}
+	for _, alb := range []string{"https://www.example.com/album/91005", "https://www.example.com/album/91004"} {
+		if !found[alb] {
+			t.Fatalf("分类图集 %s 应被记录，tags=%v", alb, tags)
+		}
+	}
+}
+
+// Lang 逻辑全站形态：先提取 1 级网址记录，1 级内每个网址再逐个
+// 提取记录，逐级下去网址最少上千。60 个同级分类各 24 图集，
+// 记录标签与入队数都应上千，不停在首页一页的 209。
+func TestProbeURLTagsThousandsOfURLs(t *testing.T) {
+	nav := `<div class="nav"><ul><li><a href="/">本站首页</a></li>` +
+		`<li><a href="/album/">女神图集</a><div class="sub"><dl>`
+	for c := 0; c < 60; c++ {
+		nav += fmt.Sprintf(`<dd><a href='/album/t%d/'>分类%d</a></dd>`, 100+c, c)
+	}
+	nav += `</dl></div></li></ul></div>`
+	pages := map[string]string{"https://www.example.com/": nav + `<h1>秀色女神</h1>`}
+	for c := 0; c < 60; c++ {
+		s := nav
+		for i := 0; i < 24; i++ {
+			id := 100000 + c*100 + i
+			s += fmt.Sprintf(`<a href="/album/%d">分类图集%d 50张</a>`, id, id)
+			pages[fmt.Sprintf("https://www.example.com/album/%d", id)] =
+				`<h1>图集</h1><img src="/i/1.jpg"><img src="/i/2.jpg">`
+		}
+		pages[fmt.Sprintf("https://www.example.com/album/t%d/", 100+c)] = s
+	}
+	pages["https://www.example.com/album/"] = nav
+	old := urlTagsFetchFn
+	t.Cleanup(func() { urlTagsFetchFn = old })
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+		if htmlText, ok := pages[rawURL]; ok {
+			return []byte(htmlText), "text/html", rawURL, nil
+		}
+		return []byte(nav), "text/html", rawURL, nil
+	}
+	out := probeURLTagsDepth("", "https://www.example.com/", -1)
+	if total := out["tag_total"].(int); total < 1000 {
+		t.Fatalf("逐级提取记录网址应上千，实际 tag_total=%d diag=%v", total, out["diag"])
+	}
+	if diag := out["diag"].(map[string]int); diag["enqueued"] < 1000 {
+		t.Fatalf("入队网址应上千，实际 diag=%v", diag)
+	}
+	var find func(n *urlTagNode, url string) *urlTagNode
+	find = func(n *urlTagNode, url string) *urlTagNode {
+		if n.URL == url {
+			return n
+		}
+		for _, ch := range n.Children {
+			if r := find(ch, url); r != nil {
+				return r
+			}
+		}
+		return nil
+	}
+	cat := find(out["tree"].([]*urlTagNode)[0], "https://www.example.com/album/t159/")
+	if cat == nil || len(cat.Children) != 24 {
+		t.Fatalf("同级分类 t159 下应有 24 图集，实际 %+v", cat)
 	}
 }

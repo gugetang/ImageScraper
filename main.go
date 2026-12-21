@@ -518,7 +518,11 @@ func fetchCtx(ctx context.Context, proxyStr, rawURL, referer string, timeout tim
 	req.Header.Set("Sec-CH-UA-Platform", `"Windows"`)
 	req.Header.Set("Sec-Fetch-Dest", "document")
 	req.Header.Set("Sec-Fetch-Mode", "navigate")
-	req.Header.Set("Sec-Fetch-Site", "none")
+	secFetchSite := "none"
+	if referer != "" {
+		secFetchSite = "same-origin" // 带 Referer 的站内跳转，与浏览器逐级点击一致
+	}
+	req.Header.Set("Sec-Fetch-Site", secFetchSite)
 	req.Header.Set("Upgrade-Insecure-Requests", "1")
 	if referer != "" {
 		req.Header.Set("Referer", referer)
