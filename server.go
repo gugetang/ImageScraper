@@ -184,12 +184,13 @@ func buildCrawlOpts(body map[string]any) (*crawlOpts, string, string) {
 	opts.ClassifyMode = normalizeClassifyMode(str(body["classify_mode"]))
 	depthRaw, depthPresent := body["depth"]
 	opts.Depth = normalizeDepth(depthRaw, depthPresent)
-	if boolOf(body["selected_only"]) {
-		opts.Depth = depthSelected
+	if boolOf(body["selected_only"]) || opts.Depth == depthSelected {
+		opts.Depth = depthSelected // 选中页面优先于旧 crawl_all
+	} else if opts.CrawlAll {
+		opts.Depth = depthSublink // 旧所有页面 crawl_all=true 并入当前页面+子链
 	}
-	if opts.Depth == depthSelected {
-		opts.CrawlAll = false // 选中页面只采勾选节点，不整站递归
-	}
+	// crawl_all 为兼容字段：子链模式恒 true，当前/选中页面恒 false
+	opts.CrawlAll = opts.Depth == depthSublink
 	opts.RetryCount = int(num(body["retry_count"]))
 	if opts.RetryCount < 0 {
 		opts.RetryCount = 0
@@ -290,7 +291,7 @@ func buildCrawlOpts(body map[string]any) (*crawlOpts, string, string) {
 		opts.Sources = normalizeSources(picked)
 	}
 	opts.Keyword = keyword
-	// crawl_all 现在只表示采集模式「所有页面」（翻页/子链不限制），
+	// crawl_all 是兼容字段，表示采集模式「当前页面+子链」（翻页/子链不限制），
 	// 不能再沿用旧整站模式清掉勾选的分类/关键词。
 	var rawLines []string
 	switch raw := body["urls"].(type) {

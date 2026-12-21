@@ -1328,6 +1328,7 @@ func collectFromURLFetchFound(startURL string, depth, maxPages int, log func(str
 func collectFromURLFetchFoundShared(startURL string, depth, maxPages int, log func(string), task *Task, forcedSub *string,
 	fetchFn func(task *Task, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error),
 	onFound foundFunc, shared *sharedVisitedPages) []imgItem {
+	depth = normalizeDepthValue(depth) // 旧子链1/2/3 并入子链不限深度
 	if shared == nil {
 		shared = newSharedVisitedPages()
 	}
@@ -1399,7 +1400,7 @@ func collectFromURLFetchFoundShared(startURL string, depth, maxPages int, log fu
 		entry, fetch, expand := shared.encounter(p.url, p.level)
 		if !fetch {
 			sharedSkipped++
-			if expand && depth != depthSelected && (depth < 0 || p.level < depth) { // depth=-1 所有页面：无限递归到叶子页；选中页面不展开他人子链
+			if expand && depth == depthSublink { // depth=-1 当前页面+子链：不限深度递归到叶子页；选中页面不展开他人子链
 				if links, ok := shared.waitLinks(entry, task); ok {
 					enqueueLinks(links, p.level+1)
 				}
@@ -1464,7 +1465,7 @@ func collectFromURLFetchFoundShared(startURL string, depth, maxPages int, log fu
 		album := ""
 		if linkPriority(finalURL) == 0 {
 			album = extractAlbumName(htmlText)
-		} else if (depth == 0 && p.level == 0) || depth == depthSelected {
+		} else if (depth == depthCurrent && p.level == 0) || depth == depthSelected {
 			// 当前页面/选中页面模式：优先识别标题名称分组（slug 型详情页
 			// 及其分页也建图集层，列表页不建）
 			album = currentPageAlbumName(finalURL, htmlText)
@@ -1522,7 +1523,7 @@ func collectFromURLFetchFoundShared(startURL string, depth, maxPages int, log fu
 				}
 			}
 			enqueueLinks(pageLinks, p.level+1)
-		} else if depth < 0 || p.level < depth { // depth=-1 无限递归子链的子链，同站共享去重防环
+		} else if depth == depthSublink { // 子链不限深度：递归子链的子链，同站共享去重防环
 			enqueueLinks(childLinks, p.level+1)
 		}
 	}
@@ -1670,7 +1671,7 @@ func commons(task *Task, preset *Category, keyword string, count, minSizeKB, dep
 		q = preset.Query
 	}
 	var results []imgItem
-	// Wikimedia 每批 50 条：所有页面不限批数，深度模式按批数（页数）限
+	// Wikimedia 每批 50 条：子链模式不限批数，当前/选中页面只采第 1 批
 	maxBatch := depthPageLimit(depth) // 0=不限
 	for offset, batch := 0, 0; len(results) < count && (maxBatch <= 0 || batch < maxBatch); batch++ {
 		if task != nil && task.isCancelled() {

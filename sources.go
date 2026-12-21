@@ -51,18 +51,34 @@ func sourceEnabled(sources []string, key string) bool {
 	return false
 }
 
-// 采集模式 depth 哨兵：-1=所有页面，-2=选中页面（标签树勾选节点本身+同图集分页），
-// 0=当前页面，N=当前页面+子链N（最多 N+1 页）。
+// 采集模式 depth 哨兵（Lang 2026-12-21 合并）：
+// 0=当前页面，-1=当前页面+子链（不限深度，递归到底），
+// -2=选中页面（标签树勾选节点本身+同图集分页）。
+// 旧模式兼容映射：所有页面(-1/crawl_all)与当前页面+子链1/2/3(1/2/3)
+// 一律并入当前页面+子链(-1)。
 const (
-	depthAll      = -1
+	depthCurrent  = 0
+	depthSublink  = -1
 	depthSelected = -2
 )
 
-// normalizeDepth 解析采集模式 depth。缺失/非法默认 -1（所有页面）；
-// 旧值 0/1/2/3 直接对应；上限封顶 10。
+// normalizeDepthValue 把内部 depth 归一到三档模式：
+// 正数（旧子链1/2/3 及更大）与小于 -2 的旧值都并入子链不限深度。
+func normalizeDepthValue(d int) int {
+	switch {
+	case d == depthCurrent, d == depthSelected:
+		return d
+	default:
+		return depthSublink
+	}
+}
+
+// normalizeDepth 解析采集模式 depth。缺失/非法默认 -1（当前页面+子链）；
+// 旧值 -1/1/2/3 映射 -1，0 当前页面，-2 选中页面；
+// 字符串模式名（新旧）同样映射。
 func normalizeDepth(v any, present bool) int {
 	if !present || v == nil {
-		return -1
+		return depthSublink
 	}
 	var f float64
 	switch n := v.(type) {
@@ -75,54 +91,50 @@ func normalizeDepth(v any, present bool) int {
 	case json.Number:
 		parsed, err := n.Float64()
 		if err != nil {
-			return -1
+			return depthSublink
 		}
 		f = parsed
 	case string:
+		switch strings.TrimSpace(n) {
+		case "current", "当前页面":
+			return depthCurrent
+		case "selected", "选中页面":
+			return depthSelected
+		case "sublink", "all", "当前页面+子链", "所有页面":
+			return depthSublink
+		}
 		parsed, err := strconv.ParseFloat(strings.TrimSpace(n), 64)
 		if err != nil {
-			return -1
+			return depthSublink
 		}
 		f = parsed
 	default:
-		return -1
+		return depthSublink
 	}
 	if f != float64(int(f)) {
-		return -1
+		return depthSublink
 	}
-	d := int(f)
-	if d < depthSelected {
-		return depthAll
-	}
-	if d > 10 {
-		return 10
-	}
-	return d
+	return normalizeDepthValue(int(f))
 }
 
-// depthPageLimit 关键词数据源翻页上限：全部模式不兜底，
-// 所有页面（depth=-1）返回 0=不限，翻到无新图为止；
-// 当前页面/选中页面只采第 1 页，当前页面+子链N 最多采 N+1 页（深度语义保留）。
+// depthPageLimit 关键词数据源翻页上限：
+// 当前页面+子链（-1，含旧所有页面/子链1~3）返回 0=不限，翻到无新图为止；
+// 当前页面/选中页面只采第 1 页。
 func depthPageLimit(depth int) int {
-	if depth == depthAll {
+	if normalizeDepthValue(depth) == depthSublink {
 		return 0
 	}
-	if depth == depthSelected {
-		return 1
-	}
-	return depth + 1
+	return 1
 }
 
 func depthModeName(depth int) string {
-	switch {
-	case depth == depthSelected:
+	switch normalizeDepthValue(depth) {
+	case depthSelected:
 		return "选中页面"
-	case depth < 0:
-		return "所有页面"
-	case depth == 0:
+	case depthCurrent:
 		return "当前页面"
 	default:
-		return fmt.Sprintf("当前页面+子链%d", depth)
+		return "当前页面+子链"
 	}
 }
 

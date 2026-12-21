@@ -161,7 +161,7 @@ func TestProbeURLTagsDepthLevels(t *testing.T) {
 	if out["image_count"] != 1 {
 		t.Fatalf("起始页图片数应为 1: %+v", out)
 	}
-	// 子链1：跟进一层，合并二层页标签，不到深层
+	// 旧子链1 并入当前页面+子链不限深度：深层标签也到
 	out = probeURLTagsDepth("", "https://example.com/", 1)
 	byURL = tagURLsOf(out)
 	for _, want := range []string{"/cat/a", "/cat/b", "/album/1", "/album/2", "/tag/x"} {
@@ -169,14 +169,14 @@ func TestProbeURLTagsDepthLevels(t *testing.T) {
 			t.Fatalf("depth=1 缺标签 %s: %+v", want, byURL)
 		}
 	}
-	if _, ok := byURL["https://example.com/tag/deep"]; ok {
-		t.Fatalf("depth=1 不应到深层标签: %+v", byURL)
+	if _, ok := byURL["https://example.com/tag/deep"]; !ok {
+		t.Fatalf("旧 depth=1 应映射子链不限深度到深层标签: %+v", byURL)
 	}
 	// 写真被两个分类页引用：合并计数 2
 	if byURL["https://example.com/tag/x"].Count != 2 {
 		t.Fatalf("跨页同 URL 应合并计数: %+v", byURL["https://example.com/tag/x"])
 	}
-	// 子链2：到深层
+	// 旧子链2 同样映射子链不限深度：到深层
 	out = probeURLTagsDepth("", "https://example.com/", 2)
 	byURL = tagURLsOf(out)
 	if _, ok := byURL["https://example.com/tag/deep"]; !ok {
@@ -187,16 +187,16 @@ func TestProbeURLTagsDepthLevels(t *testing.T) {
 	}
 }
 
-func TestProbeURLTagsAllPagesRingAndCrossDomain(t *testing.T) {
+func TestProbeURLTagsSublinkRingAndCrossDomain(t *testing.T) {
 	counts := fakeTagSite(t)
 	out := probeURLTagsDepth("", "https://example.com/", -1)
 	byURL := tagURLsOf(out)
 	if out["error"] != "" || out["timeout"] != false {
-		t.Fatalf("所有页面提取不应报错/超时: %+v", out)
+		t.Fatalf("子链提取不应报错/超时: %+v", out)
 	}
 	for _, want := range []string{"/cat/a", "/album/1", "/tag/deep", "/tag/deep2"} {
 		if _, ok := byURL["https://example.com"+want]; !ok {
-			t.Fatalf("所有页面缺标签 %s: %+v", want, byURL)
+			t.Fatalf("子链缺标签 %s: %+v", want, byURL)
 		}
 	}
 	// 环去重：每页只抓一次
@@ -255,12 +255,16 @@ func TestHandleURLTagsDepthParse(t *testing.T) {
 		handleURLTags(httptest.NewRecorder(), body)
 	}
 	call(map[string]any{"depth": float64(2)})
-	if gotDepth != 2 {
-		t.Fatalf("depth=2 应传 2，实际 %d", gotDepth)
+	if gotDepth != -1 {
+		t.Fatalf("旧 depth=2 应映射子链不限深度 -1，实际 %d", gotDepth)
 	}
 	call(map[string]any{"depth": float64(-1), "crawl_all": true})
 	if gotDepth != -1 {
-		t.Fatalf("所有页面应传 -1，实际 %d", gotDepth)
+		t.Fatalf("旧所有页面应映射子链 -1，实际 %d", gotDepth)
+	}
+	call(map[string]any{"depth": float64(0)})
+	if gotDepth != 0 {
+		t.Fatalf("当前页面应传 0，实际 %d", gotDepth)
 	}
 	call(map[string]any{})
 	if gotDepth != 0 {
@@ -647,10 +651,10 @@ func TestProbeURLTagsUnlimited(t *testing.T) {
 	}
 }
 
-// 线上实测形态（子链2）：图集只在标签页被发现、详情页不在提取深度内未抓到，
-// 名称/锚文本自带张数（65张/57张/[70P]）。数量应优先取名称张数，
-// 不能显示图0/图1；名称无张数且详情未抓到时数量未知（-1，前端不显示）。
-func TestProbeURLTagsAlbumDeclaredCountDepth2(t *testing.T) {
+// 线上实测形态：图集在标签页被发现，名称/锚文本自带张数；
+// 数量应优先取名称张数（65张/57张/[70P]），
+// 不能显示图0/图1；名称无张数且详情自有图为 0 时数量未知（-1，前端不显示）。
+func TestProbeURLTagsAlbumDeclaredCountSublink(t *testing.T) {
 	pages := map[string]string{
 		"https://example.com/":       `<h1>秀色女神</h1><a href="/album/">高清套图</a>`,
 		"https://example.com/album/": `<a href="/album/t1/">爱蜜社</a>`,
@@ -658,7 +662,7 @@ func TestProbeURLTagsAlbumDeclaredCountDepth2(t *testing.T) {
 			`<a href="/album/102">[秀人XIUREN] NO.11027 袁圆 共57张</a>` +
 			`<a href="/album/103" title="[秀人XIUREN] NO.11045 陆萱雅 [70P]"><img src="/thumb_205x308/103.jpg" alt="[秀人XIUREN] NO.11045 陆萱雅"></a>` +
 			`<a href="/album/104">[秀人XIUREN] NO.11110 小童</a>`,
-		// 详情页存在但子链2深度内不应抓到（抓到也只有封面/模板图，自有图为 0/1）
+		// 详情页只有封面/模板图，自有图为 0/1，名称张数仍优先
 		"https://example.com/album/101": `<h1>[秀人XIUREN] NO.10986 小童</h1><img src="/thumb_205x308/x.jpg">`,
 		"https://example.com/album/102": `<h1>[秀人XIUREN] NO.11027 袁圆</h1><img src="/i/only.jpg">`,
 		"https://example.com/album/103": `<h1>[秀人XIUREN] NO.11045 陆萱雅</h1>`,
@@ -690,15 +694,15 @@ func TestProbeURLTagsAlbumDeclaredCountDepth2(t *testing.T) {
 		"https://example.com/album/101": 65,
 		"https://example.com/album/102": 57,
 		"https://example.com/album/103": 70,
-		"https://example.com/album/104": -1, // 无张数、详情未抓：未知不显示 0
+		"https://example.com/album/104": -1, // 无张数、详情自有图 0：未知不显示 0
 	}
 	for u, n := range want {
 		node := byURL[u]
 		if node == nil || node.Kind != "album" || node.ImageCount != n {
 			t.Fatalf("%s 图集数量应为 %d（名称张数优先）: %+v", u, n, node)
 		}
-		if fetched[u] {
-			t.Fatalf("子链2不应抓到图集详情页 %s", u)
+		if !fetched[u] {
+			t.Fatalf("旧 depth=2 映射子链不限深度应抓到图集详情页 %s", u)
 		}
 	}
 	// 详情页抓到但自有图计数为 0/1（图片被排除）时，名称张数仍优先；

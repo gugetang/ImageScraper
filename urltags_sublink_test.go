@@ -9,7 +9,7 @@ import (
 // Lang 截图形态：高清套图页子链2提取，台湾女神分类在
 // 女神图集→地域→台湾 三层后，其图集（50张/28张）没进标签树；
 // 女神情报→美女图片 下的文章子链接也没进树。
-// 规格：子链/所有页面模式下分类页子链接（图集+文章）都进树，带名称张数。
+// 规格：子链模式下分类页子链接（图集+文章）都进树，带名称张数。
 func TestProbeURLTagsCategorySublinksDepth2(t *testing.T) {
 	pages := map[string]string{
 		"https://www.example.com/album/hd/": `<h1>秀色女神</h1>` +
@@ -60,7 +60,7 @@ func TestProbeURLTagsCategorySublinksDepth2(t *testing.T) {
 	byURL, parentOf := collect(out)
 	taiwan := byURL["https://www.example.com/album/taiwan/"]
 	if taiwan == nil {
-		t.Fatalf("子链2应含台湾分类节点: %+v", byURL)
+		t.Fatalf("子链应含台湾分类节点: %+v", byURL)
 	}
 	for u, want := range map[string]int{
 		"https://www.example.com/album/9001": 50,
@@ -68,7 +68,7 @@ func TestProbeURLTagsCategorySublinksDepth2(t *testing.T) {
 	} {
 		node := byURL[u]
 		if node == nil || node.Kind != "album" || node.ImageCount != want {
-			t.Fatalf("子链2台湾图集 %s 应进树带张数 %d: %+v", u, want, node)
+			t.Fatalf("子链台湾图集 %s 应进树带张数 %d: %+v", u, want, node)
 		}
 		if p := parentOf[u]; p != taiwan {
 			t.Fatalf("台湾图集 %s 应挂台湾分类下，实际父级 %+v", u, p)
@@ -77,26 +77,26 @@ func TestProbeURLTagsCategorySublinksDepth2(t *testing.T) {
 	// 美女图片文章子链接进树（图集 chip），带名称张数
 	art := byURL["https://www.example.com/news/51441"]
 	if art == nil || art.Kind != "album" || art.ImageCount != 12 {
-		t.Fatalf("子链2文章子链接应进树带张数 12: %+v", art)
+		t.Fatalf("子链文章子链接应进树带张数 12: %+v", art)
 	}
 	if p := parentOf[art.URL]; p == nil || p.URL != "https://www.example.com/news/pic/" {
 		t.Fatalf("文章应挂美女图片下，实际父级 %+v", p)
 	}
 	if byURL["https://www.example.com/news/51442"] == nil {
-		t.Fatalf("子链2应含第二篇文章子链接: %+v", byURL)
+		t.Fatalf("子链应含第二篇文章子链接: %+v", byURL)
 	}
 
-	// 所有页面：分类下详情抓取回填，名称张数优先，无张数按实际图片数
+	// 子链：分类下详情抓取回填，名称张数优先，无张数按实际图片数
 	out = probeURLTagsDepth("", "https://www.example.com/album/hd/", -1)
 	byURL, _ = collect(out)
 	if art := byURL["https://www.example.com/news/51441"]; art == nil || art.ImageCount != 12 {
-		t.Fatalf("所有页面文章应进树带张数 12: %+v", art)
+		t.Fatalf("子链文章应进树带张数 12: %+v", art)
 	}
 	if art := byURL["https://www.example.com/news/51442"]; art == nil || art.ImageCount != 1 {
-		t.Fatalf("所有页面无张数文章应按实际图片数 1: %+v", art)
+		t.Fatalf("子链无张数文章应按实际图片数 1: %+v", art)
 	}
 	if node := byURL["https://www.example.com/album/9001"]; node == nil || node.ImageCount != 50 {
-		t.Fatalf("所有页面台湾图集应带张数 50: %+v", node)
+		t.Fatalf("子链台湾图集应带张数 50: %+v", node)
 	}
 }
 
@@ -111,9 +111,9 @@ func TestProbeURLTagsHomeDepth2TaiwanAndNew(t *testing.T) {
 		"https://www.example.com/": `<h1>秀色女神</h1>` +
 			`<a href="/album/">女神图集</a><a href="/news/">女神情报</a>` +
 			`<a href="/album/9001"><img src="/thumb_205x308/9001.jpg" alt="台湾图集甲 50张"></a>`,
-		"https://www.example.com/album/":       `<a href="/album/t108/">岛国美女</a>`,
-		"https://www.example.com/news/":        `<a href="/album/new/">最新美女图片</a>`,
-		"https://www.example.com/album/t108/":  `<a href="/album/region/">地域</a>`,
+		"https://www.example.com/album/":      `<a href="/album/t108/">岛国美女</a>`,
+		"https://www.example.com/news/":       `<a href="/album/new/">最新美女图片</a>`,
+		"https://www.example.com/album/t108/": `<a href="/album/region/">地域</a>`,
 		"https://www.example.com/album/region/": `<a href="/album/t165/">台湾</a>` +
 			`<a href="/album/new/">最新美女图片</a>`,
 		"https://www.example.com/album/t165/": `<h1>台湾女神</h1>` +
@@ -160,7 +160,7 @@ func TestProbeURLTagsHomeDepth2TaiwanAndNew(t *testing.T) {
 		t.Fatalf("应含台湾节点: %+v", byURL)
 	}
 	if !fetched[taiwan.URL] {
-		t.Fatalf("子链2应抓到台湾分类页本身，否则其图集子链接进不了树")
+		t.Fatalf("子链应抓到台湾分类页本身，否则其图集子链接进不了树")
 	}
 	for u, want := range map[string]int{
 		"https://www.example.com/album/9001": 50,
@@ -174,15 +174,15 @@ func TestProbeURLTagsHomeDepth2TaiwanAndNew(t *testing.T) {
 			t.Fatalf("台湾图集 %s 应挂台湾下（首页推荐不抢），实际父级 %+v", u, p)
 		}
 	}
-	if fetched["https://www.example.com/album/9002"] {
-		t.Fatalf("子链2不应抓台湾图集详情页 9002")
+	if !fetched["https://www.example.com/album/9002"] {
+		t.Fatalf("子链不限深度应顺网址抓到台湾图集详情页 9002")
 	}
 	newPage := byURL["https://www.example.com/album/new/"]
 	if newPage == nil || newPage.Kind == "album" {
 		t.Fatalf("最新美女图片是列表页，不应判为图集节点: %+v", newPage)
 	}
 	if !fetched[newPage.URL] {
-		t.Fatalf("子链2应抓到最新美女图片页本身")
+		t.Fatalf("子链应抓到最新美女图片页本身")
 	}
 	for u, want := range map[string]int{
 		"https://www.example.com/news/51441": 12,
@@ -244,7 +244,7 @@ func TestProbeURLTagsFetchedBeforeNodeReplay(t *testing.T) {
 // 分类页筛选区单引号链接 /album/t165/ 台湾，列表分页 /album/hd/102/ 与
 // ?p=2。旧逻辑逐个抓详情页再跟推荐链接，子链2 爆炸/被限流，
 // 结果只剩首页约 220 标签、台湾下为空。
-// 规格：详情页叶子不抓、分页不跟，分类页全展开，台湾图集进树带张数。
+// 规格：首页推荐详情不抓、分页不跟，分类页全展开，台湾图集进树带张数。
 func TestProbeURLTagsRealShapeHomeDepth2(t *testing.T) {
 	home := `<h1>秀色女神</h1><a href="/album/">女神图集</a><a href="/album/hd/">高清套图</a>` +
 		`<a href="/album/t108/">岛国美女</a><a href="/girl/">美女大全</a><a href="/news/">女神情报</a>`
@@ -299,8 +299,9 @@ func TestProbeURLTagsRealShapeHomeDepth2(t *testing.T) {
 			t.Fatalf("不应抓列表分页页 %s", u)
 		}
 		// 首页推荐详情（58672+/27000+/51441+ 首页直链）不抓；
-		// 分类下发现的图集（9003 等）深度内可抓回填
+		// 分类下发现的图集/文章（9003/23533/29425 等）子链不限深度可抓回填
 		if isDetailLikeURL(u) && u != "https://www.example.com/album/9003" &&
+			u != "https://www.example.com/album/23533" && u != "https://www.example.com/album/29425" &&
 			u != "https://www.example.com/news/51441" && u != "https://www.example.com/girl/27408" {
 			t.Fatalf("不应抓首页推荐详情页 %s", u)
 		}
@@ -339,7 +340,6 @@ func TestProbeURLTagsRealShapeHomeDepth2(t *testing.T) {
 		t.Fatalf("标签总数应超过首页单页 220，实际 %v", out["tag_total"])
 	}
 }
-
 
 // Lang 层级定义（2026-12-21）：本站首页那行（顶导航）才是 1 级，
 // 点击下拉才是 2 级，2 级下面 3/4/5/6 级，最后套图。
@@ -495,7 +495,7 @@ func TestProbeURLTagsBFSRecordAndFollowDedupe(t *testing.T) {
 			`<a href="https://example.com/album/23533/">米妮甜心 50张</a>` +
 			`<a href="/album/29425">邻家女孩 28张</a>` +
 			`<a href="/album/t165/?p=2">2</a><a href="/album/t165/2/">2</a>`,
-		"https://www.example.com/news/": `<a href="/news/pic/">美女图片</a>`,
+		"https://www.example.com/news/":     `<a href="/news/pic/">美女图片</a>`,
 		"https://www.example.com/news/pic/": `<a href="/news/51441">校花教室自拍 12张</a>`,
 	}
 	fetched := map[string]int{}

@@ -66,19 +66,19 @@ func TestBuildCrawlOptsValidation(t *testing.T) {
 		t.Fatalf("ban_wait 负数应归 0: %v", opts.BanWait)
 	}
 
-	// 采集模式「所有页面」(depth=-1/crawl_all=true) 只放开翻页/子链，
-	// 不能清掉勾选的关键词分类；当前页面与网址+所有页面同样应通过。
+	// 采集模式「当前页面+子链」(depth=-1/crawl_all=true) 只放开翻页/子链，
+	// 不能清掉勾选的关键词分类；当前页面与网址+子链同样应通过。
 	cases := []struct {
 		name string
 		body map[string]any
 	}{
-		{"关键词+所有页面", map[string]any{
+		{"关键词+子链", map[string]any{
 			"categories": []any{"beauty", "scenery"}, "depth": -1, "crawl_all": true,
 		}},
 		{"关键词+当前页面", map[string]any{
 			"categories": []any{"beauty", "scenery"}, "depth": 0, "crawl_all": false,
 		}},
-		{"网址+所有页面", map[string]any{
+		{"网址+子链", map[string]any{
 			"urls": []any{"https://example.com/gallery"}, "depth": -1, "crawl_all": true,
 		}},
 	}
@@ -87,11 +87,11 @@ func TestBuildCrawlOptsValidation(t *testing.T) {
 		if errStr != "" {
 			t.Fatalf("%s 应通过校验: %s", tc.name, errStr)
 		}
-		if tc.name != "网址+所有页面" &&
+		if tc.name != "网址+子链" &&
 			(len(got.Categories) != 2 || got.Categories[0] != "beauty" || got.Categories[1] != "scenery") {
 			t.Fatalf("%s Categories 被清掉或改变: %v", tc.name, got.Categories)
 		}
-		if tc.name == "网址+所有页面" && len(got.URLs) != 1 {
+		if tc.name == "网址+子链" && len(got.URLs) != 1 {
 			t.Fatalf("%s URLs 丢失: %v", tc.name, got.URLs)
 		}
 	}

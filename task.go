@@ -2100,10 +2100,10 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 				found = collectVeilAPI(pageURL, newOpts.Count, task.log, task, onFound)
 			} else {
 				depth := newOpts.Depth
-				if newOpts.CrawlAll || depth == depthAll {
-					depth = depthAll // 所有页面：无限递归到叶子页；选中页面(-2)不外扩
+				if newOpts.CrawlAll || depth == depthSublink {
+					depth = depthSublink // 当前页面+子链：不限深度递归到叶子页；选中页面(-2)不外扩
 				}
-				// 全部模式页数不兜底（0=不限），深度语义保留
+				// 页数不兜底（0=不限），子链不限深度
 				found = collectFromURL(pageURL, depth, 0, task.log, task, forcedSub, onFound, sharedPages)
 			}
 			found = applyForcedURLSub(found, forcedSub)
@@ -2274,18 +2274,18 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 				task.log(fmt.Sprintf("veil API 采集 %s（抽 %d 套）", pageURL, n))
 			}
 			found = collectVeilAPI(pageURL, n, task.log, task, onFound)
-		} else if opts.CrawlAll || opts.Depth == depthAll {
-			task.log(fmt.Sprintf("整站采集 %s（递归该域名下所有后缀链接页面，详情页优先，页数不限、总量不兜底）", pageURL))
+		} else if opts.CrawlAll || opts.Depth == depthSublink {
+			task.log(fmt.Sprintf("当前页面+子链采集 %s（不限深度递归该域名下所有后缀链接页面，详情页优先，页数不限、总量不兜底）", pageURL))
 			if opts.CrawlAll {
 				found = collectGenericOnce(pageURL, host, onFound)
 			}
-			// 所有页面必须采该网址下所有后缀子链接：自适应 API 有结果
+			// 子链模式必须采该网址下所有后缀子链接：自适应 API 有结果
 			// 也不能短路子链接采集（详情页整套图只在子链接里），
 			// 同站共享去重保证全站页面只抓一遍，重复图片全局去重。
-			found = append(found, collectFromURL(pageURL, depthAll, 0, task.log, task, forcedSub, onFound, sharedPages)...)
+			found = append(found, collectFromURL(pageURL, depthSublink, 0, task.log, task, forcedSub, onFound, sharedPages)...)
 		} else {
 			task.log("采集 " + pageURL)
-			found = collectFromURL(pageURL, opts.Depth, 0, task.log, task, forcedSub, onFound, sharedPages) // 页数不兜底，深度语义保留
+			found = collectFromURL(pageURL, opts.Depth, 0, task.log, task, forcedSub, onFound, sharedPages) // 页数不兜底
 		}
 		found = applyForcedURLSub(found, forcedSub)
 		// 每个网址采完立即合并计数并落盘断点（已采网址+已发现清单），

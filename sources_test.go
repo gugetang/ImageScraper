@@ -146,18 +146,25 @@ func TestBuildCrawlOptsSources(t *testing.T) {
 	}
 }
 
-// 采集模式 depth：解析、翻页上限、模式名；重试次数缺失默认 0
+// 采集模式三档：当前页面/当前页面+子链(默认,不限深度)/选中页面；旧值映射
 func TestDepthMode(t *testing.T) {
 	cases := []struct {
 		body map[string]any
 		want int
 	}{
-		{map[string]any{"categories": []any{"scenery"}}, -1}, // 缺失=所有页面
+		{map[string]any{"categories": []any{"scenery"}}, -1}, // 缺失=默认当前页面+子链
 		{map[string]any{"categories": []any{"scenery"}, "depth": float64(-1)}, -1},
 		{map[string]any{"categories": []any{"scenery"}, "depth": float64(0)}, 0},
-		{map[string]any{"categories": []any{"scenery"}, "depth": float64(3)}, 3},
-		{map[string]any{"categories": []any{"scenery"}, "depth": float64(99)}, 10}, // 封顶
-		{map[string]any{"categories": []any{"scenery"}, "depth": "bogus"}, -1},     // 非法=所有页面
+		{map[string]any{"categories": []any{"scenery"}, "depth": float64(1)}, -1},                     // 旧子链1并入子链不限深度
+		{map[string]any{"categories": []any{"scenery"}, "depth": float64(2)}, -1},                     // 旧子链2
+		{map[string]any{"categories": []any{"scenery"}, "depth": float64(3)}, -1},                     // 旧子链3
+		{map[string]any{"categories": []any{"scenery"}, "depth": float64(99)}, -1},                    // 旧大深度并入子链
+		{map[string]any{"categories": []any{"scenery"}, "depth": float64(-2), "crawl_all": true}, -2}, // 选中优先
+		{map[string]any{"categories": []any{"scenery"}, "depth": float64(0), "crawl_all": true}, -1},  // 旧所有页面
+		{map[string]any{"categories": []any{"scenery"}, "depth": "all"}, -1},
+		{map[string]any{"categories": []any{"scenery"}, "depth": "sublink"}, -1},
+		{map[string]any{"categories": []any{"scenery"}, "depth": "selected"}, -2},
+		{map[string]any{"categories": []any{"scenery"}, "depth": "bogus"}, -1}, // 非法=默认子链
 		{map[string]any{"categories": []any{"scenery"}, "depth": float64(-5)}, -1},
 	}
 	for i, c := range cases {
@@ -173,16 +180,16 @@ func TestDepthMode(t *testing.T) {
 		}
 	}
 	if depthPageLimit(-1) != 0 || depthPageLimit(0) != 1 ||
-		depthPageLimit(1) != 2 || depthPageLimit(3) != 4 {
+		depthPageLimit(1) != 0 || depthPageLimit(3) != 0 || depthPageLimit(-2) != 1 {
 		t.Error("depthPageLimit 逻辑错误")
 	}
-	if depthModeName(-1) != "所有页面" || depthModeName(0) != "当前页面" ||
-		depthModeName(2) != "当前页面+子链2" {
+	if depthModeName(-1) != "当前页面+子链" || depthModeName(0) != "当前页面" ||
+		depthModeName(2) != "当前页面+子链" || depthModeName(-2) != "选中页面" {
 		t.Error("depthModeName 错误")
 	}
 }
 
-// 当前页面模式只翻 1 页；+子链1 最多 2 页（每词数量未凑够也停）
+// 当前页面模式只翻 1 页；子链不限深度翻页（本夹具第 2 页全重复才停）
 func TestCollectDepthPageLimit(t *testing.T) {
 	old := taskFetchFn
 	defer func() { taskFetchFn = old }()
@@ -199,6 +206,6 @@ func TestCollectDepthPageLimit(t *testing.T) {
 	requested = nil
 	collectFromCategory(nil, nil, "cat", "", 100, 0, 1, log, nil, nil, []string{"bing"})
 	if len(requested) != 2 {
-		t.Errorf("当前页面+子链1 应最多请求 2 页, got %d %v", len(requested), requested)
+		t.Errorf("旧子链1并入子链不限深度应翻到重复页才停（2 页）, got %d %v", len(requested), requested)
 	}
 }

@@ -153,9 +153,9 @@ func TestSharedVisitedDifferentHosts(t *testing.T) {
 	}
 }
 
-// 深度受限：页面先被深层路径认领（子链未展开），后作为浅层起点遇到时
-// 用保留的子链接展开，不重抓也不丢子链。
-func TestSharedVisitedShallowExpand(t *testing.T) {
+// 旧子链1 映射子链不限深度 + 同站共享去重：一次采到底，
+// 同一页面后作为起点遇到时不重抓、不重复返回。
+func TestSharedVisitedLegacyDepthUnlimitedDedupe(t *testing.T) {
 	pages := map[string]string{
 		"https://example.com/a":           `<html><body><a href="/b">B</a></body></html>`,
 		"https://example.com/b":           `<html><body><img src="/img/b.jpg"><a href="/album/58672">图集</a></body></html>`,
@@ -172,32 +172,30 @@ func TestSharedVisitedShallowExpand(t *testing.T) {
 	}
 	shared := newSharedVisitedPages()
 	log := func(m string) {}
-	// 子链1：a(0) -> b(1，边界，详情页不展开)
+	// 旧子链1 并入子链不限深度：a -> b -> 详情页一次采到底
 	first := collectFromURLFetchFoundShared("https://example.com/a", 1, 0, log, nil, nil, fetchFn, nil, shared)
+	foundFirst := false
 	for _, it := range first {
 		if it.URL == "https://example.com/img/a.jpg" {
-			t.Fatalf("深度1首采不应展开到详情页: %+v", first)
+			foundFirst = true
 		}
 	}
-	// b 作为起点（层级0）再采：b 不重抓，但其子链应展开到详情页
+	if !foundFirst {
+		t.Fatalf("旧 depth=1 应映射子链不限深度展开到详情页: %+v", first)
+	}
+	// b 作为起点再采：共享去重，b 与详情页都不重抓
 	second := collectFromURLFetchFoundShared("https://example.com/b", 1, 0, log, nil, nil, fetchFn, nil, shared)
-	found := false
-	for _, it := range second {
-		if it.URL == "https://example.com/img/a.jpg" {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("浅层展开应发现详情页图片，实际 %+v", second)
+	if len(second) != 0 {
+		t.Fatalf("共享去重后不应重复返回图片，实际 %+v", second)
 	}
 	if fetches["https://example.com/b"] != 1 || fetches["https://example.com/album/58672"] != 1 {
 		t.Fatalf("b 与详情页各只抓一次，实际 %v", fetches)
 	}
 }
 
-// 所有页面 depth=-1：子链的子链无限递归到叶子页（超过旧 999 层封顶），
+// 当前页面+子链 depth=-1：子链的子链不限深度递归到叶子页（超过旧 999 层封顶），
 // 环链接靠同站去重不死循环。
-func TestCrawlAllInfiniteRecursionToLeaf(t *testing.T) {
+func TestSublinkInfiniteRecursionToLeaf(t *testing.T) {
 	const n = 1100
 	fetchFn := func(task *Task, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
 		var idx int
@@ -217,9 +215,9 @@ func TestCrawlAllInfiniteRecursionToLeaf(t *testing.T) {
 	}
 }
 
-// 端到端：所有页面（depth=-1/crawl_all）选中标签网址，子链接详情页
+// 端到端：当前页面+子链（depth=-1/crawl_all）选中标签网址，子链接详情页
 // 整套图必须采到；自适应 API 有结果也不能短路子链接；同站详情页只抓一次。
-func TestCrawlAllTagURLsCollectSublinks(t *testing.T) {
+func TestSublinkTagURLsCollectSublinks(t *testing.T) {
 	dir := t.TempDir()
 	oldCfg, oldPath, oldFetch := cfg, configPath, taskFetchFn
 	cfgMu.Lock()
@@ -289,7 +287,7 @@ func TestCrawlAllTagURLsCollectSublinks(t *testing.T) {
 		t.Fatal(errStr)
 	}
 	if opts.Depth != -1 || !opts.CrawlAll {
-		t.Fatalf("所有页面 depth 应为 -1 且 crawl_all=true，实际 depth=%d crawlAll=%v", opts.Depth, opts.CrawlAll)
+		t.Fatalf("子链 depth 应为 -1 且 crawl_all=true，实际 depth=%d crawlAll=%v", opts.Depth, opts.CrawlAll)
 	}
 	task := newTask("xsnvshen-tags")
 	runCrawlTask(task, opts)

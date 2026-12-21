@@ -394,11 +394,8 @@ label{margin:6px 0 2px}
     <div class="row">
       <div style="flex:0 0 auto;min-width:0"><label class="check" style="margin-top:22px"><input type="checkbox" id="proxyOn"> 使用代理</label></div>
       <div><label>采集模式</label><select id="crawlMode">
-        <option value="all" selected>所有页面</option>
         <option value="0">当前页面</option>
-        <option value="1">当前页面+子链1</option>
-        <option value="2">当前页面+子链2</option>
-        <option value="3">当前页面+子链3</option>
+        <option value="sublink" selected>当前页面+子链</option>
         <option value="selected">选中页面</option></select></div>
       <div><label>重试次数（0=不重试）</label><input id="retryCount" type="number" value="0" min="0" max="50"></div>
       <div><label>封禁等待（0=不等）</label><input id="banWait" type="number" value="30" min="0" max="86400"></div>
@@ -836,12 +833,14 @@ return sec>0&&cnt>0?sec+'s/'+cnt+'次':''}
 function setFreq(v){const m=String(v||'').match(/^\s*(\d+(?:\.\d+)?)\s*s?\s*\/\s*(\d+)\s*(?:次)?\s*$/);
 document.getElementById('freqSec').value=m?m[1]:0;
 document.getElementById('freqCount').value=m?m[2]:0}
-// 采集模式四档：all=所有页面(-1) / 0=当前页面 / 1~3=当前页面+子链N / selected=选中页面(-2，标签树勾选节点)
-function crawlModeDepth(){const v=document.getElementById('crawlMode').value;
-return v==='all'?-1:(v==='selected'?-2:+v)}
+// 采集模式三档（默认当前页面+子链）：0=当前页面 / sublink=当前页面+子链不限深度(-1) /
+// selected=选中页面(-2，标签树勾选节点)。旧值 all/1/2/3 一律映射 sublink。
+function normalizeCrawlModeValue(v){return v==='selected'?'selected':(String(v)==='0'?'0':'sublink')}
+function crawlModeDepth(){const v=normalizeCrawlModeValue(document.getElementById('crawlMode').value);
+return v==='sublink'?-1:(v==='selected'?-2:0)}
 function crawlModeFromDepth(d,crawlAll){if(+d===-2)return 'selected';
-if(crawlAll||d===undefined||d===null||+d===-1)return 'all';
-return String(Math.min(3,Math.max(0,+d||0)))}
+if(crawlAll||d===undefined||d===null||+d!==0)return 'sublink';
+return '0'}
 function applyPrefs(p){
 if(Array.isArray(p.categories))curCats=new Set(p.categories);
 if(Array.isArray(p.sources))curSources=new Set(p.sources.filter(k=>SRC_DEFS.some(s=>s[0]===k)));
@@ -871,7 +870,7 @@ maxsize:document.getElementById('maxsize').value,
 maxsize_unit:document.getElementById('maxsizeUnit').value,
 ext:pickedRes('extPick').join(','),
 resolutions:pickedRes('resPick'),
-crawl_all:document.getElementById('crawlMode').value==='all',
+crawl_all:normalizeCrawlModeValue(document.getElementById('crawlMode').value)==='sublink',
 url_parallel:true,
 retry_count:+document.getElementById('retryCount').value||0,
 freq:freqValue(),
@@ -922,7 +921,7 @@ min_size_kb:minSizeKb('minsize','minsizeUnit'),
 max_size_kb:minSizeKb('maxsize','maxsizeUnit'),
 resolutions:pickedRes('resPick'),
 ext:pickedRes('extPick').join(','),
-crawl_all:document.getElementById('crawlMode').value==='all',
+crawl_all:normalizeCrawlModeValue(document.getElementById('crawlMode').value)==='sublink',
 orientations:pickedRes('orientPick'),
 interval:0,
 url_parallel:true,
@@ -950,7 +949,7 @@ if(crawlLocked)return;
 if(isAutoUrlBox()){toast('网址框是自动填入的搜索网址，采集直接按关键词+数据源进行；填自己的网址后可提取标签');return}
 const urls=typedUrls();
 if(!urls.length){toast('请先填网址，再提取标签');return}
-if(urlTagState&&!urlTagState.stale&&sameUrlList(urls,urlTagState.source)&&urlTagState.mode===document.getElementById('crawlMode').value){
+if(urlTagState&&!urlTagState.stale&&sameUrlList(urls,urlTagState.source)&&normalizeCrawlModeValue(urlTagState.mode)===normalizeCrawlModeValue(document.getElementById('crawlMode').value)){
 tagMode='url';setClassifyMode('tag');renderUrlTags();return} // 已提取且网址未改，直接切回标签态不重抓
 await probeUrlTags(urls)}
 const TAG_INLINE=24; // 内联固定显示24个, 超过弹窗展开全部
@@ -1130,9 +1129,9 @@ function sameUrlList(a,b){return a.length===b.length&&a.every((v,i)=>v===b[i])}
 async function probeUrlTags(urls){
 const btn=document.getElementById('extractBtn');const old=btn.textContent;
 btn.disabled=true;btn.textContent='提取中…';
-const mode=document.getElementById('crawlMode').value;
-// 异步提取+轮询进度：所有页面递归提取是长任务，同步请求会被反向代理超时 504 掐断
-let r=await api('/api/url-tags',{urls:urls,depth:mode==='all'||mode==='selected'?-1:+mode,crawl_all:mode==='all',async:true,
+const mode=normalizeCrawlModeValue(document.getElementById('crawlMode').value);
+// 异步提取+轮询进度：子链不限深度递归提取是长任务，同步请求会被反向代理超时 504 掐断
+let r=await api('/api/url-tags',{urls:urls,depth:mode==='0'?0:-1,crawl_all:mode==='sublink',async:true,
 proxy:document.getElementById('proxyOn').checked?'__config__':''});
 if(r&&r.job_id&&!Array.isArray(r.results)){
 let fails=0;
@@ -1249,7 +1248,7 @@ const set=(i,v)=>{document.getElementById(i).value=v};
 set('url','');set('count','0');classifyMode='keyword';renderClassifyMode();
 set('minsize','0');set('minsizeUnit','KB');
 set('maxsize','0');set('maxsizeUnit','MB');
-set('crawlMode','all');set('retryCount','0');
+set('crawlMode','sublink');set('retryCount','0');
 set('banWait','30');set('freqSec','0');set('freqCount','0');
 document.getElementById('proxyOn').checked=false;
 document.querySelectorAll('.extPick,.resPick,.orientPick')
@@ -1380,11 +1379,11 @@ function saveActivePage(){if(selectedTaskId||!activePageId)return;
 const pg=defaultPages.find(x=>x.id===activePageId);if(!pg)return;
 pg.snap=snapshotForm();persistPages()}
 function applySnapshot(snap){if(!snap)return;
-document.getElementById('crawlMode').value='all';
+document.getElementById('crawlMode').value='sublink';
 Object.entries(snap.fields||{}).forEach(([id,v])=>{const el=document.getElementById(id);
-if(!el)return;if(el.type==='checkbox')el.checked=!!v;else el.value=v});
+if(!el)return;if(el.type==='checkbox')el.checked=!!v;else el.value=id==='crawlMode'?normalizeCrawlModeValue(v):v});
 if(snap.fields&&snap.fields.depth!==undefined&&snap.fields.crawlMode===undefined)
-document.getElementById('crawlMode').value=snap.fields.depth==='selected'?'selected':crawlModeFromDepth(snap.fields.depth,snap.fields.depth==='all');
+document.getElementById('crawlMode').value=snap.fields.depth==='selected'?'selected':crawlModeFromDepth(snap.fields.depth,snap.fields.depth==='all'||snap.fields.depth==='sublink');
 if(snap.fields&&snap.fields.freq!==undefined&&snap.fields.freqSec===undefined)setFreq(snap.fields.freq);
 ['extPick','resPick','orientPick'].forEach(c=>
 document.querySelectorAll('.'+c).forEach(x=>x.checked=((snap.picks||{})[c]||[]).includes(x.value)));

@@ -1,7 +1,7 @@
 package main
 
 // 网址标签提取：按采集模式抓页面，提取同站子链接（链接文字作标签名），供前端勾选后添加任务。
-// 当前页面只抓本页；子链1/2/3 跟进对应层数；所有页面递归跟进同域名子链（去重防环），
+// 当前页面只抓本页；当前页面+子链不限深度递归跟进同域名子链（去重防环），
 // 各页标签合并去重返回。未选中的标签不进任务 urls，采集时不访问。
 
 import (
@@ -794,8 +794,9 @@ func probeFollowLinks(htmlText, pageURL, startHost string) []string {
 	return out
 }
 
-// probeURLTagsDepth 按采集模式提取标签：depth=0 只当前页，1/2/3 跟进对应层数子链，
-// depth<0 所有页面递归跟进同域名子链到叶子（visited 去重防环）。
+// probeURLTagsDepth 按采集模式提取标签：depth=0 只当前页，
+// depth=-1 当前页面+子链不限深度递归同域名子链到叶子（visited 去重防环）；
+// 旧 depth=1/2/3 与选中页面(-2)提取都映射为子链不限深度建树。
 // 各页标签按 URL 合并去重（同 URL 计数累加），同名不同 URL 统一加路径区分；
 // 返回上限 urlTagsMaxTags，超限或总超时都置 truncated（超时另置 timeout），
 // 返回已提取部分，不静默。image_count 只数起始页（与旧口径一致）。
@@ -806,6 +807,10 @@ func probeURLTagsDepth(proxyStr, rawURL string, depth int) map[string]any {
 // probeURLTagsDepthProgress 同 probeURLTagsDepth，progress 非空时每处理完一页
 // 回报累计已采页数/标签总数（异步提取任务的进度显示用）。
 func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func(pagesFetched, tagTotal int)) map[string]any {
+	depth = normalizeDepthValue(depth)
+	if depth == depthSelected {
+		depth = depthSublink // 选中页面提取：不限深度建树供勾选
+	}
 	out := map[string]any{
 		"url": rawURL, "final_url": "", "image_count": 0,
 		"tags": []urlTag{}, "tree": []*urlTagNode{}, "tag_total": 0, "truncated": false, "timeout": false,
@@ -980,14 +985,7 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 	pagesFetched, pageErrors := 0, 0
 	timedOut := false
 	for level := 0; len(queue) > 0; level++ {
-		// 子链模式深度外继续抓分类/标签节点页，直到分类树展开完：
-		// 分类层级常比子链层数深得多（首页→女神图集→岛国美女→地域
-		// →台湾，台湾节点在深度外才被发现，只多抓一层时台湾页本身
-		// 永不抓取，其图集子链接进不了树，实测右侧无图集标签）。
-		// 深度外只抓分类/标签节点页，不抓图集/文章详情页（靠名称
-		// 张数显示数量），也不抓分页/导航等非节点页（防列表分页爆炸）。
-		extraCategoryLevel := depth >= 1 && level > depth
-		if depth == 0 && level > 0 {
+		if depth == depthCurrent && level > 0 {
 			break
 		}
 		if ctx.Err() != nil {
@@ -996,11 +994,10 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 		}
 		batch := queue
 		queue = nil
-		// BFS 逐项决定抓不抓，不整批中断队列：一项不抓（首页推荐图集
-		// 叶子、深度外图集/非节点页）不影响同层/下层分类页继续往下提。
-		// 分类/标签页在子链深度外继续展开直到分类树提完（台湾在
-		// 首页→女神图集→地域→台湾，深度外才发现，台湾页本身必须抓，
-		// 其图集子链接才进树）；图集是叶子，深度内/所有页面才抓详情。
+		// BFS 逐项决定抓不抓，不整批中断队列：首页推荐图集叶子不抓，
+		// 不影响同层/下层分类页继续往下提；子链不限深度，顺网址
+		// 逐级往下提到底（台湾在首页→女神图集→地域→台湾，台湾页
+		// 本身必须抓，其图集子链接才进树）。
 		{
 			kept := batch[:0]
 			for _, item := range batch {
@@ -1017,9 +1014,6 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 						skippedHomeAlbums[visitedKey(item.url)] = item.node
 						continue
 					}
-				}
-				if extraCategoryLevel && (item.node == nil || item.node.Kind == "album" || isDetailLikeURL(item.url)) {
-					continue
 				}
 				kept = append(kept, item)
 			}
@@ -1219,7 +1213,7 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 						}
 						recordTagDiscovery(tg, exist)
 						if _, skipped := skippedHomeAlbums[key]; skipped &&
-							len(roots) > 0 && attach != roots[0] && attach.Kind != "album" && depth != 0 {
+							len(roots) > 0 && attach != roots[0] && attach.Kind != "album" && depth != depthCurrent {
 							delete(skippedHomeAlbums, key)
 							delete(visited, key)
 							delete(queued, key)
@@ -1252,7 +1246,7 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 			// 记录即入队：本页提取到的每个网址都顺着往下提一层
 			//（分类页和图集都入队，图集抓不抓由 BFS 逐项过滤决定），
 			// 不依赖 follow-link 过滤是否放行；相同网址去重不重复抓。
-			if depth != 0 {
+			if depth != depthCurrent {
 				for _, tg := range pageTags {
 					if node := childNodes[visitedKey(tg.URL)]; node != nil {
 						enqueue(tg.URL, node, node, item.depth+1, level+1)
@@ -1261,7 +1255,7 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 			}
 			// 非标签链接（分页/导航等）也入队到达更深层，子标签挂祖先；
 			// 当前页面 depth=0 不跟任何子链。
-			if depth != 0 {
+			if depth != depthCurrent {
 				for _, link := range probeFollowLinks(pg.htmlText, pg.finalURL, startHost) {
 					if visited[visitedKey(link)] {
 						continue
@@ -1288,7 +1282,7 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 		}
 		if urlTagsMaxTags > 0 && nodeCount >= urlTagsMaxTags && len(merged) >= urlTagsMaxTags && len(queue) > 0 {
 			// 树节点与平铺标签都已达返回上限：再抓也只是计数，提前停并以截断明示，
-			// 避免所有页面模式对大站白抓到总超时（结果本就是已提取部分）
+			// 避免子链模式对大站白抓到总超时（结果本就是已提取部分）
 			truncated = true
 			break
 		}
@@ -1705,10 +1699,10 @@ func rebuildTagTree(roots, order []*urlTagNode, discovery map[*urlTagNode][]disc
 // probeURLTagsFn 可替换的抓取入口（测试注入，避免真实网络）
 var probeURLTagsFn = probeURLTagsDepth
 
-// handleURLTags POST /api/url-tags {urls:[...], proxy:"__config__"|"", depth:-2|-1|0|1|2|3, crawl_all:bool}
-// depth 按采集模式：-1/ crawl_all=所有页面递归子链，0=当前页面，1~3=子链层数；
-// -2=选中页面：提取按所有页面递归建树供勾选（采集时只采勾选节点）。
-// 未传 depth 的旧前端保持只抓当前页。
+// handleURLTags POST /api/url-tags {urls:[...], proxy:"__config__"|"", depth:-2|-1|0, crawl_all:bool}
+// depth 按采集模式：-1/旧 crawl_all/旧 1~3=当前页面+子链不限深度，0=当前页面；
+// -2=选中页面：提取按子链不限深度建树供勾选（采集时只采勾选节点）。
+// 未传 depth 且无 crawl_all 的旧前端保持只抓当前页。
 
 // 鉴权/CSRF/JSON 校验由 handle/handlePOST 统一处理（与其它 api 一致）。
 func handleURLTags(w http.ResponseWriter, body map[string]any) {
@@ -1735,13 +1729,13 @@ func handleURLTags(w http.ResponseWriter, body map[string]any) {
 		sendJSON(w, map[string]any{"error": "请先填网址"}, 400)
 		return
 	}
-	depth := 0
-	if boolOf(body["crawl_all"]) {
-		depth = depthAll
+	depth := depthCurrent
+	if boolOf(body["crawl_all"]) || boolOf(body["selected_only"]) {
+		depth = depthSublink
 	} else if rawDepth, ok := body["depth"]; ok {
 		depth = normalizeDepth(rawDepth, true)
 		if depth == depthSelected {
-			depth = depthAll // 选中页面提取标签：递归建树供勾选
+			depth = depthSublink // 选中页面提取标签：不限深度建树供勾选
 		}
 	}
 	proxyStr := str(body["proxy"])
@@ -1752,7 +1746,7 @@ func handleURLTags(w http.ResponseWriter, body map[string]any) {
 	}
 	if boolOf(body["async"]) {
 		// 异步提取：立即返回 job_id，前端轮询 /api/url-tags/status 看进度。
-		// 所有页面递归提取可能远超反向代理超时，同步长请求会被代理 504 掐断，
+		// 子链不限深度递归提取可能远超反向代理超时，同步长请求会被代理 504 掐断，
 		// 超时返回已提取部分的逻辑根本没机会生效——异步后单次请求都是短请求。
 		job := startURLTagsJob(proxyStr, urls, depth)
 		sendJSON(w, map[string]any{"ok": true, "job_id": job.id, "status": "running"}, 200)

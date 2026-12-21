@@ -49,7 +49,7 @@ func TestPaginationLink(t *testing.T) {
 	}
 }
 
-// depth=-2/selected_only 解析为选中页面且不整站；提取标签时按所有页面递归建树
+// depth=-2/selected_only 解析为选中页面且不整站；提取标签时按子链不限深度递归建树
 func TestSelectedModeParse(t *testing.T) {
 	opts, _, errStr := buildCrawlOpts(map[string]any{
 		"urls": []any{"https://example.com/album/1"}, "depth": float64(-2), "crawl_all": true,
@@ -77,7 +77,7 @@ func TestSelectedModeParse(t *testing.T) {
 	handleURLTags(httptest.NewRecorder(), map[string]any{
 		"urls": []any{"https://example.com/"}, "depth": float64(-2),
 	})
-	if gotDepth != depthAll {
-		t.Fatalf("选中页面提取标签应按所有页面递归（depth=-1），实际 %d", gotDepth)
+	if gotDepth != depthSublink {
+		t.Fatalf("选中页面提取标签应按子链不限深度递归（depth=-1），实际 %d", gotDepth)
 	}
 }
