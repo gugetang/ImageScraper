@@ -86,7 +86,6 @@ func parseFreq(v any) (float64, int) {
 	return window, count
 }
 
-const maxTaskURLs = 1100 // 覆盖单页1000标签全选+当前页面, 全选不被静默截断
 const maxTitleRunes = 60
 
 // truncateTitle 任务标题封顶(按字数), 旧任务长标题展示时同样截断
@@ -312,10 +311,10 @@ func buildCrawlOpts(body map[string]any) (*crawlOpts, string, string) {
 		} else if parsed.Scheme != "http" && parsed.Scheme != "https" {
 			return nil, "", "网址只支持 http/https：" + u
 		}
-		if !seen[u] && len(opts.URLs) < maxTaskURLs {
+		if !seen[u] { // 网址数不限
 			seen[u] = true
 			opts.URLs = append(opts.URLs, u)
-			// 重复网址只保留首次出现的标签，与 urls 去重保持对齐；上限内全部建映射不截断错位
+			// 重复网址只保留首次出现的标签，与 urls 去重保持对齐；全部建映射不截断错位
 			if hasSelectedTags && i < len(selectedTags) {
 				opts.URLTagSubs[u] = selectedTagSub(u, selectedTags[i])
 			}

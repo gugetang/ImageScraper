@@ -156,7 +156,7 @@ func TestPipelineDownloadWhileCollecting(t *testing.T) {
 	}
 }
 
-// /api/url-tags 超过 10 个网址全部处理，单个失败不拖垮全部；超 1100 才截断
+// /api/url-tags 超过 10 个网址全部处理，单个失败不拖垮全部；网址数不限不截断
 func TestURLTagsOverTenURLs(t *testing.T) {
 	old := probeURLTagsFn
 	defer func() { probeURLTagsFn = old }()
@@ -197,8 +197,8 @@ func TestURLTagsOverTenURLs(t *testing.T) {
 	}
 	resp = call(1101)
 	results, _ = resp["results"].([]any)
-	if len(results) != 1100 || resp["truncated_urls"] != true {
-		t.Fatalf("超 1100 应截断到 1100 并标记: %d %v", len(results), resp["truncated_urls"])
+	if len(results) != 1101 || resp["truncated_urls"] != false {
+		t.Fatalf("网址数不限应全部处理不截断: %d %v", len(results), resp["truncated_urls"])
 	}
 }
 

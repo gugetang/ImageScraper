@@ -552,7 +552,7 @@ func (t *Task) markSourceDone(key string) {
 	t.mu.Unlock()
 }
 
-// checkpointSave 采集断点落盘节流: 网址多(可达1100)时每页都写全量清单太重,
+// checkpointSave 采集断点落盘节流: 网址多(不限)时每页都写全量清单太重,
 // 距上次落盘不足10秒则跳过(最多丢最后几页进度, 重启重采+去重兜底)
 func (t *Task) checkpointSave() {
 	t.mu.Lock()

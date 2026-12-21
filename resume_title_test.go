@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-func TestTitleTruncationAndURLCap(t *testing.T) {
+func TestTitleTruncationAndURLsUnlimited(t *testing.T) {
 	cfg = loadDefaultsFull()
 	urls := make([]any, 0, 1200)
 	tags := make([]any, 0, 1200)
@@ -21,13 +21,13 @@ func TestTitleTruncationAndURLCap(t *testing.T) {
 	if errStr != "" {
 		t.Fatal(errStr)
 	}
-	if len(opts.URLs) != 1100 || len(opts.URLTagSubs) != 1100 {
-		t.Fatalf("网址上限应为1100且标签映射对齐: urls=%d subs=%d", len(opts.URLs), len(opts.URLTagSubs))
+	if len(opts.URLs) != 1200 || len(opts.URLTagSubs) != 1200 {
+		t.Fatalf("网址数不限且标签映射对齐: urls=%d subs=%d", len(opts.URLs), len(opts.URLTagSubs))
 	}
-	if got := opts.URLTagSubs[opts.URLs[1099]]; got != "www.grajapa.shueisha.co.jp/标签1099" {
-		t.Fatalf("第1100个标签映射错位: %q", got)
+	if got := opts.URLTagSubs[opts.URLs[1199]]; got != "www.grajapa.shueisha.co.jp/标签1199" {
+		t.Fatalf("第1200个标签映射错位: %q", got)
 	}
-	if !strings.Contains(title, "等 1100 个网址") || len([]rune(title)) > 60 {
+	if !strings.Contains(title, "等 1200 个网址") || len([]rune(title)) > 60 {
 		t.Fatalf("标题应为首站+网址数且封顶60字: %q (%d字)", title, len([]rune(title)))
 	}
 	if strings.Count(title, "grajapa") != 1 {

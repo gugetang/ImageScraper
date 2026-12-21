@@ -25,7 +25,6 @@ type urlTag struct {
 }
 
 const (
-	urlTagsMaxURLs = maxTaskURLs // 与任务网址上限一致(1100), 超过才截断并提示
 	urlTagsMaxTags = 1000        // 每页最多返回一级标签数(超过返回总数+截断标记, 不静默丢失信息)
 	urlTagsWorkers = 8           // 提取标签并发工人数(实际抓取再受全局信号量限制)
 )
@@ -304,11 +303,6 @@ func handleURLTags(w http.ResponseWriter, body map[string]any) {
 		sendJSON(w, map[string]any{"error": "请先填网址"}, 400)
 		return
 	}
-	truncatedURLs := false
-	if len(urls) > urlTagsMaxURLs {
-		urls = urls[:urlTagsMaxURLs]
-		truncatedURLs = true
-	}
 	proxyStr := str(body["proxy"])
 	if proxyStr == "__config__" {
 		cfgMu.RLock()
@@ -349,6 +343,6 @@ func handleURLTags(w http.ResponseWriter, body map[string]any) {
 	close(jobs)
 	wg.Wait()
 	sendJSON(w, map[string]any{
-		"ok": true, "results": results, "truncated_urls": truncatedURLs,
+		"ok": true, "results": results, "truncated_urls": false, // 网址数不限, 字段保留兼容旧前端
 	}, 200)
 }
