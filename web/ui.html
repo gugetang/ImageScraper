@@ -195,6 +195,17 @@ input,select,textarea,.chip,.mselBtn,body.light input,body.light select,body.lig
 input:focus,select:focus,textarea:focus{outline:2px solid #34d399;border-color:#10b981}
 .chip{border-radius:999px}
 .chip.on,body.light .chip.on{background:#10b981;border-color:#10b981;color:#fff}
+/* 标签彩色填充：默认关键词/网址一级标签按名哈希分配 10 种柔和配色，未选中显示，选中绿色优先 */
+.chip.c0:not(.on){background:#dcf5e5;border-color:#a7e3c0;color:#0d6b45}
+.chip.c1:not(.on){background:#dbeafe;border-color:#a9c8f5;color:#1e40af}
+.chip.c2:not(.on){background:#ffedd5;border-color:#f5c48d;color:#9a3412}
+.chip.c3:not(.on){background:#fce7f3;border-color:#f3a8cd;color:#9d174d}
+.chip.c4:not(.on){background:#ede9fe;border-color:#c4b5fd;color:#5b21b6}
+.chip.c5:not(.on){background:#cffafe;border-color:#8fd8e8;color:#155e75}
+.chip.c6:not(.on){background:#fef9c3;border-color:#ecd97a;color:#854d0e}
+.chip.c7:not(.on){background:#fee2e2;border-color:#f3a8a8;color:#991b1b}
+.chip.c8:not(.on){background:#e0e7ff;border-color:#a5b4fc;color:#3730a3}
+.chip.c9:not(.on){background:#f5e6da;border-color:#dcb894;color:#7c4a21}
 label,.hint,.progRow,.logs{color:#6f8a7d}
 .check{color:#24473a}
 .check input[type=checkbox]{background:#d7e8dd}
@@ -532,6 +543,11 @@ max-width:380px;width:100%;padding:22px">
 </div></div>
 <script>
 let curCats=new Set(['scenery']);let allCats=[];let editCats=false;let hiddenCount=0;
+// 标签配色：按标签名 FNV-1a 哈希分配 c0-c9，同一标签颜色固定；选中时 .on 绿色覆盖
+function chipColorClass(name){let h=2166136261;const s=String(name||'');
+for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619)}
+h^=h>>>16;h=Math.imul(h,2246822519);h^=h>>>13; // 雪崩混合，避免中文名低位分布偏斜
+return ' c'+((h>>>0)%10)}
 const SRC_DEFS=[['bing','Bing'],['google','Google'],['wallhaven','Wallhaven'],['openverse','Openverse'],['wikimedia','Wikimedia']];
 let curSources=new Set(SRC_DEFS.map(s=>s[0]));
 // 网址框自动填入：勾选关键词×数据源生成搜索网址（仅显示/可编辑，采集仍走关键词+数据源）
@@ -643,8 +659,8 @@ document.getElementById('configPathHint').textContent=
 renderCats();renderSources();renderClassifyMode();renderTagArea();restoreAutoUrlMarker()}
 function renderCats(){const box=document.getElementById('cats');box.innerHTML='';
 allCats.forEach(cat=>{const d=document.createElement('div');
-d.className='chip'+(curCats.has(cat.key)?' on':'');
-d.textContent=cat.name;
+d.className='chip'+chipColorClass(cat.name)+(curCats.has(cat.key)?' on':'');
+d.textContent=(curCats.has(cat.key)?'✓ ':'')+cat.name;
 if(editCats){const x=document.createElement('span');x.textContent=' ×';
 x.style.cssText='color:#ff7b72;font-weight:bold';
 x.title='删除这个关键词';
@@ -908,7 +924,7 @@ function displayTagName(n){n=String(n||'');const i=n.indexOf(' · ');
 if(i>0)return mainHostName(n.slice(0,i))+' · '+displayTagName(n.slice(i+3));
 if(/^https?:\/\//i.test(n)||/^www\./i.test(n)||/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(n))return mainHostName(n);
 return n}
-function tagChipHTML(it,i){return '<span class="chip'+(it.on?' on':'')+'" onclick="toggleUrlTag('+i+')" title="'+esc(it.url)+'">'
+function tagChipHTML(it,i){return '<span class="chip'+chipColorClass(displayTagName(it.name))+(it.on?' on':'')+'" onclick="toggleUrlTag('+i+')" title="'+esc(it.url)+'">'
 +(it.on?'✓ ':'')+esc(displayTagName(it.name))
 +(it.isPage?' <small>'+it.imgCount+'张图</small>':(it.linkCount>1?' <small>×'+it.linkCount+'</small>':''))
 +'</span>'}
