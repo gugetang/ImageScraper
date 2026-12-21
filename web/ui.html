@@ -332,10 +332,6 @@ label{margin:6px 0 2px}
         <option value="1">当前页面+子链1</option>
         <option value="2">当前页面+子链2</option>
         <option value="3">当前页面+子链3</option></select></div>
-      <div><label>网址方式</label>
-        <select id="urlMode">
-          <option value="seq">轮流采集</option>
-          <option value="par">同时采集</option></select></div>
       <div><label>重试次数（0=不重试）</label><input id="retryCount" type="number" value="0" min="0" max="50"></div>
       <div><label>封禁等待（0=不等）</label><input id="banWait" type="number" value="30" min="0" max="86400"></div>
       <div><label>采集频率（空/0=不限）</label><div style="display:flex;gap:6px;align-items:center"><input id="freqSec" type="number" value="0" min="0" style="min-width:0;flex:1"><span class="hint" style="margin:0;flex:0 0 auto">秒 /</span><input id="freqCount" type="number" value="0" min="0" style="min-width:0;flex:1"><span class="hint" style="margin:0;flex:0 0 auto">次</span></div></div>
@@ -756,7 +752,7 @@ if(Array.isArray(p.sources))curSources=new Set(p.sources.filter(k=>SRC_DEFS.some
 renderSources();
 const set=(id,v)=>{if(v!==undefined&&v!==null)document.getElementById(id).value=v};
 set('url',p.urls);set('count',p.count);
-classifyMode=p.classify_mode==='tag'?'tag':'keyword';renderClassifyMode();set('crawlMode',p.depth===undefined||p.depth===null||+p.depth<0?'all':String(Math.min(3,Math.max(0,+p.depth||0))));set('urlMode',p.url_mode);set('retryCount',p.retry_count);if(p.freq!==undefined&&p.freq!==null)setFreq(p.freq);set('banWait',p.ban_wait);
+classifyMode=p.classify_mode==='tag'?'tag':'keyword';renderClassifyMode();set('crawlMode',p.depth===undefined||p.depth===null||+p.depth<0?'all':String(Math.min(3,Math.max(0,+p.depth||0))));set('retryCount',p.retry_count);if(p.freq!==undefined&&p.freq!==null)setFreq(p.freq);set('banWait',p.ban_wait);
 set('minsize',p.minsize);set('minsizeUnit',p.minsize_unit);
 if(p.proxy_on!==undefined)document.getElementById('proxyOn').checked=!!p.proxy_on;
 set('maxsize',p.maxsize);set('maxsizeUnit',p.maxsize_unit);
@@ -772,7 +768,6 @@ urls:urlBoxValueForSave(),
 count:document.getElementById('count').value,
 classify_mode:classifyMode,
 depth:document.getElementById('crawlMode').value==='all'?-1:+document.getElementById('crawlMode').value,
-url_mode:document.getElementById('urlMode').value,
 ban_wait:document.getElementById('banWait').value,
 minsize:document.getElementById('minsize').value,
 minsize_unit:document.getElementById('minsizeUnit').value,
@@ -781,7 +776,7 @@ maxsize_unit:document.getElementById('maxsizeUnit').value,
 ext:pickedRes('extPick').join(','),
 resolutions:pickedRes('resPick'),
 crawl_all:document.getElementById('crawlMode').value==='all',
-url_parallel:document.getElementById('urlMode').value==='par',
+url_parallel:true,
 retry_count:+document.getElementById('retryCount').value||0,
 freq:freqValue(),
 orientations:pickedRes('orientPick'),
@@ -834,7 +829,7 @@ ext:pickedRes('extPick').join(','),
 crawl_all:document.getElementById('crawlMode').value==='all',
 orientations:pickedRes('orientPick'),
 interval:0,
-url_parallel:document.getElementById('urlMode').value==='par',
+url_parallel:true,
 retry_count:+document.getElementById('retryCount').value||0,
 freq:freqValue(),
 ban_wait:Math.max(0,+document.getElementById('banWait').value||0),
@@ -846,12 +841,12 @@ proxy:document.getElementById('proxyOn').checked?'__config__':'',
 let tagMode='default'; // 'default' | 'url'
 let urlTagState=null; // {source:[网址],items:[{name,url,isPage,imgCount,linkCount,on}],errors:[],stale:bool}
 function renderTagArea(){
-const urlMode=tagMode==='url'&&!!urlTagState;
-document.getElementById('tagAreaTitle').textContent=urlMode?'网址一级标签':'默认关键词';
-document.getElementById('defaultTags').style.display=urlMode?'none':'';
-document.getElementById('urlTags').style.display=urlMode?'':'none';
+const isUrlTagMode=tagMode==='url'&&!!urlTagState;
+document.getElementById('tagAreaTitle').textContent=isUrlTagMode?'网址一级标签':'默认关键词';
+document.getElementById('defaultTags').style.display=isUrlTagMode?'none':'';
+document.getElementById('urlTags').style.display=isUrlTagMode?'':'none';
 const eb=document.getElementById('extractBtn');
-if(eb&&!eb.disabled)eb.textContent=urlMode?(urlTagState.stale?'重新提取':'提取标签'):'提取标签'}
+if(eb&&!eb.disabled)eb.textContent=isUrlTagMode?(urlTagState.stale?'重新提取':'提取标签'):'提取标签'}
 function backToDefaultTags(){tagMode='default';if(tagModalOpen)closeTagModal();setClassifyMode('keyword');renderTagArea();
 toast('已切回默认关键词，采集按默认关键词+网址进行')}
 async function extractTags(){
@@ -978,7 +973,7 @@ const set=(i,v)=>{document.getElementById(i).value=v};
 set('url','');set('count','0');classifyMode='keyword';renderClassifyMode();
 set('minsize','0');set('minsizeUnit','KB');
 set('maxsize','0');set('maxsizeUnit','MB');
-set('crawlMode','all');set('urlMode','seq');set('retryCount','0');
+set('crawlMode','all');set('retryCount','0');
 set('banWait','30');set('freqSec','0');set('freqCount','0');
 document.getElementById('proxyOn').checked=false;
 document.querySelectorAll('.extPick,.resPick,.orientPick')
@@ -1251,7 +1246,6 @@ const set=(i,v)=>{if(v!==undefined&&v!==null)document.getElementById(i).value=v}
 set('url',(b.urls||[]).join('\n'));
 set('count',b.count===null||b.count===undefined?0:b.count);
 classifyMode=b.classify_mode==='tag'?'tag':'keyword';renderClassifyMode();set('crawlMode',b.crawl_all||b.depth===undefined||b.depth===null||+b.depth<0?'all':String(Math.min(3,Math.max(0,+b.depth||0))));
-set('urlMode',b.url_parallel?'par':'seq');
 set('retryCount',b.retry_count===undefined?0:b.retry_count);
 setFreq(b.freq||'');set('banWait',b.ban_wait===undefined||b.ban_wait===null?30:b.ban_wait);
 set('minsize',b.min_size_kb?Math.round(b.min_size_kb/1024*100)/100:0);set('minsizeUnit','MB');
