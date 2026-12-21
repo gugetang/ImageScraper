@@ -196,27 +196,27 @@ input:focus,select:focus,textarea:focus{outline:2px solid #34d399;border-color:#
 .chip{border-radius:999px}
 .chip.on,body.light .chip.on{background:#10b981;border-color:#10b981;color:#fff}
 /* 标签彩色填充：默认关键词/网址一级标签按名哈希分配 10 种柔和配色，选中保持本色加深+粗边+✓，不变绿 */
-.chip.c0{background:#dcf5e5;border-color:#a7e3c0;color:#0d6b45}
-.chip.c1{background:#dbeafe;border-color:#a9c8f5;color:#1e40af}
-.chip.c2{background:#ffedd5;border-color:#f5c48d;color:#9a3412}
-.chip.c3{background:#fce7f3;border-color:#f3a8cd;color:#9d174d}
-.chip.c4{background:#ede9fe;border-color:#c4b5fd;color:#5b21b6}
-.chip.c5{background:#cffafe;border-color:#8fd8e8;color:#155e75}
-.chip.c6{background:#fef9c3;border-color:#ecd97a;color:#854d0e}
-.chip.c7{background:#fee2e2;border-color:#f3a8a8;color:#991b1b}
-.chip.c8{background:#e0e7ff;border-color:#a5b4fc;color:#3730a3}
-.chip.c9{background:#f5e6da;border-color:#dcb894;color:#7c4a21}
-.chip.c0.on,.chip.c1.on,.chip.c2.on,.chip.c3.on,.chip.c4.on,.chip.c5.on,.chip.c6.on,.chip.c7.on,.chip.c8.on,.chip.c9.on{font-weight:700;box-shadow:inset 0 0 0 1px currentColor}
-.chip.c0.on{background:#a7e3c0;border-color:#0d6b45;color:#064e33}
-.chip.c1.on{background:#a9c8f5;border-color:#1e40af;color:#172554}
-.chip.c2.on{background:#f5c48d;border-color:#9a3412;color:#7c2d12}
-.chip.c3.on{background:#f3a8cd;border-color:#9d174d;color:#831843}
-.chip.c4.on{background:#c4b5fd;border-color:#5b21b6;color:#4c1d95}
-.chip.c5.on{background:#8fd8e8;border-color:#155e75;color:#164e63}
-.chip.c6.on{background:#ecd97a;border-color:#854d0e;color:#713f12}
-.chip.c7.on{background:#f3a8a8;border-color:#991b1b;color:#7f1d1d}
-.chip.c8.on{background:#a5b4fc;border-color:#3730a3;color:#312e81}
-.chip.c9.on{background:#dcb894;border-color:#7c4a21;color:#5f3716}
+.taskTabWrap.c0 .taskTab,.taskTabWrap.c0 .tabClose{background:#dcf5e5;border-color:#a7e3c0;color:#0d6b45}
+.taskTabWrap.c1 .taskTab,.taskTabWrap.c1 .tabClose{background:#dbeafe;border-color:#a9c8f5;color:#1e40af}
+.taskTabWrap.c2 .taskTab,.taskTabWrap.c2 .tabClose{background:#ffedd5;border-color:#f5c48d;color:#9a3412}
+.taskTabWrap.c3 .taskTab,.taskTabWrap.c3 .tabClose{background:#fce7f3;border-color:#f3a8cd;color:#9d174d}
+.taskTabWrap.c4 .taskTab,.taskTabWrap.c4 .tabClose{background:#ede9fe;border-color:#c4b5fd;color:#5b21b6}
+.taskTabWrap.c5 .taskTab,.taskTabWrap.c5 .tabClose{background:#cffafe;border-color:#8fd8e8;color:#155e75}
+.taskTabWrap.c6 .taskTab,.taskTabWrap.c6 .tabClose{background:#fef9c3;border-color:#ecd97a;color:#854d0e}
+.taskTabWrap.c7 .taskTab,.taskTabWrap.c7 .tabClose{background:#fee2e2;border-color:#f3a8a8;color:#991b1b}
+.taskTabWrap.c8 .taskTab,.taskTabWrap.c8 .tabClose{background:#e0e7ff;border-color:#a5b4fc;color:#3730a3}
+.taskTabWrap.c9 .taskTab,.taskTabWrap.c9 .tabClose{background:#f5e6da;border-color:#dcb894;color:#7c4a21}
+.taskTabWrap.on .taskTab{font-weight:700;box-shadow:inset 0 0 0 1px currentColor}
+.taskTabWrap.c0.on .taskTab,.taskTabWrap.c0.on .tabClose{background:#a7e3c0;border-color:#0d6b45;color:#064e33}
+.taskTabWrap.c1.on .taskTab,.taskTabWrap.c1.on .tabClose{background:#a9c8f5;border-color:#1e40af;color:#172554}
+.taskTabWrap.c2.on .taskTab,.taskTabWrap.c2.on .tabClose{background:#f5c48d;border-color:#9a3412;color:#7c2d12}
+.taskTabWrap.c3.on .taskTab,.taskTabWrap.c3.on .tabClose{background:#f3a8cd;border-color:#9d174d;color:#831843}
+.taskTabWrap.c4.on .taskTab,.taskTabWrap.c4.on .tabClose{background:#c4b5fd;border-color:#5b21b6;color:#4c1d95}
+.taskTabWrap.c5.on .taskTab,.taskTabWrap.c5.on .tabClose{background:#8fd8e8;border-color:#155e75;color:#164e63}
+.taskTabWrap.c6.on .taskTab,.taskTabWrap.c6.on .tabClose{background:#ecd97a;border-color:#854d0e;color:#713f12}
+.taskTabWrap.c7.on .taskTab,.taskTabWrap.c7.on .tabClose{background:#f3a8a8;border-color:#991b1b;color:#7f1d1d}
+.taskTabWrap.c8.on .taskTab,.taskTabWrap.c8.on .tabClose{background:#a5b4fc;border-color:#3730a3;color:#312e81}
+.taskTabWrap.c9.on .taskTab,.taskTabWrap.c9.on .tabClose{background:#dcb894;border-color:#7c4a21;color:#5f3716}
 label,.hint,.progRow,.logs{color:#6f8a7d}
 .check{color:#24473a}
 .check input[type=checkbox]{background:#d7e8dd}
@@ -555,8 +555,8 @@ max-width:380px;width:100%;padding:22px">
 </div></div>
 <script>
 let curCats=new Set(['scenery']);let allCats=[];let editCats=false;let hiddenCount=0;
-// 标签配色：按标签名 FNV-1a 哈希分配 c0-c9，同一标签颜色固定；选中时 .on 绿色覆盖
-function chipColorClass(name){let h=2166136261;const s=String(name||'');
+// 任务标签页配色：按任务ID FNV-1a 哈希分配 c0-c9，同一任务颜色固定；激活时加深
+function tabColorClass(name){let h=2166136261;const s=String(name||'');
 for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619)}
 h^=h>>>16;h=Math.imul(h,2246822519);h^=h>>>13; // 雪崩混合，避免中文名低位分布偏斜
 return ' c'+((h>>>0)%10)}
@@ -671,7 +671,7 @@ document.getElementById('configPathHint').textContent=
 renderCats();renderSources();renderClassifyMode();renderTagArea();restoreAutoUrlMarker()}
 function renderCats(){const box=document.getElementById('cats');box.innerHTML='';
 allCats.forEach(cat=>{const d=document.createElement('div');
-d.className='chip'+chipColorClass(cat.name)+(curCats.has(cat.key)?' on':'');
+d.className='chip'+(curCats.has(cat.key)?' on':'');
 d.textContent=(curCats.has(cat.key)?'✓ ':'')+cat.name;
 if(editCats){const x=document.createElement('span');x.textContent=' ×';
 x.style.cssText='color:#ff7b72;font-weight:bold';
@@ -936,7 +936,7 @@ function displayTagName(n){n=String(n||'');const i=n.indexOf(' · ');
 if(i>0)return mainHostName(n.slice(0,i))+' · '+displayTagName(n.slice(i+3));
 if(/^https?:\/\//i.test(n)||/^www\./i.test(n)||/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(n))return mainHostName(n);
 return n}
-function tagChipHTML(it,i){return '<span class="chip'+chipColorClass(displayTagName(it.name))+(it.on?' on':'')+'" onclick="toggleUrlTag('+i+')" title="'+esc(it.url)+'">'
+function tagChipHTML(it,i){return '<span class="chip'+(it.on?' on':'')+'" onclick="toggleUrlTag('+i+')" title="'+esc(it.url)+'">'
 +(it.on?'✓ ':'')+esc(displayTagName(it.name))
 +(it.isPage?' <small>'+it.imgCount+'张图</small>':(it.linkCount>1?' <small>×'+it.linkCount+'</small>':''))
 +'</span>'}
@@ -1198,8 +1198,8 @@ function tabBarHtml(tasks,dotOf){
 const vis=tasks.filter(t=>!closedTabs.has(t.id));
 return '<div class="taskTabs">'
 +defaultPages.map((pg,i)=>{const on=selectedTaskId===null&&pg.id===activePageId;
-return `<span class="taskTabWrap${on?' on':''}"><button type="button" class="taskTab${on?' on':''}" onclick="selectDefaultPage(${pg.id})"><span style="color:#4f8cff">●</span> ${esc(pageTabName(pg,i))}</button><button type="button" class="tabClose" title="关闭这个默认页" onclick="closeDefaultPage(${pg.id},event)">×</button></span>`}).join('')
-+vis.map(t=>`<span class="taskTabWrap${t.id===selectedTaskId?' on':''}"><button class="taskTab${t.id===selectedTaskId?' on':''}" title="${esc(t.title)}" onclick="selectTask('${t.id}')"><span style="color:${dotOf(t)}">●</span> #${t.id}</button><button class="tabClose" title="关闭标签（任务继续运行）" onclick="closeTab('${t.id}',event)">×</button></span>`).join('')
+return `<span class="taskTabWrap${tabColorClass('page'+pg.id)}${on?' on':''}"><button type="button" class="taskTab${on?' on':''}" onclick="selectDefaultPage(${pg.id})"><span style="color:#4f8cff">●</span> ${esc(pageTabName(pg,i))}</button><button type="button" class="tabClose" title="关闭这个默认页" onclick="closeDefaultPage(${pg.id},event)">×</button></span>`}).join('')
++vis.map(t=>`<span class="taskTabWrap${tabColorClass(t.id)}${t.id===selectedTaskId?' on':''}"><button class="taskTab${t.id===selectedTaskId?' on':''}" title="${esc(t.title)}" onclick="selectTask('${t.id}')"><span style="color:${dotOf(t)}">●</span> #${t.id}</button><button class="tabClose" title="关闭标签（任务继续运行）" onclick="closeTab('${t.id}',event)">×</button></span>`).join('')
 +'<button type="button" class="addTabBtn" title="新采集" aria-label="新采集" onclick="newDefaultPage()">+新采集</button></div>'}
 async function selectTask(id){if(id===null){ensureDefaultPage();
 await selectDefaultPage(activePageId);return}
