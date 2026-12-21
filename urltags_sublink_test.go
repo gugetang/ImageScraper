@@ -555,6 +555,70 @@ func TestProbeURLTagsBFSRecordAndFollowDedupe(t *testing.T) {
 	}
 }
 
+// 线上形态（3轮/已采209页/标签树209/台湾下0图集）：外层 div.header
+// 包住整页（导航+图集列表），旧 parseNavAnchors 选链接最多的外层容器，
+// 图集卡片 li 被误判导航顶行，发现父级只记根，rebuild 按「只被首页
+// 链到」把分类下图集整批剔除。规格：详情链接永不是导航项，图集
+// 记录实际发现页，台湾图集进树挂台湾下。
+func TestProbeURLTagsWrapperHeaderAlbumsNotExcluded(t *testing.T) {
+	nav := `<div class="nav"><ul>` +
+		`<li><a href="/">本站首页</a></li>` +
+		`<li><a href="/girl/">美女大全</a></li>` +
+		`<li><a href="/album/">女神图集</a><div class="sub"><dl><dt>地域</dt>` +
+		`<dd><a href='/album/t165/'>台湾</a></dd><dd><a href='/album/t155/'>香港</a></dd></dl></div></li>` +
+		`<li><a href="/album/t108/">岛国美女</a></li>` +
+		`<li><a href="/news/">女神情报</a></li></ul></div>`
+	wrap := func(body string) string { return `<div class="header">` + nav + body + `</div>` }
+	pages := map[string]string{
+		"https://www.example.com/": wrap(`<h1>秀色女神</h1><ul>` +
+			`<li><a href="/album/58672"><img src="/thumb/a.jpg" alt="首页图集"></a></li></ul>`),
+		"https://www.example.com/album/t165/": wrap(`<h1>台湾女神</h1><ul>` +
+			`<li><a href="/album/23533"><img src="/thumb/a.jpg" alt="米妮甜心"><span>50张</span></a>` +
+			`<a href="/album/23533">米妮甜心</a></li>` +
+			`<li><a href="/album/29425"><img src="/thumb/b.jpg" alt="邻家女孩"><span>28张</span></a>` +
+			`<a href="/album/29425">邻家女孩</a></li></ul>`),
+	}
+	old := urlTagsFetchFn
+	t.Cleanup(func() { urlTagsFetchFn = old })
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+		if h, ok := pages[rawURL]; ok {
+			return []byte(h), "text/html", rawURL, nil
+		}
+		return []byte(wrap(`<h1>详情</h1><img src="/i/1.jpg">`)), "text/html", rawURL, nil
+	}
+	out := probeURLTagsDepth("", "https://www.example.com/", -1)
+	byURL := map[string]*urlTagNode{}
+	parentOf := map[string]*urlTagNode{}
+	var walk func(n, p *urlTagNode)
+	walk = func(n, p *urlTagNode) {
+		byURL[n.URL] = n
+		parentOf[n.URL] = p
+		for _, c := range n.Children {
+			walk(c, n)
+		}
+	}
+	walk(out["tree"].([]*urlTagNode)[0], nil)
+	taiwan := byURL["https://www.example.com/album/t165/"]
+	if taiwan == nil {
+		t.Fatalf("应含台湾节点: %+v", byURL)
+	}
+	for u, want := range map[string]int{
+		"https://www.example.com/album/23533": 50,
+		"https://www.example.com/album/29425": 28,
+	} {
+		node := byURL[u]
+		if node == nil || node.Kind != "album" || node.ImageCount != want {
+			t.Fatalf("台湾图集 %s 应进树带张数 %d: %+v", u, want, node)
+		}
+		if p := parentOf[u]; p != taiwan {
+			t.Fatalf("台湾图集 %s 应挂台湾下，实际父级 %+v", u, p)
+		}
+	}
+	if byURL["https://www.example.com/album/58672"] != nil {
+		t.Fatalf("首页推荐图集不应进树")
+	}
+}
+
 // 子页抓取失败不能静默：page_errors 计数 + 服务端日志记原因（脱敏），
 // 前端靠 pages_fetched/page_errors 提示（见 web/ui.html probeUrlTags）。
 func TestProbeURLTagsSubpageErrorLogged(t *testing.T) {

@@ -423,9 +423,13 @@ func parseNavAnchors(htmlText, pageURL string) map[string]navAnchorInfo {
 	if len(anchors) == 0 {
 		return nil
 	}
-	// 选导航容器：含链接最多的 navish 元素，同数取最深（div.nav 优先于外层 div.header）
+	// 选导航容器：含链接最多的 navish 元素，同数取最深（div.nav 优先于外层 div.header）。
+	// 但外层 div.header 可能包住整页（导航+图集列表），链接数最多却不是导航：
+	// 含图集/文章详情链接的容器是页面外壳，优先选不含详情链接的内层导航，
+	// 否则图集卡片 li 被误判导航顶行、发现父级记成根，rebuild 按
+	// 「只被首页链到」把分类下图集整批剔除（线上台湾下 0 图集）。
 	type cand struct {
-		id, depth, count int
+		id, depth, count, detailCount int
 	}
 	cands := map[int]*cand{}
 	for _, a := range anchors {
@@ -439,6 +443,9 @@ func parseNavAnchors(htmlText, pageURL string) map[string]navAnchorInfo {
 					cands[e.id] = c
 				}
 				c.count++
+				if isDetailPageURL(a.url) {
+					c.detailCount++
+				}
 			}
 		}
 	}
@@ -447,7 +454,10 @@ func parseNavAnchors(htmlText, pageURL string) map[string]navAnchorInfo {
 		if c.count < 3 {
 			continue
 		}
-		if best == nil || c.count > best.count || (c.count == best.count && c.depth > best.depth) {
+		if best == nil ||
+			(best.detailCount > 0 && c.detailCount == 0) ||
+			((best.detailCount > 0) == (c.detailCount > 0) &&
+				(c.count > best.count || (c.count == best.count && c.depth > best.depth))) {
 			best = c
 		}
 	}
@@ -462,6 +472,9 @@ func parseNavAnchors(htmlText, pageURL string) map[string]navAnchorInfo {
 	}
 	var links []navLink
 	for _, a := range anchors {
+		if isDetailPageURL(a.url) {
+			continue // 图集/文章/模特详情链接永不是导航项
+		}
 		ci := -1
 		for i, e := range a.stack {
 			if e.id == best.id {
@@ -1207,6 +1220,12 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 			// 所属顶导航项，不按当前页 attach 记录（否则每页的导航
 			// 都会把分类发现关系污染成当前分类，层级平铺/成环）。
 			recordTagDiscovery := func(tg urlTag, node *urlTagNode) {
+				// 图集/文章永远记录实际发现页：分类页链到的图集挂该分类，
+				// 不能只记导航归属（误判顶行时父级=根，rebuild 会按
+				// 「只被首页链到」剔除，台湾下图集整批消失）。
+				if node.Kind == "album" {
+					recordDiscovery(node, attach, level)
+				}
 				switch {
 				case tg.NavTop:
 					hasNavInfo = true
