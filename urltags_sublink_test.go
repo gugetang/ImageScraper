@@ -1666,7 +1666,9 @@ func TestProbeURLTagsAlbumsFilteredByDiscoveryCategory(t *testing.T) {
 		home += fmt.Sprintf(`<a href="/album/t%d/">地域%d</a>`, 100+i, i)
 		own := 20000 + i
 		pages[fmt.Sprintf("https://www.example.com/album/t%d/", 100+i)] =
-			fmt.Sprintf(`<h1>地域%d</h1>`, i) +
+			// header 不闭合 + 主列表容器带 widget/rank 词：旧判定整页
+			// 主列表全判 chrome，地域右侧全 0（线上形态）
+			fmt.Sprintf(`<header><nav><a href="/">首页</a></nav><h1>地域%d</h1><div class="widget rank-list">`, i) +
 				// 本分类图集：封面锚 title=站名，名字/张数在锚外卡片文本
 				fmt.Sprintf(`<div class="card"><a href="/album/%d" title="秀色女神"><img src="/c/%d.jpg"></a><div class="t">地域图集%d</div><span>%d张</span></div>`, own, own, i, 30+i) +
 				// 全站共用推荐区：每分类页同 2 个图集
@@ -1714,17 +1716,27 @@ func TestProbeURLTagsAlbumsFilteredByDiscoveryCategory(t *testing.T) {
 				albums = append(albums, c)
 			}
 		}
-		if len(albums) != 1 {
+		// 主列表图集保留（本分类 + 5 分类主列表共有的 30003），
+		// 只有推荐区 30001/30002 过滤
+		if len(albums) != 2 {
 			names := []string{}
 			for _, a := range albums {
 				names = append(names, a.URL+" "+a.Name)
 			}
-			t.Fatalf("地域%d 右侧应只有本分类 1 个图集，实际 %d: %v", i, len(albums), names)
+			t.Fatalf("地域%d 右侧应有主列表 2 个图集，实际 %d: %v", i, len(albums), names)
 		}
 		wantName := fmt.Sprintf("地域图集%d", i)
-		if albums[0].Name != wantName || albums[0].ImageCount != 30+i {
-			t.Fatalf("地域%d 图集名字/数量应回填 %s/%d，实际 %s/%d",
-				i, wantName, 30+i, albums[0].Name, albums[0].ImageCount)
+		found := false
+		for _, a := range albums {
+			if a.Name == wantName && a.ImageCount == 30+i {
+				found = true
+			}
+			if strings.HasSuffix(a.URL, "/30001") || strings.HasSuffix(a.URL, "/30002") {
+				t.Fatalf("地域%d 推荐区图集不应进右侧: %s", i, a.URL)
+			}
+		}
+		if !found {
+			t.Fatalf("地域%d 图集名字/数量应回填 %s/%d，实际 %+v", i, wantName, 30+i, albums)
 		}
 	}
 }

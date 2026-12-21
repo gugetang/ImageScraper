@@ -593,12 +593,19 @@ func parseNavAnchors(htmlText, pageURL string) map[string]navAnchorInfo {
 }
 
 
-// chromeClassHintRe 全站共用区 class/id 提示：推荐/相关/侧栏/页脚/排行。
-var chromeClassHintRe = regexp.MustCompile(`(?i)(^|[-_\s])(recommend\w*|related|sidebar|side-bar|footer|widget|rank\w*|guess|also)([-_\s]|$)|(?i)(^|[-_\s])rec([-_\s]|$)`)
+// chromeClassHintRe 推荐区 class/id 提示：只认明确的推荐/相关/侧栏。
+// widget/rank/guess/rec 等太宽，真实站主列表容器常用这些词，
+// 整批主列表图集被误滤（线上台湾/香港/内地右侧全 0）。
+var chromeClassHintRe = regexp.MustCompile(`(?i)(^|[-_\s])(recommend\w*|related|sidebar|side-bar)([-_\s]|$)`)
 
-// parseChromeAnchors 返回只在全站共用区（aside/footer/nav/header 或
-// class/id 含 recommend/related/sidebar 等）出现的链接 URL 集合。
-// 同一 URL 在正文列表也出现时不算 chrome（本分类图集照常挂分类）。
+// mainClassHintRe 主列表容器 class/id 提示：进入后重置 chrome 继承，
+// 分类页主列表图集保留，只有其内明确推荐区才过滤。
+var mainClassHintRe = regexp.MustCompile(`(?i)(^|[-_\s])(main|content|list|gallery|albums?|grid|posts?|items?)([-_\s]|$)`)
+
+// parseChromeAnchors 返回只在推荐区（aside/footer 或 class/id 含
+// recommend/related/sidebar）出现的链接 URL 集合。header/nav 不算：
+// 导航里没有图集，且真实站 header/nav 常不闭合，栈不弹出会把
+// 后面整页主列表全判 chrome。同一 URL 在主列表也出现时不算 chrome。
 func parseChromeAnchors(htmlText, pageURL string) map[string]bool {
 	page, err := url.Parse(pageURL)
 	if err != nil {
@@ -606,7 +613,7 @@ func parseChromeAnchors(htmlText, pageURL string) map[string]bool {
 	}
 	chromeOnly := map[string]bool{}
 	seenMain := map[string]bool{}
-	var stack []bool // 每层元素是否 chrome 容器
+	var stack []int // 每层：1=推荐区，-1=主列表（重置继承），0=中性
 	var tags []string
 	for _, m := range navTagTokenRe.FindAllStringSubmatch(htmlText, -1) {
 		closing, tag, attrsRaw, selfClose := m[1] == "/", strings.ToLower(m[2]), m[3], m[4] == "/"
@@ -629,9 +636,9 @@ func parseChromeAnchors(htmlText, pageURL string) map[string]bool {
 					u.Fragment = ""
 					key := canonicalTagURLKey(u.String())
 					inChrome := false
-					for _, c := range stack {
-						if c {
-							inChrome = true
+					for i := len(stack) - 1; i >= 0; i-- {
+						if stack[i] != 0 {
+							inChrome = stack[i] > 0
 							break
 						}
 					}
@@ -650,10 +657,17 @@ func parseChromeAnchors(htmlText, pageURL string) map[string]bool {
 			continue
 		}
 		attrs := parseAttrs(attrsRaw)
-		isChrome := tag == "aside" || tag == "footer" || tag == "nav" || tag == "header" ||
-			chromeClassHintRe.MatchString(attrs["class"]) || chromeClassHintRe.MatchString(attrs["id"])
+		state := 0
+		switch {
+		case tag == "aside" || tag == "footer" ||
+			chromeClassHintRe.MatchString(attrs["class"]) || chromeClassHintRe.MatchString(attrs["id"]):
+			state = 1
+		case tag == "main" || tag == "article" ||
+			mainClassHintRe.MatchString(attrs["class"]) || mainClassHintRe.MatchString(attrs["id"]):
+			state = -1
+		}
 		tags = append(tags, tag)
-		stack = append(stack, isChrome)
+		stack = append(stack, state)
 	}
 	return chromeOnly
 }
@@ -2233,25 +2247,6 @@ func isHomePageURL(rawURL string) bool {
 	return u.Path == "" || u.Path == "/"
 }
 
-// sharedAlbumCategories 图集在最深发现层级被多少个深分类（路径深度>=2）
-// 同时链到。地域/分类互斥，4+ 个同层分类同链一图集是全站共用
-// 推荐/列表，不是该图集属于每个分类。
-func sharedAlbumCategories(cands []discoveryParent, rootSet map[*urlTagNode]bool, segsOf map[*urlTagNode][]string) int {
-	maxLevel := -1
-	for _, c := range cands {
-		if !rootSet[c.node] && c.level > maxLevel {
-			maxLevel = c.level
-		}
-	}
-	n := 0
-	for _, c := range cands {
-		if !rootSet[c.node] && c.level == maxLevel && len(segsOf[c.node]) >= 2 {
-			n++
-		}
-	}
-	return n
-}
-
 // rebuildTagTree 按 URL 路径层级重挂标签树父级，像电脑文件夹 A级→B级→xx图集。
 //
 // 抓取时首次发现父级不可靠：真实站点首页导航/页脚直链 B 级、图集、文章页，
@@ -2397,17 +2392,13 @@ func rebuildTagTree(roots, order []*urlTagNode, discovery map[*urlTagNode][]disc
 		if n.Kind == "album" {
 			// 图集/文章：发现层级最深的分类优先（台湾页发现挂台湾），
 			// 没有非根发现分类时挂路径祖先（只被首页链到的图集挂 A 级）
-			if sharedAlbumCategories(cands, rootSet, segsOf) >= 4 {
-				// 同层 4+ 个深分类都链同一图集 = 全站共用列表/推荐
-				// （各地域页同 62 个），不属于任一分类：挂路径祖先
-				// （/album/），不克隆到每个分类右侧。
-				chosen = anc
-			} else {
-				for _, c := range cands {
-					if !rootSet[c.node] {
-						chosen = c.node
-						break
-					}
+			// 主列表图集保留：同一图集出现在多个分类主列表也挂分类
+			// （旧 4+ 共用兜底把主列表整批挂 /album/，各地域右侧全 0；
+			// 推荐区图集已在发现记录时按 chrome 过滤，不靠这里猜）。
+			for _, c := range cands {
+				if !rootSet[c.node] {
+					chosen = c.node
+					break
 				}
 			}
 			if chosen == nil {
@@ -2482,9 +2473,6 @@ func rebuildTagTree(roots, order []*urlTagNode, discovery map[*urlTagNode][]disc
 			continue
 		}
 		cands := discoveryCandidates(n)
-		if sharedAlbumCategories(cands, rootSet, segsOf) >= 4 {
-			continue // 共用列表图集不克隆到每个分类
-		}
 		maxLevel := -1
 		for _, c := range cands {
 			if !rootSet[c.node] && c.level > maxLevel {
