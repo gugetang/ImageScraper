@@ -821,8 +821,8 @@ func isPermanentErr(err error) bool {
 
 func banWaitFor(t *Task) time.Duration {
 	if t != nil {
-		if o := t.getOpts(); o != nil && o.BanWait > 0 {
-			return time.Duration(o.BanWait * float64(time.Second))
+		if o := t.getOpts(); o != nil {
+			return time.Duration(o.BanWait * float64(time.Second)) // BanWait=0 不等
 		}
 	}
 	return 30 * time.Second

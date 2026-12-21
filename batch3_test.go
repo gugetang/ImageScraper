@@ -51,10 +51,19 @@ func TestBuildCrawlOptsValidation(t *testing.T) {
 		opts.FreqWindow != 86400 || opts.FreqLimit != 10000 {
 		t.Fatalf("上限未封顶: %+v", opts)
 	}
-	// count=0 语义为不限制（后端总量上限兜底），不静默采空
-	opts, _, _ = buildCrawlOpts(map[string]any{"categories": []any{"scenery"}, "count": 0})
-	if opts.Count != 0 {
-		t.Fatalf("count=0 应保留不限制语义: %d", opts.Count)
+	// 所有 0 都是不限：count/min/max/ban_wait/retry/freq 填 0 不被默认值覆盖
+	opts, _, _ = buildCrawlOpts(map[string]any{
+		"categories": []any{"scenery"}, "count": 0, "url_count": 0,
+		"min_size_kb": 0, "max_size_kb": 0, "ban_wait": 0, "retry_count": 0, "freq": "0s/0次",
+	})
+	if opts.Count != 0 || opts.URLCount != 0 || opts.MinSizeKB != 0 || opts.MaxSizeKB != 0 ||
+		opts.BanWait != 0 || opts.RetryCount != 0 || opts.FreqLimit != 0 {
+		t.Fatalf("0 应保留不限语义: %+v", opts)
+	}
+	// ban_wait 负数归 0（不等），不回退 30
+	opts, _, _ = buildCrawlOpts(map[string]any{"categories": []any{"scenery"}, "ban_wait": -5})
+	if opts.BanWait != 0 {
+		t.Fatalf("ban_wait 负数应归 0: %v", opts.BanWait)
 	}
 }
 

@@ -287,7 +287,7 @@ label{margin:6px 0 2px}
     </div>
     </div>
     <div class="row catRow">
-      <div><label>每词数量</label><input id="count" type="number" value="0" min="0" max="20000" placeholder="0/空=不限制"></div>
+      <div><label>每词数量（0=不限）</label><input id="count" type="number" value="0" min="0" max="20000" placeholder="0/空=不限制"></div>
       <div><label>分类</label><div class="chips" id="classifyModeChips" style="margin-bottom:0"></div></div>
     </div>
     <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:2px">
@@ -303,12 +303,12 @@ label{margin:6px 0 2px}
     <div id="urlStatus"></div>
     <div class="sec">图片设置</div>
     <div class="row">
-      <div><label>最小大小</label><div style="display:flex;gap:6px">
+      <div><label>最小大小（0=不限）</label><div style="display:flex;gap:6px">
         <input id="minsize" type="number" value="0" min="0" step="any">
         <select id="minsizeUnit" style="width:76px;flex:0 0 auto">
           <option value="KB">KB</option><option value="MB">MB</option>
         </select></div></div>
-      <div><label>最大大小</label><div style="display:flex;gap:6px">
+      <div><label>最大大小（0=不限）</label><div style="display:flex;gap:6px">
         <input id="maxsize" type="number" value="0" min="0" step="any">
         <select id="maxsizeUnit" style="width:76px;flex:0 0 auto">
           <option value="KB">KB</option><option value="MB" selected>MB</option>
@@ -330,8 +330,8 @@ label{margin:6px 0 2px}
         <select id="urlMode">
           <option value="seq">轮流采集</option>
           <option value="par">同时采集</option></select></div>
-      <div><label>重试次数</label><input id="retryCount" type="number" value="0" min="0" max="50"></div>
-      <div><label>封禁等待</label><input id="banWait" type="number" value="30" min="1" max="86400"></div>
+      <div><label>重试次数（0=不重试）</label><input id="retryCount" type="number" value="0" min="0" max="50"></div>
+      <div><label>封禁等待（0=不等）</label><input id="banWait" type="number" value="30" min="0" max="86400"></div>
       <div><label>采集频率（空/0=不限）</label><div style="display:flex;gap:6px;align-items:center"><input id="freqSec" type="number" value="0" min="0" style="min-width:0;flex:1"><span class="hint" style="margin:0;flex:0 0 auto">秒 /</span><input id="freqCount" type="number" value="0" min="0" style="min-width:0;flex:1"><span class="hint" style="margin:0;flex:0 0 auto">次</span></div></div>
     </div>
     <div class="actionArea">
@@ -826,7 +826,7 @@ interval:0,
 url_parallel:document.getElementById('urlMode').value==='par',
 retry_count:+document.getElementById('retryCount').value||0,
 freq:freqValue(),
-ban_wait:+document.getElementById('banWait').value||30,
+ban_wait:Math.max(0,+document.getElementById('banWait').value||0),
 proxy:document.getElementById('proxyOn').checked?'__config__':'',
 }}}
 
@@ -1242,7 +1242,7 @@ set('count',b.count===null||b.count===undefined?0:b.count);
 classifyMode=b.classify_mode==='tag'?'tag':'keyword';renderClassifyMode();set('crawlMode',b.crawl_all||b.depth===undefined||b.depth===null||+b.depth<0?'all':String(Math.min(3,Math.max(0,+b.depth||0))));
 set('urlMode',b.url_parallel?'par':'seq');
 set('retryCount',b.retry_count===undefined?0:b.retry_count);
-setFreq(b.freq||'');set('banWait',b.ban_wait||30);
+setFreq(b.freq||'');set('banWait',b.ban_wait===undefined||b.ban_wait===null?30:b.ban_wait);
 set('minsize',b.min_size_kb?Math.round(b.min_size_kb/1024*100)/100:0);set('minsizeUnit','MB');
 set('maxsize',b.max_size_kb?Math.round(b.max_size_kb/1024*100)/100:0);set('maxsizeUnit','MB');
 document.querySelectorAll('.extPick').forEach(x=>x.checked=String(b.ext||'').split(',').includes(x.value));

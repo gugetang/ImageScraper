@@ -188,8 +188,8 @@ func buildCrawlOpts(body map[string]any) (*crawlOpts, string, string) {
 		opts.Proxy = cfg.Proxy
 		cfgMu.RUnlock()
 	}
-	if opts.BanWait <= 0 {
-		opts.BanWait = 30
+	if opts.BanWait < 0 {
+		opts.BanWait = 0 // 0=封禁不等，不回退默认
 	}
 	if opts.BanWait > 86400 {
 		opts.BanWait = 86400
