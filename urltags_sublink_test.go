@@ -1351,8 +1351,8 @@ func TestProbeURLTagsCurrentURLAndDiagLinks(t *testing.T) {
 	for _, l := range links {
 		reasons[l["href"].(string)] = l["reason"].(string)
 	}
-	if reasons["/album/t165/2/"] != "pagination" || reasons["/album/t166/"] != "visited" {
-		t.Fatalf("样本链接判定应区分分页/已访，实际 %v", links)
+	if reasons["/album/t165/2/"] != "pagination" || reasons["/album/t166/"] != "recorded" {
+		t.Fatalf("样本链接判定应区分分页/已记录，实际 %v", links)
 	}
 }
 
@@ -1532,5 +1532,65 @@ func TestProbeURLTagsHomeShellBypassMobileUA(t *testing.T) {
 	}
 	if total, _ := out["tag_total"].(int); total < 2 {
 		t.Fatalf("绕过后应提取到图集标签，tag_total=%d diag=%v", total, diag)
+	}
+}
+
+// 线上形态（直连+手机UA绕过后）：样本链接 /album/11983 等图集全
+// visited、标签174、台湾下 0。图集先被首页推荐和 /album/ 浅层分类
+// 发现入队（visited），台湾分类在 /girl/t165/ 下再链同一批图集时
+// 不重复入队，但必须记录发现关系挂台湾下带数量；共同路径前缀
+// 不能让浅层 /album/ 抢走最深分类的图集。台湾页带横幅非链接图
+// 也不能误判 slug 图集被排除为父级。
+func TestProbeURLTagsVisitedAlbumsRecordedUnderDeepestCategory(t *testing.T) {
+	pages := map[string]string{
+		"https://www.example.com/": `<title>站名</title><h1>站名</h1>` +
+			`<a href="/album/">女神图集</a><a href="/girl/">美女大全</a>` +
+			`<a href="/album/11983"><img src="/thumb/11983.jpg" alt="图集甲 65张"></a>` +
+			`<a href="/album/11984"><img src="/thumb/11984.jpg" alt="图集乙 28张"></a>`,
+		"https://www.example.com/album/": `<h1>女神图集</h1>` +
+			`<a href="/album/11983"><img src="/thumb/11983.jpg" alt="图集甲 65张"></a>` +
+			`<a href="/album/11984"><img src="/thumb/11984.jpg" alt="图集乙 28张"></a>`,
+		"https://www.example.com/girl/": `<h1>美女大全</h1><a href="/girl/taiwan/">台湾</a>`,
+		"https://www.example.com/girl/taiwan/": `<h1>台湾女神</h1><img src="/banner/tw.jpg">` +
+			`<a href="/album/11983"><img src="/cover/11983.jpg" alt="图集甲 65张"></a>` +
+			`<a href="/album/11984"><img src="/cover/11984.jpg" alt="图集乙 28张"></a>`,
+		"https://www.example.com/album/11983": `<h1>图集甲</h1><img src="/i/1.jpg"><img src="/i/2.jpg">`,
+		"https://www.example.com/album/11984": `<h1>图集乙</h1><img src="/i/3.jpg"><img src="/i/4.jpg">`,
+	}
+	old := urlTagsFetchFn
+	t.Cleanup(func() { urlTagsFetchFn = old })
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64, variant fetchVariant) ([]byte, string, string, error) {
+		if htmlText, ok := pages[rawURL]; ok {
+			return []byte(htmlText), "text/html", rawURL, nil
+		}
+		return []byte("<html></html>"), "text/html", rawURL, nil
+	}
+	out := probeURLTagsDepth("", "https://www.example.com/", depthSublink)
+	byURL := map[string]*urlTagNode{}
+	parentOf := map[string]*urlTagNode{}
+	var walk func(n, p *urlTagNode)
+	walk = func(n, p *urlTagNode) {
+		byURL[n.URL] = n
+		parentOf[n.URL] = p
+		for _, c := range n.Children {
+			walk(c, n)
+		}
+	}
+	walk(out["tree"].([]*urlTagNode)[0], nil)
+	taiwan := byURL["https://www.example.com/girl/taiwan/"]
+	if taiwan == nil || taiwan.Kind == "album" {
+		t.Fatalf("台湾应是分类节点: %+v", taiwan)
+	}
+	for u, want := range map[string]int{
+		"https://www.example.com/album/11983": 65,
+		"https://www.example.com/album/11984": 28,
+	} {
+		node := byURL[u]
+		if node == nil || node.Kind != "album" || node.ImageCount != want {
+			t.Fatalf("已访图集 %s 应记录为标签带张数 %d: %+v", u, want, node)
+		}
+		if p := parentOf[u]; p != taiwan {
+			t.Fatalf("已访图集 %s 应挂最深分类台湾下，实际父级 %+v", u, p)
+		}
 	}
 }

@@ -1297,6 +1297,7 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 		level int
 	}
 	fetchedTags := map[string]fetchedPageTags{}
+	modeDepth := depth // replay 参数 depth 是节点层级，遮蔽外层采集模式
 	replayFetchedTags := func(node *urlTagNode, key string, depth int) {
 		fp, ok := fetchedTags[key]
 		if !ok || node == nil {
@@ -1316,6 +1317,15 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 				child.declaredImageCount = tg.DeclaredImageCount
 			}
 			recordDiscovery(child, node, fp.level)
+			// 回放时图集若曾被首页推荐批次跳过抓取，分类节点已建，
+			// 重新入队抓详情回填名/数量（与 exist 分支同口径）。
+			if _, skipped := skippedHomeAlbums[ck]; skipped &&
+				len(roots) > 0 && node != roots[0] && modeDepth != depthCurrent {
+				delete(skippedHomeAlbums, ck)
+				delete(visited, ck)
+				delete(queued, ck)
+				enqueue(child.URL, node.URL, child, child, depth+1, fp.level+1)
+			}
 		}
 	}
 	startHost := ""
@@ -1562,14 +1572,26 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 			if pg.isImage || pg.jsonImgs >= 0 {
 				continue // 子链是图片/JSON 页：无标签可提取，也不继续跟
 			}
+			// 本页标签先提取：slug 判定要看本页链到的图集卡片数，
+			// 后面合并/建节点/入队复用同一份，不重复解析。
+			pageTags, pageTotal, pageTruncated := extractURLTagsRaw(pg.htmlText, pg.finalURL)
 			// 本页节点：起始页建根；图集页抓到后用标题作图集名（album_group 逻辑）
 			pageNode := item.node
 			// slug 型详情页识别：有 h1 且有自有图片。列表/分类页
-			// （/album/new/ 最新美女图片、地域筛选页）也有 h1，但图片
-			// 全是包在链接里的封面/缩略图，自有图为 0；误判为图集
-			// 会被排除为父级，其文章/图集子链接挂不到本分类下。
+			// （/album/new/ 最新美女图片、地域筛选页）也有 h1，封面图
+			// 包在链接里不算自有图，但横幅/头像等非链接图会让自有图>0，
+			// 误判为图集会被排除为父级，其图集子链接整批挂不到本分类下
+			// （台湾下 0 图集）。本页链到多个图集详情卡片且自有图少于
+			// 卡片数的是分类/列表页，不是图集本身。
+			ownImgs := countOwnPageImages(pg.htmlText, pg.finalURL, map[string]bool{})
+			detailLinks := 0
+			for _, tg := range pageTags {
+				if isDetailPageURL(tg.URL) && !samePagePath(tg.URL, pg.finalURL) {
+					detailLinks++
+				}
+			}
 			slugAlbum := currentPageAlbumName(pg.finalURL, pg.htmlText) != "" &&
-				countOwnPageImages(pg.htmlText, pg.finalURL, map[string]bool{}) > 0
+				ownImgs > 0 && !(detailLinks >= 2 && ownImgs < detailLinks)
 			if level == 0 && pageNode == nil {
 				kind := kindOf(pg.finalURL, 0)
 				if kind != "album" && slugAlbum {
@@ -1617,6 +1639,12 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 			if pageNode != nil {
 				attach = pageNode
 			}
+			if attach == nil && len(roots) > 0 {
+				// 非标签页（导航/分页入口）无挂载点时子标签挂根记录：
+				// attach 为空会整页跳过建节点，图集链接已发现却不记录，
+				// 后续只剩 visited 判定、分类下无图集。
+				attach = roots[0]
+			}
 			// 图片数量只数节点本页+其分页的自有图片。非标签页（about/find 等）
 			// 挂祖先只是为发现子标签，其模板图不能计入祖先，否则各图集
 			// 数量被同一套模板图垫成相同数（实测 87 个图集全「图 54」、
@@ -1633,7 +1661,6 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 				}
 				attach.ImageCount += imgCount // 分页页图片并入所属图集/分类节点（跨页去重）
 			}
-			pageTags, pageTotal, pageTruncated := extractURLTagsRaw(pg.htmlText, pg.finalURL)
 			fetchedTags[visitedKey(pg.finalURL)] = fetchedPageTags{tags: pageTags, level: level}
 			fetchedTags[visitedKey(item.url)] = fetchedPageTags{tags: pageTags, level: level}
 			if newTags := mergeTags(pageTags, pageTotal, pageTruncated); newTags == 0 && level > 0 {
@@ -1659,8 +1686,12 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 						switch {
 						case isListPaginationURL(abs):
 							reason = "pagination"
+						case nodeByURL[visitedKey(abs)] != nil:
+							// 已入队/已抓且已建标签节点：visited 不等于没记录，
+							// 图集挂分类靠发现关系，不靠重复入队。
+							reason = "recorded"
 						case visited[visitedKey(abs)]:
-							reason = "visited"
+							reason = "visited_unrecorded"
 						case seenTagURL[visitedKey(abs)]:
 							reason = "seen_tag"
 						}
@@ -1737,7 +1768,7 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 						}
 						recordTagDiscovery(tg, exist)
 						if _, skipped := skippedHomeAlbums[key]; skipped &&
-							len(roots) > 0 && attach != roots[0] && attach.Kind != "album" && depth != depthCurrent {
+							len(roots) > 0 && attach != roots[0] && depth != depthCurrent {
 							delete(skippedHomeAlbums, key)
 							delete(visited, key)
 							delete(queued, key)
@@ -2146,7 +2177,10 @@ func rebuildTagTree(roots, order []*urlTagNode, discovery map[*urlTagNode][]disc
 			}
 			onlyRoot := true
 			for _, p := range discovery[n] {
-				if !rootSet[p.node] && p.node.Kind != "album" {
+				if !rootSet[p.node] {
+					// 被任一非首页页面链到（分类页/图集推荐）就保留：
+					// 已记录的图集不能因父级 kind 判定被整批剔除，
+					// 挂载时再选最深的非图集分类作父级。
 					onlyRoot = false
 					break
 				}
@@ -2201,13 +2235,17 @@ func rebuildTagTree(roots, order []*urlTagNode, discovery map[*urlTagNode][]disc
 			}
 		}
 		sort.SliceStable(cands, func(i, j int) bool {
+			// 最深发现分类优先（Lang：逐级记录往下提，图集挂发现它的
+			// 最深分类）。旧排序共同路径前缀优先：台湾在 /girl/t165/
+			// 下、图集 /album/11983 与 /album/ 前缀相同，图集被浅层
+			// /album/ 抢走，台湾下 0 图集（样本链接全 visited 的形态）。
+			if cands[i].level != cands[j].level {
+				return cands[i].level > cands[j].level
+			}
 			si := sharedPrefix(segsOf[cands[i].node], segsOf[n])
 			sj := sharedPrefix(segsOf[cands[j].node], segsOf[n])
 			if si != sj {
 				return si > sj
-			}
-			if cands[i].level != cands[j].level {
-				return cands[i].level > cands[j].level
 			}
 			return len(segsOf[cands[i].node]) > len(segsOf[cands[j].node])
 		})
