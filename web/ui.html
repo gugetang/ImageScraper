@@ -299,7 +299,7 @@ label{margin:6px 0 2px}
       <textarea id="url" rows="2" placeholder="https://example.com/gallery（每行一个，可多个）"></textarea>
       <button type="button" id="extractBtn" onclick="extractTags()">提取标签</button>
     </div>
-    <div class="hint" style="margin:4px 0 0">点「提取标签」抓网址一级标签后只采选中的；不提取则按默认关键词采集</div>
+    <div class="hint" style="margin:4px 0 0">勾选关键词/数据源自动填入搜索网址（采集仍按关键词+数据源）；手填网址后不再自动覆盖，点「提取标签」可按标签采集</div>
     <div id="urlStatus"></div>
     <div class="sec">图片设置</div>
     <div class="row">
@@ -501,6 +501,30 @@ max-width:380px;width:100%;padding:22px">
 let curCats=new Set(['scenery']);let allCats=[];let editCats=false;let hiddenCount=0;
 const SRC_DEFS=[['bing','Bing'],['google','Google'],['wallhaven','Wallhaven'],['openverse','Openverse'],['wikimedia','Wikimedia']];
 let curSources=new Set(SRC_DEFS.map(s=>s[0]));
+// 网址框自动填入：勾选关键词×数据源生成搜索网址（仅显示/可编辑，采集仍走关键词+数据源）
+// autoUrlText=上次自动填入内容；框内容与它不同=用户手填，停止自动覆盖，清空后恢复
+let autoUrlText='';
+const SRC_URL_TPL={bing:q=>'https://www.bing.com/images/search?q='+q,
+google:q=>'https://www.google.com/search?q='+q+'&udm=2',
+wallhaven:q=>'https://wallhaven.cc/search?q='+q,
+openverse:q=>'https://openverse.org/search/image?q='+q,
+wikimedia:q=>'https://commons.wikimedia.org/w/index.php?search='+q+'&title=Special:MediaSearch&type=image'};
+function buildAutoUrls(){const lines=[];
+allCats.forEach(cat=>{if(!curCats.has(cat.key))return;
+const term=encodeURIComponent(cat.q||cat.query||cat.name||'');
+SRC_DEFS.forEach(([key])=>{if(curSources.has(key)&&SRC_URL_TPL[key])lines.push(SRC_URL_TPL[key](term))})});
+return lines.join('\n')}
+function normUrlText(v){return String(v||'').split('\n').map(x=>x.trim()).filter(Boolean).join('\n')}
+function isAutoUrlBox(){const n=normUrlText(document.getElementById('url').value);
+return n!==''&&n===autoUrlText}
+function syncAutoUrls(){const el=document.getElementById('url');if(!el||!allCats.length)return;
+const cur=normUrlText(el.value);
+if(cur===''||cur===autoUrlText){autoUrlText=buildAutoUrls();el.value=autoUrlText}}
+// 恢复(prefs/快照/编辑回填)后重算标记：框内容与按当前勾选算出的一致=自动填入，否则按手填保护
+function restoreAutoUrlMarker(){const el=document.getElementById('url');if(!el||!allCats.length)return;
+autoUrlText=buildAutoUrls();
+if(normUrlText(el.value)==='')el.value=autoUrlText}
+function urlBoxValueForSave(){return isAutoUrlBox()?'':document.getElementById('url').value}
 let classifyMode='keyword'; // 'keyword' 按关键词 | 'tag' 按标签
 function renderClassifyMode(){const box=document.getElementById('classifyModeChips');if(!box)return;box.innerHTML='';
 [['keyword','按关键词'],['tag','按标签']].forEach(([key,name])=>{const d=document.createElement('span');
@@ -513,7 +537,7 @@ d.className='chip'+(curSources.has(key)?' on':'');
 d.textContent=(curSources.has(key)?'✓ ':'')+name;
 d.onclick=()=>{if(crawlLocked)return;
 if(curSources.has(key))curSources.delete(key);else curSources.add(key);
-renderSources();savePrefs()};box.appendChild(d)})}
+renderSources();syncAutoUrls();savePrefs()};box.appendChild(d)})}
 function catText(t){const c=t.category_counts||{};const ks=Object.keys(c).filter(k=>c[k]>0);
 return ks.length?' · 分类 '+ks.map(k=>k+' '+c[k]).join(' / '):''}
 function toast(m){const t=document.getElementById('toast');t.textContent=m;
@@ -579,7 +603,7 @@ allCats=c.categories;hiddenCount=(c.hidden_categories||[]).length;
 window._prefs=c.ui_prefs||{};if(!window._pagesRestored)applyPrefs(window._prefs);
 document.getElementById('configPathHint').textContent=
 '配置文件：'+(c.config_path||'')+'（Docker 部署需把 /data 挂卷，更新容器才不丢设置）';
-renderCats();renderSources();renderClassifyMode();renderTagArea()}
+renderCats();renderSources();renderClassifyMode();renderTagArea();restoreAutoUrlMarker()}
 function renderCats(){const box=document.getElementById('cats');box.innerHTML='';
 allCats.forEach(cat=>{const d=document.createElement('div');
 d.className='chip'+(curCats.has(cat.key)?' on':'');
@@ -591,7 +615,7 @@ x.onclick=e=>{e.stopPropagation();deleteCategory(cat)};
 d.appendChild(x)}
 d.onclick=()=>{if(crawlLocked)return;if(curCats.has(cat.key))curCats.delete(cat.key);
 else curCats.add(cat.key);
-renderCats();savePrefs()};box.appendChild(d)});
+renderCats();syncAutoUrls();savePrefs()};box.appendChild(d)});
 const add=document.createElement('div');add.className='chip';
 add.style.borderStyle='dashed';add.textContent='+ 添加关键词';
 add.onclick=()=>{if(crawlLocked)return;document.getElementById('addCatModal').style.display='flex';
@@ -616,7 +640,7 @@ document.getElementById('schedHour').style.display=hourly?'none':'';
 document.getElementById('schedWeekday').style.display=
 document.getElementById('schedFreq').value==='weekly'?'':'none'}
 function selectAllCats(all){curCats=all?new Set(allCats.map(c=>c.key)):new Set();
-renderCats();savePrefs()}
+renderCats();syncAutoUrls();savePrefs()}
 document.addEventListener('change',e=>{
 if(e.target.id==='schedFreq')applySchedFreq();
 });
@@ -731,9 +755,9 @@ if(Array.isArray(p.resolutions))document.querySelectorAll('.resPick')
 .forEach(x=>x.checked=p.resolutions.includes(x.value));
 if(Array.isArray(p.orientations))document.querySelectorAll('.orientPick')
 .forEach(x=>x.checked=p.orientations.includes(x.value));
-mselLabels()}
+mselLabels();restoreAutoUrlMarker()}
 function collectPrefs(){return{categories:[...curCats],sources:[...curSources],
-urls:document.getElementById('url').value,
+urls:urlBoxValueForSave(),
 count:document.getElementById('count').value,
 classify_mode:classifyMode,
 depth:document.getElementById('crawlMode').value==='all'?-1:+document.getElementById('crawlMode').value,
@@ -784,7 +808,7 @@ const v=parseFloat(document.getElementById(inputId).value)||0;
 return Math.round(document.getElementById(unitId).value==='MB'?v*1024:v)}
 function fmtSize(kb){return kb>=1024?(kb/1024).toFixed(1)+'MB':kb+'KB'}
 function crawlBody(){
-const urls=document.getElementById('url').value.split('\n')
+const urls=isAutoUrlBox()?[]:document.getElementById('url').value.split('\n')
 .map(s=>s.trim()).filter(Boolean);
 return{urls:urls,body:{
 categories:[...curCats],sources:[...curSources],keyword:'',urls:urls,source_urls:urls,
@@ -821,6 +845,7 @@ function backToDefaultTags(){tagMode='default';if(tagModalOpen)closeTagModal();s
 toast('已切回默认关键词，采集按默认关键词+网址进行')}
 async function extractTags(){
 if(crawlLocked)return;
+if(isAutoUrlBox()){toast('网址框是自动填入的搜索网址，采集直接按关键词+数据源进行；填自己的网址后可提取标签');return}
 const urls=typedUrls();
 if(!urls.length){toast('请先填网址，再提取标签');return}
 if(urlTagState&&!urlTagState.stale&&sameUrlList(urls,urlTagState.source)){
@@ -947,7 +972,7 @@ set('banWait','30');set('freqSec','300');set('freqCount','100');
 document.getElementById('proxyOn').checked=false;
 document.querySelectorAll('.extPick,.resPick,.orientPick')
 .forEach(x=>x.checked=false);mselLabels();
-urlTagState=null;tagMode='default';urlTagQuery='';
+urlTagState=null;tagMode='default';urlTagQuery='';autoUrlText='';
 const ts=document.getElementById('tagSearch');if(ts)ts.value='';
 if(tagModalOpen)closeTagModal();
 renderUrlTags();renderUrlStatus(null)}
@@ -1038,6 +1063,7 @@ document.querySelectorAll('#crawlCard input,#crawlCard select,#crawlCard textare
 fields[el.id]=el.type==='checkbox'?el.checked:el.value});
 const picks={};['extPick','resPick','orientPick'].forEach(c=>
 picks[c]=[...document.querySelectorAll('.'+c+':checked')].map(x=>x.value));
+fields.url=urlBoxValueForSave();
 return{fields,picks,cats:[...curCats],sources:[...curSources],classifyMode,tagMode,
 urlTagState:urlTagState?JSON.parse(JSON.stringify(urlTagState)):null}}
 function saveActivePage(){if(selectedTaskId||!activePageId)return;
@@ -1059,7 +1085,7 @@ tagMode=snap.tagMode||'default';
 urlTagState=snap.urlTagState||null;urlTagQuery='';
 const ts=document.getElementById('tagSearch');if(ts)ts.value='';
 if(tagModalOpen)closeTagModal();
-renderCats();renderSources();renderClassifyMode();renderUrlTags();mselLabels()}
+renderCats();renderSources();renderClassifyMode();renderUrlTags();mselLabels();restoreAutoUrlMarker()}
 function ensureDefaultPage(){if(!defaultPages.length){
 defaultPages=[{id:++pageSeq,snap:null}];activePageId=defaultPages[0].id;persistPages()}
 if(!defaultPages.find(x=>x.id===activePageId))activePageId=defaultPages[0].id}
@@ -1230,7 +1256,8 @@ items:b.selected_tags.map((n,i)=>({name:n,url:(b.urls||[])[i]||'',isPage:n==='�
 tagMode='url';
 urlTagQuery='';document.getElementById('tagSearch').value='';if(tagModalOpen)closeTagModal();renderUrlTags();
 document.getElementById('tagHint').textContent='该任务已选标签（网址框为实际采集清单，可取消勾选）；改网址后重新点「提取标签」可重选';
-}else{urlTagState=null;tagMode='default';renderUrlTags()}}
+}else{urlTagState=null;tagMode='default';renderUrlTags()}
+restoreAutoUrlMarker()}
 async function editTask(id,scroll=true){
 const t=lastTasks.find(x=>x.id===id);if(!t)return;
 if(t.status==='running')await api('/api/task-control',{id,action:'pause'});
