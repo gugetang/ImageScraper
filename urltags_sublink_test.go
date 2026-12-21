@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -1127,5 +1129,118 @@ func TestProbeURLTagsCategoryAlbumIDsNotPagination(t *testing.T) {
 	}
 	if albums != 2 {
 		t.Fatalf("台湾下应有 2 个图集标签，实际 children=%+v diag=%v", tw.Children, out["diag"])
+	}
+}
+
+// 线上形态（220 标签、zero_new_tag_pages=218）：真实站首页下发
+// 会话 Cookie，子页不带 Cookie 只回导航空壳。此前抓取无 Cookie Jar，
+// 首页标签提到了，分类页全是空壳、无新标签。规格：同会话逐级抓取
+// 带上首页 Cookie，分类页拿到真实内容，标签上千；诊断含子页
+// HTML 长度与无新标签样本标题。
+func TestProbeURLTagsCookieSessionShell(t *testing.T) {
+	nav := `<title>性感美女图片_宅男女神写真_秀色女神</title><div class="nav"><ul>` +
+		`<li><a href="/">本站首页</a></li><li><a href="/album/">女神图集</a><div class="sub"><dl>`
+	for c := 0; c < 60; c++ {
+		nav += fmt.Sprintf(`<dd><a href='/album/t%d/'>分类%d</a></dd>`, 100+c, c)
+	}
+	nav += `</dl></div></li></ul></div>`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if r.URL.Path == "/" {
+			http.SetCookie(w, &http.Cookie{Name: "session", Value: "ok", Path: "/"})
+			fmt.Fprint(w, nav+`<h1>秀色女神</h1>`)
+			return
+		}
+		if ck, err := r.Cookie("session"); err != nil || ck.Value != "ok" {
+			fmt.Fprint(w, nav) // 无 Cookie：导航空壳，无新标签
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/album/t") {
+			var c int
+			fmt.Sscanf(strings.Trim(r.URL.Path, "/"), "album/t%d", &c)
+			s := nav
+			for i := 0; i < 24; i++ {
+				id := 100000 + (c-100)*100 + i
+				s += fmt.Sprintf(`<a href="/album/%d">分类图集%d 50张</a>`, id, id)
+			}
+			fmt.Fprint(w, s)
+			return
+		}
+		fmt.Fprint(w, nav+`<h1>图集</h1><img src="/i/1.jpg"><img src="/i/2.jpg">`)
+	}))
+	defer srv.Close()
+	old := urlTagsFetchFn
+	t.Cleanup(func() { urlTagsFetchFn = old })
+	// 本地 httptest 是 127.0.0.1，生产 SSRF 校验会拦；测试走内部入口，
+	// 其余（Cookie Jar/请求头/重定向）与生产 fetchCtx 完全一致。
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+		return fetchCtxInternal(ctx, proxyStr, rawURL, referer, timeout, maxBytes, true)
+	}
+	out := probeURLTagsDepth("", srv.URL+"/", -1)
+	if total := out["tag_total"].(int); total < 1000 {
+		t.Fatalf("带 Cookie 会话逐级提取标签应上千，实际 tag_total=%d diag=%v samples=%v err=%v final=%v",
+			total, out["diag"], out["diag_samples"], out["error"], out["final_url"])
+	}
+	diag := out["diag"].(map[string]int)
+	if diag["html_bytes"] <= 0 {
+		t.Fatalf("诊断应含子页 HTML 长度，实际 diag=%v", diag)
+	}
+	if samples, ok := out["diag_samples"].([]map[string]any); ok {
+		for _, s := range samples {
+			if s["html_bytes"] == nil || s["title"] == nil {
+				t.Fatalf("无新标签样本应含 HTML 长度与标题，实际 %v", s)
+			}
+		}
+	}
+}
+
+// 轮次按实际提取层级显示：2 级还没提不能先显示 2 轮，
+// 全被过滤的空批次不计轮。进度回调轮次只能随实际抓取推进。
+func TestProbeURLTagsRoundsActualLevel(t *testing.T) {
+	pages := map[string]string{
+		"https://www.example.com/":            `<a href="/album/">女神图集</a><a href="/album/9001">首页推荐 50张</a>`,
+		"https://www.example.com/album/":      `<a href="/album/t165/">台湾</a>`,
+		"https://www.example.com/album/t165/": `<a href="/album/91005">台湾图集甲 50张</a>`,
+		"https://www.example.com/album/91005": `<h1>台湾图集甲</h1><img src="/i/1.jpg"><img src="/i/2.jpg">`,
+	}
+	old := urlTagsFetchFn
+	t.Cleanup(func() { urlTagsFetchFn = old })
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+		if htmlText, ok := pages[rawURL]; ok {
+			return []byte(htmlText), "text/html", rawURL, nil
+		}
+		return []byte("<html></html>"), "text/html", rawURL, nil
+	}
+	var progressRounds []int
+	out := probeURLTagsDepthProgress("", "https://www.example.com/", -1,
+		func(round, pagesFetched, tagTotal int) { progressRounds = append(progressRounds, round) })
+	// 首页(1轮)→女神图集(2轮)→台湾(3轮)→图集(4轮)，首页推荐图集被过滤不计轮
+	if out["rounds"].(int) != 4 {
+		t.Fatalf("轮次应按实际层级=4，实际 rounds=%v diag_rounds=%v", out["rounds"], out["diag_rounds"])
+	}
+	for i, r := range progressRounds {
+		if r < 1 || r > 4 || (i > 0 && r < progressRounds[i-1]) {
+			t.Fatalf("进度轮次应随实际提取单调推进，实际 %v", progressRounds)
+		}
+	}
+	if len(progressRounds) == 0 || progressRounds[0] != 1 {
+		t.Fatalf("首个进度应为第1轮（起始页实际抓取后），实际 %v", progressRounds)
+	}
+	// 图集标签数量：名称自带 50张 必须显示（image_count 与 declared 都带）
+	var find func(n *urlTagNode, url string) *urlTagNode
+	find = func(n *urlTagNode, url string) *urlTagNode {
+		if n.URL == url {
+			return n
+		}
+		for _, ch := range n.Children {
+			if r := find(ch, url); r != nil {
+				return r
+			}
+		}
+		return nil
+	}
+	alb := find(out["tree"].([]*urlTagNode)[0], "https://www.example.com/album/91005")
+	if alb == nil || alb.ImageCount != 50 || alb.DeclaredImageCount != 50 {
+		t.Fatalf("图集标签应带数量 50，实际 %+v", alb)
 	}
 }

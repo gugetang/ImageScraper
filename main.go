@@ -14,6 +14,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -494,30 +495,61 @@ func fetch(proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int
 	return fetchCtx(context.Background(), proxyStr, rawURL, referer, timeout, maxBytes)
 }
 
+// Cookie Jar 按 proxy 缓存复用：真实站首页常下发会话 Cookie
+//（Cloudflare/站点 session），此前抓取无 Jar，子页请求不带 Cookie，
+// 站点只回导航空壳，提取子页全是无新标签（线上 220 标签、
+// zero_new_tag_pages=218）。像浏览器一样同会话逐级点进去，
+// 首页种下的 Cookie 必须带到分类页/图集页。
+var jarCacheMu sync.Mutex
+var jarCache = map[string]http.CookieJar{}
+
+func jarForProxy(proxyStr string) http.CookieJar {
+	jarCacheMu.Lock()
+	defer jarCacheMu.Unlock()
+	if jar, ok := jarCache[proxyStr]; ok {
+		return jar
+	}
+	jar, _ := cookiejar.New(nil)
+	jarCache[proxyStr] = jar
+	return jar
+}
+
 // fetchCtx 同 fetch，但 ctx 取消时立即中断正在进行的请求（任务取消用）
 func fetchCtx(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+	return fetchCtxInternal(ctx, proxyStr, rawURL, referer, timeout, maxBytes, false)
+}
+
+// fetchCtxInternal skipValidate 仅供本地 httptest 夹具（127.0.0.1 会被
+// SSRF 校验拦下）；生产路径恒为 false，校验不绕过。
+func fetchCtxInternal(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64, skipValidate bool) ([]byte, string, string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if maxBytes <= 0 {
 		maxBytes = pageMaxBytes
 	}
-	if err := validateFetchURL(proxyStr, rawURL); err != nil {
-		return nil, "", "", err
+	if !skipValidate {
+		if err := validateFetchURL(proxyStr, rawURL); err != nil {
+			return nil, "", "", err
+		}
 	}
 	req, err := http.NewRequestWithContext(ctx, "GET", rawURL, nil)
 	if err != nil {
 		return nil, "", "", err
 	}
 	req.Header.Set("User-Agent", userAgent)
-	req.Header.Set("Accept", "text/html,application/xhtml+xml,image/*,*/*;q=0.8")
+	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
 	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
 	req.Header.Set("Accept-Encoding", "gzip")
-	req.Header.Set("Sec-CH-UA", `"Chromium";v="120", "Google Chrome";v="120"`)
+	// Sec-CH-UA 版本必须与 UA 的 Chrome/131 一致：此前写 120，
+	// UA/Client-Hints 不一致是 Cloudflare 等风控的机器人信号，
+	// 子页可能只回导航空壳/挑战页。
+	req.Header.Set("Sec-CH-UA", `"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"`)
 	req.Header.Set("Sec-CH-UA-Mobile", "?0")
 	req.Header.Set("Sec-CH-UA-Platform", `"Windows"`)
 	req.Header.Set("Sec-Fetch-Dest", "document")
 	req.Header.Set("Sec-Fetch-Mode", "navigate")
+	req.Header.Set("Sec-Fetch-User", "?1")
 	secFetchSite := "none"
 	if referer != "" {
 		secFetchSite = "same-origin" // 带 Referer 的站内跳转，与浏览器逐级点击一致
@@ -531,10 +563,17 @@ func fetchCtx(ctx context.Context, proxyStr, rawURL, referer string, timeout tim
 	if err != nil {
 		return nil, "", "", err
 	}
-	client := &http.Client{Timeout: timeout, Transport: tr,
+	if skipValidate && proxyStr == "" {
+		tr = tr.Clone()
+		tr.DialContext = (&net.Dialer{Timeout: 15 * time.Second}).DialContext
+	}
+	client := &http.Client{Timeout: timeout, Transport: tr, Jar: jarForProxy(proxyStr),
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 10 {
 				return fmt.Errorf("重定向次数过多")
+			}
+			if skipValidate {
+				return nil
 			}
 			return validateFetchURL(proxyStr, req.URL.String())
 		}}

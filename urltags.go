@@ -51,8 +51,11 @@ type urlTagNode struct {
 	// TotalImageCount 本节点+全部子节点图片合计（未知按 0 计）
 	TotalImageCount int           `json:"total_image_count"`
 	Children        []*urlTagNode `json:"children"`
-	// declaredImageCount 名称/锚文本自带张数（65张/[70P]），图集数量优先取它；
+	// DeclaredImageCount 名称/锚文本自带张数（65张/[70P]），图集数量优先取它；
 	// 详情页标题回填覆盖名称后仍保留，故不只靠最终 Name 解析。
+	// 随 JSON 返回：前端图集标签数量显示兜底（image_count 未知时用它），
+	// 此前不导出，图集标签数量不显示。
+	DeclaredImageCount int `json:"declared_image_count,omitempty"`
 	declaredImageCount int
 }
 
@@ -689,8 +692,11 @@ func extractURLTagsRaw(htmlText, pageURL string) ([]urlTag, int, bool) {
 			if tags[i].DeclaredImageCount == 0 {
 				tags[i].DeclaredImageCount = declared
 			}
-			// 重复链接（封面+标题）用更好的名称升级数字 ID 占位名
-			if pageNumRe.MatchString(tags[i].Name) && !pageNumRe.MatchString(name) {
+			// 重复链接（封面+标题）用更好的名称升级数字 ID/纯张数占位名
+			// （真实站封面锚文本只有「65 张」，标题锚才是图集名）
+			countOnly := regexp.MustCompile(`^\d+\s*(张|幅)$`).MatchString(tags[i].Name)
+			if (pageNumRe.MatchString(tags[i].Name) || countOnly) &&
+				!pageNumRe.MatchString(name) && declaredAlbumImageCount(name) == 0 {
 				tags[i].Name = name
 			}
 			// 同一 URL 下拉+顶行都出现：顶行身份与名称优先（岛国美女 vs 日本）
@@ -754,12 +760,29 @@ func probeURLTags(proxyStr, rawURL string) map[string]any {
 }
 
 type probeFetchedPage struct {
-	reqURL   string
-	finalURL string
-	htmlText string
-	isImage  bool
-	jsonImgs int // >=0 表示 JSON API 页的图片数，-1 表示普通 HTML 页
-	err      error
+	reqURL    string
+	finalURL  string
+	htmlText  string
+	htmlBytes int    // 原始响应字节数：子页空壳时明显小于真实分类页
+	title     string // 页面 <title>：空壳/挑战页标题与真实分类页不同
+	isImage   bool
+	jsonImgs  int // >=0 表示 JSON API 页的图片数，-1 表示普通 HTML 页
+	err       error
+}
+
+var pageTitleRe = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
+
+// probePageTitle 取页面标题（诊断用，截断防日志/响应膨胀）
+func probePageTitle(htmlText string) string {
+	m := pageTitleRe.FindStringSubmatch(htmlText)
+	if m == nil {
+		return ""
+	}
+	title := normalizeTagName(stripTagRe.ReplaceAllString(m[1], ""))
+	if r := []rune(title); len(r) > 80 {
+		title = string(r[:80])
+	}
+	return title
 }
 
 // fetchProbePage 抓一页（走现有 fetch 通道：SSRF 校验、代理、重定向逐跳校验都不绕过，
@@ -777,6 +800,7 @@ func fetchProbePage(ctx context.Context, proxyStr, rawURL, referer string) probe
 		finalURL = rawURL
 	}
 	pg.finalURL = finalURL
+	pg.htmlBytes = len(data)
 	if err != nil {
 		pg.err = err
 		return pg
@@ -795,6 +819,8 @@ func fetchProbePage(ctx context.Context, proxyStr, rawURL, referer string) probe
 		}
 	}
 	pg.htmlText = decodeHTML(data, ctype)
+	pg.htmlBytes = len(data)
+	pg.title = probePageTitle(pg.htmlText)
 	return pg
 }
 
@@ -959,6 +985,9 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 	// 入队/各原因跳过/重定向/无新标签页，随结果返回并记服务端日志。
 	diag := map[string]int{"enqueued": 1} // 起始页计 1
 	var diagRounds []map[string]int
+	// 无新标签子页样本（URL/HTML 长度/标题，最多 5 个）：区分
+	// 导航空壳（短 HTML、站名标题）与真实页无新链接。
+	var diagSamples []map[string]any
 	var roots []*urlTagNode
 	nodeByURL := map[string]*urlTagNode{}
 	var nodeOrder []*urlTagNode // 创建顺序（重挂时子节点顺序稳定）
@@ -1099,13 +1128,6 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 			timedOut = true
 			break
 		}
-		rounds = level + 1
-		roundDiag := map[string]int{"round": rounds, "batch": len(queue),
-			"enqueued_before": diag["enqueued"], "tags_before": tagTotal, "pages_before": pagesFetched}
-		diagRounds = append(diagRounds, roundDiag)
-		if progress != nil {
-			progress(rounds, pagesFetched, tagTotal) // 第N轮开始：前端显示轮次
-		}
 		batch := queue
 		queue = nil
 		// BFS 逐项决定抓不抓，不整批中断队列：首页推荐图集叶子不抓，
@@ -1134,6 +1156,23 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 			}
 			batch = kept
 		}
+		if len(batch) == 0 {
+			continue // 本层全被过滤（如首页推荐图集）：没实际提取，不计轮次
+		}
+		// 轮次按实际提取层级：本批真要抓的页面层级+1。2 级还没提
+		// 就显示 2 轮是虚报（旧逻辑轮开始先报轮次、空批次也计轮）。
+		round := 0
+		for _, item := range batch {
+			if item.level+1 > round {
+				round = item.level + 1
+			}
+		}
+		if round > rounds {
+			rounds = round
+		}
+		roundDiag := map[string]int{"round": round, "batch": len(batch),
+			"enqueued_before": diag["enqueued"], "tags_before": tagTotal, "pages_before": pagesFetched}
+		diagRounds = append(diagRounds, roundDiag)
 		// 同层处理顺序：浅层分类/标签页先于图集详情页。节点上限/总超时截断时，
 		// 先抓分类页才能发现 B 级→图集的父级关系，图集推荐链接不抢占节点名额。
 		sort.SliceStable(batch, func(i, j int) bool {
@@ -1188,6 +1227,7 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 				continue
 			}
 			pagesFetched++
+			diag["html_bytes"] += pg.htmlBytes
 			if level > 0 && !samePagePath(item.url, pg.finalURL) {
 				diag["redirected"]++ // 子页被重定向到别的页（常见回首页）：内容不是本页
 			}
@@ -1302,9 +1342,15 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 			fetchedTags[visitedKey(item.url)] = fetchedPageTags{tags: pageTags, level: level}
 			if newTags := mergeTags(pageTags, pageTotal, pageTruncated); newTags == 0 && level > 0 {
 				diag["zero_new_tag_pages"]++ // 抓到了但没带来新网址：空壳/导航页/内容与已见相同
+				diag["zero_new_html_bytes"] += pg.htmlBytes
+				if len(diagSamples) < 5 {
+					diagSamples = append(diagSamples, map[string]any{
+						"url": safeURLForLog(item.url), "html_bytes": pg.htmlBytes, "title": pg.title,
+					})
+				}
 			}
 			if progress != nil {
-				progress(level+1, pagesFetched, tagTotal)
+				progress(round, pagesFetched, tagTotal)
 			}
 			// 导航链接是全站 chrome：顶行链接父级=根，下拉链接父级=
 			// 所属顶导航项，不按当前页 attach 记录（否则每页的导航
@@ -1446,7 +1492,7 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 		delete(roundDiag, "tags_before")
 		delete(roundDiag, "pages_before")
 		if progress != nil {
-			progress(level+1, pagesFetched, tagTotal)
+			progress(round, pagesFetched, tagTotal)
 		}
 		if urlTagsMaxTags > 0 && nodeCount >= urlTagsMaxTags && len(merged) >= urlTagsMaxTags && len(queue) > 0 {
 			// 树节点与平铺标签都已达返回上限：再抓也只是计数，提前停并以截断明示，
@@ -1501,6 +1547,10 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 	// 详情页自有图计数又可能把图片全排除成 0/1）；其次详情页实际计数；
 	// 两者都没有（未抓到/自有图为 0）保持未知 -1，前端不显示「图 0」。
 	for _, n := range nodeOrder {
+		if n.declaredImageCount == 0 {
+			n.declaredImageCount = declaredAlbumImageCount(n.Name)
+		}
+		n.DeclaredImageCount = n.declaredImageCount
 		if n.Kind != "album" {
 			continue
 		}
@@ -1538,10 +1588,12 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 	out["rounds"] = rounds
 	out["diag"] = diag
 	out["diag_rounds"] = diagRounds
-	log.Printf("标签提取完成: url=%s rounds=%d pages=%d errors=%d tags=%d enqueued=%d visited_skip=%d pagination_skip=%d home_album_skip=%d redirected=%d zero_new_tag_pages=%d",
+	out["diag_samples"] = diagSamples
+	log.Printf("标签提取完成: url=%s rounds=%d pages=%d errors=%d tags=%d enqueued=%d visited_skip=%d pagination_skip=%d home_album_skip=%d redirected=%d zero_new_tag_pages=%d html_bytes=%d zero_new_html_bytes=%d samples=%v",
 		safeURLForLog(u), rounds, pagesFetched, pageErrors, tagTotal,
 		diag["enqueued"], diag["visited_skip"], diag["pagination_skip"],
-		diag["home_album_skip"], diag["redirected"], diag["zero_new_tag_pages"])
+		diag["home_album_skip"], diag["redirected"], diag["zero_new_tag_pages"],
+		diag["html_bytes"], diag["zero_new_html_bytes"], diagSamples)
 	return out
 }
 

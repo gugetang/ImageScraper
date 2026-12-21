@@ -1062,7 +1062,7 @@ if(n.name.toLowerCase().includes(q)||n.url.toLowerCase().includes(q))return true
 return (n.children||[]).some(ch=>treeNodeVisible(ch,q))}
 // 左侧：1/2/3 级层级列表，点哪一级展开它的下拉下级
 // 图片数量文案：未知（-1）/0 不显示「图 0」，有子节点合计时只显示合计
-function imgCountTxt(n){const own=n.image_count>0?n.image_count:0,total=n.total_image_count>0?n.total_image_count:0;
+function imgCountTxt(n){const own=Math.max(n.image_count>0?n.image_count:0,n.declared_image_count>0?n.declared_image_count:0),total=n.total_image_count>0?n.total_image_count:0;
 if(own&&total>own)return '图 '+own+' · 合计 '+total;
 if(own)return '图 '+own;
 if(total)return '合计 '+total;
@@ -1164,7 +1164,8 @@ const tagN=urlTagState.tagTotal||items.filter(i=>!i.isPage).length;
 const pagesN=r.results.reduce((a,x)=>a+(x.pages_fetched||0),0);
 const pageErrN=r.results.reduce((a,x)=>a+(x.page_errors||0),0);
 const diagN=k=>r.results.reduce((a,x)=>a+((x.diag||{})[k]||0),0);
-const diagTxt='（入队'+diagN('enqueued')+'，跳过已访'+diagN('visited_skip')+'/分页'+diagN('pagination_skip')+'/首页图集'+diagN('home_album_skip')+'，重定向'+diagN('redirected')+'，无新标签页'+diagN('zero_new_tag_pages')+'）';
+const diagSample=(r.results.find(x=>(x.diag_samples||[]).length)||{diag_samples:[]}).diag_samples[0];
+const diagTxt='（入队'+diagN('enqueued')+'，跳过已访'+diagN('visited_skip')+'/分页'+diagN('pagination_skip')+'/首页图集'+diagN('home_album_skip')+'，重定向'+diagN('redirected')+'，无新标签页'+diagN('zero_new_tag_pages')+'，子页HTML共'+Math.round(diagN('html_bytes')/1024)+'KB'+(diagSample?'，无新标签样本 '+diagSample.html_bytes+'B《'+(diagSample.title||'无标题')+'》':'')+'）';
 toast(errors.length&&!items.length?'标签提取失败，看标签区提示':
 '提取完成：共 '+Math.max(...r.results.map(x=>x.rounds||1))+' 轮，已采 '+pagesN+' 页'+(pageErrN?'，失败 '+pageErrN+' 页':'')+'，发现标签 '+tagN+' 个'+diagTxt+'，勾选后点「开始采集」只采选中的')}
 function renderUrlTags(){
