@@ -1741,9 +1741,9 @@ func TestProbeURLTagsAlbumsFilteredByDiscoveryCategory(t *testing.T) {
 	}
 }
 
-// Lang：加代理出口，提取默认走代理，限流时换代理/直连轮换。
-// 代理出口子页回限流文案（200 脚本提示）→ 换直连拿到真实分类页；
-// 直连图集页再限流 → 换回代理。成功出口沿用，限流文案不进标签。
+// Lang：默认优先直连，限流自动切设置的代理（cfg.Proxy 香港代理），
+// 不是其他代理。直连分类页回限流文案 → 切 cfg.Proxy 拿到真实页并沿用；
+// 代理图集页再限流 → 切回直连。限流文案不进标签。
 func TestProbeURLTagsRateLimitExitRotation(t *testing.T) {
 	home := `<html><head><title>站名</title></head><body><a href="/album/t165/">台湾</a></body></html>`
 	limited := `<html><body><script>alert("您的请求过于频繁，请稍后再试")</script></body></html>`
@@ -1754,14 +1754,25 @@ func TestProbeURLTagsRateLimitExitRotation(t *testing.T) {
 		"https://www.example.com/album/9001": `<h1>台湾图集甲</h1><img src="/i/1.jpg"><img src="/i/2.jpg">`,
 	}
 	old, oldSlow, oldBypass := urlTagsFetchFn, urlTagsSlowDelay, urlTagsBypassDelay
-	t.Cleanup(func() { urlTagsFetchFn, urlTagsSlowDelay, urlTagsBypassDelay = old, oldSlow, oldBypass })
+	cfgMu.Lock()
+	oldProxy := cfg.Proxy
+	cfg.Proxy = "socks5://127.0.0.1:1080" // 设置里的代理（香港代理形态）
+	cfgMu.Unlock()
+	t.Cleanup(func() {
+		urlTagsFetchFn, urlTagsSlowDelay, urlTagsBypassDelay = old, oldSlow, oldBypass
+		cfgMu.Lock()
+		cfg.Proxy = oldProxy
+		cfgMu.Unlock()
+	})
 	urlTagsSlowDelay, urlTagsBypassDelay = 0, 0
+	var exits []string
 	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64, variant fetchVariant) ([]byte, string, string, error) {
-		// 代理出口：分类页限流；直连：图集页限流。两出口各限一段，须来回轮换
-		if proxyStr != "" && rawURL == "https://www.example.com/album/t165/" {
+		exits = append(exits, proxyStr)
+		// 直连：分类页限流；设置代理：图集页限流。两出口各限一段，须来回切换
+		if proxyStr == "" && rawURL == "https://www.example.com/album/t165/" {
 			return []byte(limited), "text/html", rawURL, nil
 		}
-		if proxyStr == "" && rawURL == "https://www.example.com/album/9001" {
+		if proxyStr != "" && rawURL == "https://www.example.com/album/9001" {
 			return nil, "", rawURL, &httpStatusError{Code: 429}
 		}
 		if htmlText, ok := pages[rawURL]; ok {
@@ -1769,13 +1780,21 @@ func TestProbeURLTagsRateLimitExitRotation(t *testing.T) {
 		}
 		return []byte("<html></html>"), "text/html", rawURL, nil
 	}
-	out := probeURLTagsDepth("socks5://127.0.0.1:1080", "https://www.example.com/", depthSublink)
+	out := probeURLTagsDepth("", "https://www.example.com/", depthSublink) // 默认直连
 	diag := out["diag"].(map[string]int)
 	if diag["rate_limited_pages"] < 2 || diag["exit_rotations"] < 2 || diag["bypass_success"] < 2 {
-		t.Fatalf("限流应换出口轮换两次（代理→直连→代理），diag=%v", diag)
+		t.Fatalf("限流应自动切换两次（直连→设置代理→直连），diag=%v", diag)
 	}
-	if out["fetch_strategy"] != "代理+桌面UA" {
-		t.Fatalf("最后应轮换回代理并沿用，实际 %v diag=%v", out["fetch_strategy"], diag)
+	if out["fetch_strategy"] != "直连+桌面UA" {
+		t.Fatalf("最后应切回直连并沿用，实际 %v diag=%v", out["fetch_strategy"], diag)
+	}
+	if len(exits) == 0 || exits[0] != "" {
+		t.Fatalf("应默认优先直连，出口序列 %v", exits)
+	}
+	for _, e := range exits {
+		if e != "" && e != "socks5://127.0.0.1:1080" {
+			t.Fatalf("只能切设置的代理，不能用其他代理，出口序列 %v", exits)
+		}
 	}
 	for _, tg := range out["tags"].([]urlTag) {
 		if strings.Contains(tg.Name, "过于频繁") {
@@ -1800,9 +1819,9 @@ func TestProbeURLTagsRateLimitExitRotation(t *testing.T) {
 	}
 }
 
-// 提取默认走配置代理：proxy 未传/空/__config__ 用 cfg.Proxy，
-// 只有显式 __direct__ 强制直连。
-func TestHandleURLTagsDefaultProxyExit(t *testing.T) {
+// 提取默认优先直连：前端传什么 proxy 都忽略（不接受其他代理），
+// 限流时 probe 内自动切设置代理 cfg.Proxy。
+func TestHandleURLTagsDirectFirstAutoProxy(t *testing.T) {
 	oldFn := probeURLTagsFn
 	cfgMu.Lock()
 	oldProxy := cfg.Proxy
@@ -1824,10 +1843,11 @@ func TestHandleURLTagsDefaultProxyExit(t *testing.T) {
 		{"urls": []any{"https://www.example.com/"}, "proxy": ""},
 		{"urls": []any{"https://www.example.com/"}, "proxy": "__config__"},
 		{"urls": []any{"https://www.example.com/"}, "proxy": "__direct__"},
+		{"urls": []any{"https://www.example.com/"}, "proxy": "socks5://10.0.0.9:9999"},
 	} {
 		handleURLTags(httptest.NewRecorder(), body)
 	}
-	want := []string{"socks5://127.0.0.1:1080", "socks5://127.0.0.1:1080", "socks5://127.0.0.1:1080", ""}
+	want := []string{"", "", "", "", ""} // 一律直连优先，其他代理不接受
 	for i := range want {
 		if got[i] != want[i] {
 			t.Fatalf("第 %d 次提取出口应为 %q，实际 %q（全部 %v）", i, want[i], got[i], got)

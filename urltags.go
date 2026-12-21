@@ -1506,6 +1506,15 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 		return where + "+桌面UA"
 	}
 	strat := fetchStrategy{proxy: proxyStr, variant: fetchNormal, label: stratLabel(proxyStr, fetchNormal)}
+	// 自动切换的代理出口只用设置里的代理（cfg.Proxy，Lang 的香港代理），
+	// 不用其他代理：入口默认直连（proxyStr 空），限流/回首页时切 cfg.Proxy；
+	// 内部直调传了 proxyStr 时以它为代理出口（测试注入形态）。
+	fallbackProxy := proxyStr
+	if fallbackProxy == "" {
+		cfgMu.RLock()
+		fallbackProxy = cfg.Proxy
+		cfgMu.RUnlock()
+	}
 	bypassFails := 0 // 连续整页换遍方式仍回首页的页数，封顶后不再逐页重试刷站
 	slowed := false  // 检出回首页后降速串行
 	sleepCtx := func(d time.Duration) {
@@ -1588,11 +1597,11 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 			}
 			reportProgress(round, pagesFetched, tagTotal, item.url)
 			pg := fetchProbePage(ctx, strat, item.url, item.referer)
-			// 出口轮换（Lang：提取默认走代理，限流/回首页时换代理/直连轮换）：
+			// 出口自动切换（Lang：默认优先直连，限流/回首页切设置代理）：
 			// 子页内容与首页逐字相同=被回首页，或本页被限流（403/429/503/
 			// 限流文案，含起始页），换出口逐个试：另一出口（代理↔直连）
 			// 桌面/手机/无指纹头，再本出口换指纹、无 Referer。
-			// 哪种拿到真实页，后续全程沿用；再被限流时反向轮换回来。
+			// 哪种拿到真实页，后续全程沿用；再被限流时反向切回。
 			homeShell := level > 0 && pg.err == nil && homeHash != "" && pg.contentHash == homeHash
 			rateLimited := pageRateLimited(pg)
 			if homeShell || rateLimited {
@@ -1623,8 +1632,8 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 							referer: referer,
 						})
 					}
-					// 另一出口：当前走代理就试直连，当前直连就试配置代理
-					otherExit := proxyStr
+					// 另一出口：当前直连就切设置代理，当前走设置代理就切回直连
+					otherExit := fallbackProxy
 					if strat.proxy != "" {
 						otherExit = ""
 					}
@@ -2574,10 +2583,10 @@ func rebuildTagTree(roots, order []*urlTagNode, discovery map[*urlTagNode][]disc
 // probeURLTagsFn 可替换的抓取入口（测试注入，避免真实网络）
 var probeURLTagsFn = probeURLTagsDepth
 
-// handleURLTags POST /api/url-tags {urls:[...], proxy:"__config__"|"__direct__"|"", depth:-2|-1|0, crawl_all:bool}
-// 提取默认走配置代理出口（Lang：加代理出口，限流/回首页时换代理/直连轮换）：
-// proxy 未传/空/__config__ 都用 cfg.Proxy（未配置则直连），
-// 只有显式 "__direct__" 才强制直连。
+// handleURLTags POST /api/url-tags {urls:[...], depth:-2|-1|0, crawl_all:bool}
+// 提取默认优先直连，限流/回首页时自动切设置里的代理（cfg.Proxy，
+// Lang 的香港代理），不是其他代理：前端传的 proxy 一律忽略，
+// 不接受任意代理出口。
 // depth 按采集模式：-1/旧 crawl_all/旧 1~3=当前页面+子链不限深度，0=当前页面；
 // -2=选中页面：提取按子链不限深度建树供勾选（采集时只采勾选节点）。
 // 未传 depth 且无 crawl_all 的旧前端保持只抓当前页。
@@ -2616,14 +2625,7 @@ func handleURLTags(w http.ResponseWriter, body map[string]any) {
 			depth = depthSublink // 选中页面提取标签：不限深度建树供勾选
 		}
 	}
-	proxyStr := str(body["proxy"])
-	if proxyStr == "__direct__" {
-		proxyStr = ""
-	} else if proxyStr == "" || proxyStr == "__config__" {
-		cfgMu.RLock()
-		proxyStr = cfg.Proxy
-		cfgMu.RUnlock()
-	}
+	proxyStr := "" // 默认优先直连；限流时 probe 内自动切 cfg.Proxy
 	if boolOf(body["async"]) {
 		// 异步提取：立即返回 job_id，前端轮询 /api/url-tags/status 看进度。
 		// 子链不限深度递归提取可能远超反向代理超时，同步长请求会被代理 504 掐断，

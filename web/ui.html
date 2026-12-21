@@ -1136,7 +1136,7 @@ showCurrent(urls[0]||'');
 const mode=normalizeCrawlModeValue(document.getElementById('crawlMode').value);
 // 异步提取+轮询进度：子链不限深度递归提取是长任务，同步请求会被反向代理超时 504 掐断
 let r=await api('/api/url-tags',{urls:urls,depth:mode==='0'?0:-1,crawl_all:mode==='sublink',async:true,
-proxy:'__config__'});
+proxy:'__auto__'}); // 默认直连，限流自动切设置代理
 if(r&&r.job_id&&!Array.isArray(r.results)){
 let fails=0;
 while(true){
