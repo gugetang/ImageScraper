@@ -287,7 +287,7 @@ label{margin:6px 0 2px}
     </div>
     </div>
     <div class="row catRow">
-      <div><label>每词数量</label><input id="count" type="number" value="1000" min="0" max="20000" placeholder="0/空=不限制"></div>
+      <div><label>每词数量</label><input id="count" type="number" value="0" min="0" max="20000" placeholder="0/空=不限制"></div>
       <div><label>分类</label><div class="chips" id="classifyModeChips" style="margin-bottom:0"></div></div>
     </div>
     <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:2px">
@@ -332,7 +332,7 @@ label{margin:6px 0 2px}
           <option value="par">同时采集</option></select></div>
       <div><label>重试次数</label><input id="retryCount" type="number" value="0" min="0" max="50"></div>
       <div><label>封禁等待</label><input id="banWait" type="number" value="30" min="1" max="86400"></div>
-      <div><label>采集频率（空/0=不限）</label><div style="display:flex;gap:6px;align-items:center"><input id="freqSec" type="number" value="300" min="0" style="min-width:0;flex:1"><span class="hint" style="margin:0;flex:0 0 auto">秒 /</span><input id="freqCount" type="number" value="100" min="0" style="min-width:0;flex:1"><span class="hint" style="margin:0;flex:0 0 auto">次</span></div></div>
+      <div><label>采集频率（空/0=不限）</label><div style="display:flex;gap:6px;align-items:center"><input id="freqSec" type="number" value="0" min="0" style="min-width:0;flex:1"><span class="hint" style="margin:0;flex:0 0 auto">秒 /</span><input id="freqCount" type="number" value="0" min="0" style="min-width:0;flex:1"><span class="hint" style="margin:0;flex:0 0 auto">次</span></div></div>
     </div>
     <div class="actionArea">
     <div class="schedRow">
@@ -737,8 +737,8 @@ toast(r.ok?'OpenList 连接成功':'连接失败：'+(r.error||''))}
 function freqValue(){const sec=+document.getElementById('freqSec').value,cnt=+document.getElementById('freqCount').value;
 return sec>0&&cnt>0?sec+'s/'+cnt+'次':''}
 function setFreq(v){const m=String(v||'').match(/^\s*(\d+(?:\.\d+)?)\s*s?\s*\/\s*(\d+)\s*(?:次)?\s*$/);
-document.getElementById('freqSec').value=m?m[1]:300;
-document.getElementById('freqCount').value=m?m[2]:100}
+document.getElementById('freqSec').value=m?m[1]:0;
+document.getElementById('freqCount').value=m?m[2]:0}
 function applyPrefs(p){
 if(Array.isArray(p.categories))curCats=new Set(p.categories);
 if(Array.isArray(p.sources))curSources=new Set(p.sources.filter(k=>SRC_DEFS.some(s=>s[0]===k)));
@@ -964,11 +964,11 @@ toast(r.ok?'采集测试开始（不下载不上传）':'失败：'+(r.error||''
 function clearDefaultForm(){
 curCats=new Set();editCats=false;renderCats();curSources=new Set(SRC_DEFS.map(s=>s[0]));renderSources();
 const set=(i,v)=>{document.getElementById(i).value=v};
-set('url','');set('count','1000');classifyMode='keyword';renderClassifyMode();
+set('url','');set('count','0');classifyMode='keyword';renderClassifyMode();
 set('minsize','0');set('minsizeUnit','KB');
 set('maxsize','0');set('maxsizeUnit','MB');
 set('crawlMode','all');set('urlMode','seq');set('retryCount','0');
-set('banWait','30');set('freqSec','300');set('freqCount','100');
+set('banWait','30');set('freqSec','0');set('freqCount','0');
 document.getElementById('proxyOn').checked=false;
 document.querySelectorAll('.extPick,.resPick,.orientPick')
 .forEach(x=>x.checked=false);mselLabels();
@@ -1238,7 +1238,7 @@ curSources=Array.isArray(b.sources)?new Set(b.sources.filter(k=>SRC_DEFS.some(s=
 renderSources();
 const set=(i,v)=>{if(v!==undefined&&v!==null)document.getElementById(i).value=v};
 set('url',(b.urls||[]).join('\n'));
-set('count',b.count===null||b.count===undefined?'':b.count);
+set('count',b.count===null||b.count===undefined?0:b.count);
 classifyMode=b.classify_mode==='tag'?'tag':'keyword';renderClassifyMode();set('crawlMode',b.crawl_all||b.depth===undefined||b.depth===null||+b.depth<0?'all':String(Math.min(3,Math.max(0,+b.depth||0))));
 set('urlMode',b.url_parallel?'par':'seq');
 set('retryCount',b.retry_count===undefined?0:b.retry_count);

@@ -159,7 +159,7 @@ func buildCrawlOpts(body map[string]any) (*crawlOpts, string, string) {
 	cfgMu.RUnlock()
 	testOnly, _ := body["test_only"].(bool)
 	opts := &crawlOpts{
-		Count: parseLimit("count", 1000), URLCount: parseLimit("url_count", 0),
+		Count: parseLimit("count", 0), URLCount: parseLimit("url_count", 0),
 		MinSizeKB: parseLimit("min_size_kb", 0), MaxSizeKB: parseLimit("max_size_kb", 0),
 		Upload: olEnabled && olAutoUpload && !testOnly, TestOnly: testOnly,
 		Sorting: str(body["sorting"]), CrawlAll: boolOf(body["crawl_all"]),
