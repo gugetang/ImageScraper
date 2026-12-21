@@ -93,16 +93,14 @@ func normalizeDepth(v any, present bool) int {
 	return d
 }
 
-// depthPageLimit 采集模式对应的翻页上限：所有页面用数据源自身上限，
-// 当前页面只采第 1 页，当前页面+子链N 最多采 N+1 页。
-func depthPageLimit(depth, def int) int {
+// depthPageLimit 采集模式对应的翻页上限：全部模式不兜底，
+// 所有页面（depth<0）返回 0=不限，翻到无新图为止；
+// 当前页面只采第 1 页，当前页面+子链N 最多采 N+1 页（深度语义保留）。
+func depthPageLimit(depth int) int {
 	if depth < 0 {
-		return def
+		return 0
 	}
-	if limit := depth + 1; limit < def {
-		return limit
-	}
-	return def
+	return depth + 1
 }
 
 func depthModeName(depth int) string {
@@ -206,13 +204,9 @@ func bingImages(task *Task, preset *Category, keyword string, count, minSizeKB, 
 	}
 	var results []imgItem
 	seen := map[string]bool{}
-	maxPage := 20
-	if count > 500 {
-		maxPage = 200
-	}
-	maxPage = depthPageLimit(depth, maxPage)
+	maxPage := depthPageLimit(depth) // 0=不限
 	const pageSize = 35
-	for page := 0; len(results) < count && page < maxPage; page++ {
+	for page := 0; len(results) < count && (maxPage <= 0 || page < maxPage); page++ {
 		if task != nil && task.isCancelled() {
 			return results, nil
 		}
@@ -352,12 +346,8 @@ func googleImages(task *Task, preset *Category, keyword string, count, minSizeKB
 	}
 	var results []imgItem
 	seen := map[string]bool{}
-	maxPage := 10
-	if count > 500 {
-		maxPage = 50
-	}
-	maxPage = depthPageLimit(depth, maxPage)
-	for page := 0; len(results) < count && page < maxPage; page++ {
+	maxPage := depthPageLimit(depth) // 0=不限
+	for page := 0; len(results) < count && (maxPage <= 0 || page < maxPage); page++ {
 		if task != nil && task.isCancelled() {
 			return results, nil
 		}

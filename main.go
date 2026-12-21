@@ -1093,7 +1093,7 @@ func collectFromURLFetchFound(startURL string, depth, maxPages int, log func(str
 		return n
 	}
 	var out []imgItem
-	for remaining() > 0 && (maxPages <= 0 || len(seenPages) < maxPages) { // maxPages<=0 页数不限（整站模式）
+	for remaining() > 0 && (maxPages <= 0 || len(seenPages) < maxPages) { // maxPages<=0 页数不限（全部模式不兜底）
 		if task != nil {
 			if task.isCancelled() {
 				log("已取消，停止网址采集")
@@ -1257,12 +1257,8 @@ func wallhaven(task *Task, preset *Category, keyword, sorting string, count, min
 		sorting = "relevance"
 	}
 	var results []imgItem
-	maxPage := 20
-	if count > 500 {
-		maxPage = 200
-	}
-	maxPage = depthPageLimit(depth, maxPage)
-	for page := 1; len(results) < count && page <= maxPage; page++ {
+	maxPage := depthPageLimit(depth) // 0=不限
+	for page := 1; len(results) < count && (maxPage <= 0 || page <= maxPage); page++ {
 		if task != nil && task.isCancelled() {
 			return results, nil
 		}
@@ -1311,12 +1307,8 @@ func openverse(task *Task, preset *Category, keyword string, count, minSizeKB, d
 		q = preset.Query
 	}
 	var results []imgItem
-	maxPage := 10
-	if count > 500 {
-		maxPage = 100
-	}
-	maxPage = depthPageLimit(depth, maxPage)
-	for page := 1; len(results) < count && page <= maxPage; page++ {
+	maxPage := depthPageLimit(depth) // 0=不限
+	for page := 1; len(results) < count && (maxPage <= 0 || page <= maxPage); page++ {
 		if task != nil && task.isCancelled() {
 			return results, nil
 		}
@@ -1366,13 +1358,9 @@ func commons(task *Task, preset *Category, keyword string, count, minSizeKB, dep
 		q = preset.Query
 	}
 	var results []imgItem
-	maxOffset := 500
-	if count > 500 {
-		maxOffset = 5000
-	}
-	// Wikimedia 每批 50 条：采集模式按批数（页数）封顶
-	maxBatch := depthPageLimit(depth, maxOffset/50)
-	for offset, batch := 0, 0; len(results) < count && offset < maxOffset && batch < maxBatch; batch++ {
+	// Wikimedia 每批 50 条：所有页面不限批数，深度模式按批数（页数）限
+	maxBatch := depthPageLimit(depth) // 0=不限
+	for offset, batch := 0, 0; len(results) < count && (maxBatch <= 0 || batch < maxBatch); batch++ {
 		if task != nil && task.isCancelled() {
 			return results, nil
 		}

@@ -38,7 +38,7 @@ func TestBuildCrawlOptsValidation(t *testing.T) {
 	}
 	opts, _, errStr := buildCrawlOpts(map[string]any{
 		"categories": []any{"scenery", "scenery", "anime", "anime"},
-		"count":      999999, "url_count": 999999, "ban_wait": 999999, "depth": 0, // 非整站才封顶；所有页面不兜底
+		"count":      999999, "url_count": 999999, "ban_wait": 999999, "depth": 0, // 全部模式不兜底，count/url_count 原值保留
 		"freq": "999999s/999999次",
 	})
 	if errStr != "" {
@@ -47,9 +47,9 @@ func TestBuildCrawlOptsValidation(t *testing.T) {
 	if len(opts.Categories) != 2 {
 		t.Fatalf("categories 未去重: %v", opts.Categories)
 	}
-	if opts.Count != 20000 || opts.URLCount != 20000 || opts.BanWait != 86400 ||
+	if opts.Count != 999999 || opts.URLCount != 999999 || opts.BanWait != 86400 ||
 		opts.FreqWindow != 86400 || opts.FreqLimit != 10000 {
-		t.Fatalf("上限未封顶: %+v", opts)
+		t.Fatalf("count/url_count 应原值保留、其余上限封顶: %+v", opts)
 	}
 	// 所有 0 都是不限：count/min/max/ban_wait/retry/freq 填 0 不被默认值覆盖
 	opts, _, _ = buildCrawlOpts(map[string]any{

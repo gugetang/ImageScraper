@@ -360,23 +360,18 @@ func saveHashIndex(saveRoot string, index *hashIndex) {
 	saveHashIndexLocked(saveRoot, index)
 }
 
-// pipeRoom 流水线限额：所有页面（整站 crawl_all/depth<0）不兜底，limited=false 不截断，
-// 采到队列空为止（每词数量 count 在来源采集层另行限制，0=不限）；
-// 非整站总量上限 20000，网址图再受 URLCount 限。
+// pipeRoom 流水线限额：全部采集模式都不兜底，无总量上限，采到队列空为止
+// （每词数量 count 在来源采集层按用户显式值限制，0=不限）；
+// 仅用户显式设的 url_count 仍限网址图数量。
 func pipeRoom(crawlAll bool, depth, enqueued, urlEnqueued, urlCount int, isURL bool) (room int, limited bool) {
-	if crawlAll || depth < 0 {
-		return 0, false
-	}
-	room = 20000 - enqueued
 	if isURL && urlCount > 0 {
-		if r := urlCount - urlEnqueued; r < room {
-			room = r
+		room = urlCount - urlEnqueued
+		if room < 0 {
+			room = 0
 		}
+		return room, true
 	}
-	if room < 0 {
-		room = 0
-	}
-	return room, true
+	return 0, false
 }
 
 func markUploaded(saveRoot, rel string) {
@@ -1793,9 +1788,9 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 	defer close(stopSaver)
 
 	// 流水线入队：采集回调/合并把新图立即送入下载队列，total 动态增长；
-	// 限额在此生效（非整站：网址图 URLCount、总量 20000；所有页面不兜底），截断只记一次日志。
+	// 限额在此生效（全部模式不兜底，仅显式 url_count 限网址图），截断只记一次日志。
 	var pipeCapMu sync.Mutex
-	pipeEnqueued := task.done // 已完成数计入总量上限
+	pipeEnqueued := task.done
 	pipeURLEnqueued := 0
 	pipeTruncLogged := false
 	enqueuePipeline := func(items []imgItem, isURL bool, countTotal bool) int {
@@ -1808,7 +1803,7 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 			if limited && len(items) > room {
 				if !pipeTruncLogged {
 					pipeTruncLogged = true
-					task.log(fmt.Sprintf("采集图片超过限额（网址上限/总量 20000），多余 %d 张不入下载队列", len(items)-room))
+					task.log(fmt.Sprintf("采集图片超过显式网址上限，多余 %d 张不入下载队列", len(items)-room))
 				}
 				items = items[:room]
 			}
@@ -1940,12 +1935,12 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 			} else if strings.Contains(host, "veil.ortlinde.com") {
 				found = collectVeilAPI(pageURL, newOpts.Count, task.log, task, onFound)
 			} else {
-				maxPages := 50
 				depth := newOpts.Depth
 				if newOpts.CrawlAll || depth < 0 {
-					depth, maxPages = 999, 0 // 整站页数不限（0=不限）
+					depth = 999
 				}
-				found = collectFromURL(pageURL, depth, maxPages, task.log, task, forcedSub, onFound)
+				// 全部模式页数不兜底（0=不限），深度语义保留
+				found = collectFromURL(pageURL, depth, 0, task.log, task, forcedSub, onFound)
 			}
 			found = applyForcedURLSub(found, forcedSub)
 			task.mu.Lock()
@@ -2091,7 +2086,7 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 			}
 		} else {
 			task.log("采集 " + pageURL)
-			found = collectFromURL(pageURL, opts.Depth, 50, task.log, task, forcedSub, onFound)
+			found = collectFromURL(pageURL, opts.Depth, 0, task.log, task, forcedSub, onFound) // 页数不兜底，深度语义保留
 		}
 		found = applyForcedURLSub(found, forcedSub)
 		// 每个网址采完立即合并计数并落盘断点（已采网址+已发现清单），

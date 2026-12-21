@@ -172,9 +172,8 @@ func TestDepthMode(t *testing.T) {
 			t.Errorf("case %d retry_count 缺失应默认 0, got %d", i, opts.RetryCount)
 		}
 	}
-	if depthPageLimit(-1, 20) != 20 || depthPageLimit(0, 20) != 1 ||
-		depthPageLimit(1, 20) != 2 || depthPageLimit(3, 20) != 4 ||
-		depthPageLimit(10, 5) != 5 {
+	if depthPageLimit(-1) != 0 || depthPageLimit(0) != 1 ||
+		depthPageLimit(1) != 2 || depthPageLimit(3) != 4 {
 		t.Error("depthPageLimit 逻辑错误")
 	}
 	if depthModeName(-1) != "所有页面" || depthModeName(0) != "当前页面" ||

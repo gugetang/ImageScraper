@@ -194,16 +194,8 @@ func buildCrawlOpts(body map[string]any) (*crawlOpts, string, string) {
 	if opts.BanWait > 86400 {
 		opts.BanWait = 86400
 	}
-	// 数量语义：count/url_count 为 0 = 不限制；非整站显式值封顶 20000 且总量兜底 20000，
-	// 所有页面（crawl_all/depth<0）不兜底，显式 count 按原值限（0=不限）
-	if !opts.CrawlAll && opts.Depth >= 0 {
-		if opts.Count > 20000 {
-			opts.Count = 20000
-		}
-		if opts.URLCount > 20000 {
-			opts.URLCount = 20000
-		}
-	}
+	// 数量语义：count/url_count 为 0 = 不限制；全部采集模式都不兜底，
+	// 显式值按原值生效，不封顶
 	if opts.MinSizeKB > 0 && opts.MaxSizeKB > 0 && opts.MinSizeKB > opts.MaxSizeKB {
 		return nil, "", "最小大小不能大于最大大小"
 	}

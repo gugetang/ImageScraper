@@ -101,7 +101,7 @@ func TestLinkPriority(t *testing.T) {
 	}
 }
 
-// 整站 maxPages=0 页数不限：超过非整站 50 页上限仍继续采完，不报截断。
+// maxPages=0 页数不限（全部模式不兜底）：超过 50 页仍继续采完，不报截断。
 func TestCrawlAllMaxPagesZeroUnlimited(t *testing.T) {
 	const n = 120
 	fetchFn := func(task *Task, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
