@@ -340,6 +340,12 @@ func probeFollowLinks(htmlText, pageURL, startHost string) []string {
 // 返回上限 urlTagsMaxTags，超限或总超时都置 truncated（超时另置 timeout），
 // 返回已提取部分，不静默。image_count 只数起始页（与旧口径一致）。
 func probeURLTagsDepth(proxyStr, rawURL string, depth int) map[string]any {
+	return probeURLTagsDepthProgress(proxyStr, rawURL, depth, nil)
+}
+
+// probeURLTagsDepthProgress 同 probeURLTagsDepth，progress 非空时每处理完一页
+// 回报累计已采页数/标签总数（异步提取任务的进度显示用）。
+func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func(pagesFetched, tagTotal int)) map[string]any {
 	out := map[string]any{
 		"url": rawURL, "final_url": "", "image_count": 0,
 		"tags": []urlTag{}, "tree": []*urlTagNode{}, "tag_total": 0, "truncated": false, "timeout": false,
@@ -547,6 +553,9 @@ func probeURLTagsDepth(proxyStr, rawURL string, depth int) map[string]any {
 			}
 			pageTags, pageTotal, pageTruncated := extractURLTagsRaw(pg.htmlText, pg.finalURL)
 			mergeTags(pageTags, pageTotal, pageTruncated)
+			if progress != nil {
+				progress(pagesFetched, tagTotal)
+			}
 			// 子标签建子节点（任意深度）；已存在的节点只累加引用计数，不重复挂载
 			childNodes := map[string]*urlTagNode{}
 			if attach != nil {
@@ -581,6 +590,15 @@ func probeURLTagsDepth(proxyStr, rawURL string, depth int) map[string]any {
 					}
 				}
 			}
+		}
+		if progress != nil {
+			progress(pagesFetched, tagTotal)
+		}
+		if nodeCount >= urlTagsMaxTags && len(merged) >= urlTagsMaxTags && len(queue) > 0 {
+			// 树节点与平铺标签都已达返回上限：再抓也只是计数，提前停并以截断明示，
+			// 避免所有页面模式对大站白抓到总超时（结果本就是已提取部分）
+			truncated = true
+			break
 		}
 		if ctx.Err() != nil && len(queue) > 0 {
 			timedOut = true
@@ -670,10 +688,42 @@ func handleURLTags(w http.ResponseWriter, body map[string]any) {
 		proxyStr = cfg.Proxy
 		cfgMu.RUnlock()
 	}
+	if boolOf(body["async"]) {
+		// 异步提取：立即返回 job_id，前端轮询 /api/url-tags/status 看进度。
+		// 所有页面递归提取可能远超反向代理超时，同步长请求会被代理 504 掐断，
+		// 超时返回已提取部分的逻辑根本没机会生效——异步后单次请求都是短请求。
+		job := startURLTagsJob(proxyStr, urls, depth)
+		sendJSON(w, map[string]any{"ok": true, "job_id": job.id, "status": "running"}, 200)
+		return
+	}
+	results := runURLTags(proxyStr, urls, depth, nil)
+	sendJSON(w, map[string]any{
+		"ok": true, "results": results, "truncated_urls": false, // 网址数不限, 字段保留兼容旧前端
+	}, 200)
+}
+
+// runURLTags 并发提取多个网址；progress 非空时回报全部网址合计已采页数/标签数。
+func runURLTags(proxyStr string, urls []string, depth int, progress func(pagesFetched, tagTotal int)) []map[string]any {
 	results := make([]map[string]any, len(urls))
 	workers := urlTagsWorkers
 	if len(urls) < workers {
 		workers = len(urls)
+	}
+	var progMu sync.Mutex
+	lastPages := make([]int, len(urls))
+	lastTags := make([]int, len(urls))
+	totalPages, totalTags := 0, 0
+	report := func(i, pages, tags int) {
+		if progress == nil {
+			return
+		}
+		progMu.Lock()
+		totalPages += pages - lastPages[i]
+		totalTags += tags - lastTags[i]
+		lastPages[i], lastTags[i] = pages, tags
+		p, t := totalPages, totalTags
+		progMu.Unlock()
+		progress(p, t)
 	}
 	jobs := make(chan int)
 	var wg sync.WaitGroup
@@ -693,7 +743,18 @@ func handleURLTags(w http.ResponseWriter, body map[string]any) {
 							}
 						}
 					}()
-					results[i] = probeURLTagsFn(proxyStr, u, depth) // 单个超时/失败只记该条 error
+					// 单个超时/失败只记该条 error；probeURLTagsFn 被测试替换时无进度回调，
+					// 完成时按结果补报一次进度
+					if progress != nil && probeURLTagsFnIsDefault() {
+						results[i] = probeURLTagsDepthProgress(proxyStr, u, depth, func(p, t int) { report(i, p, t) })
+					} else {
+						results[i] = probeURLTagsFn(proxyStr, u, depth)
+					}
+					if progress != nil {
+						pages, _ := results[i]["pages_fetched"].(int)
+						tags, _ := results[i]["tag_total"].(int)
+						report(i, pages, tags)
+					}
 				}()
 			}
 		}()
@@ -703,7 +764,87 @@ func handleURLTags(w http.ResponseWriter, body map[string]any) {
 	}
 	close(jobs)
 	wg.Wait()
-	sendJSON(w, map[string]any{
-		"ok": true, "results": results, "truncated_urls": false, // 网址数不限, 字段保留兼容旧前端
-	}, 200)
+	return results
+}
+
+// probeURLTagsFnIsDefault 判断抓取入口是否仍为默认实现（测试注入时走注入函数）
+func probeURLTagsFnIsDefault() bool {
+	return fmt.Sprintf("%p", probeURLTagsFn) == fmt.Sprintf("%p", probeURLTagsDepth)
+}
+
+// ---- 异步提取任务：job 注册表，完成后保留结果供轮询取走，过期清理 ----
+
+type urlTagsJob struct {
+	id           string
+	mu           sync.Mutex
+	done         bool
+	pagesFetched int
+	tagTotal     int
+	results      []map[string]any
+	createdAt    time.Time
+	doneAt       time.Time
+}
+
+var (
+	urlTagsJobsMu sync.Mutex
+	urlTagsJobs   = map[string]*urlTagsJob{}
+)
+
+// urlTagsJobTTL 完成任务结果保留时长（前端轮询取走后即不再需要）
+var urlTagsJobTTL = 10 * time.Minute
+
+func startURLTagsJob(proxyStr string, urls []string, depth int) *urlTagsJob {
+	job := &urlTagsJob{id: randomIDGen() + randomIDGen(), createdAt: time.Now()}
+	urlTagsJobsMu.Lock()
+	// 清理过期完成任务，防注册表无限增长
+	for id, j := range urlTagsJobs {
+		j.mu.Lock()
+		expired := j.done && time.Since(j.doneAt) > urlTagsJobTTL
+		j.mu.Unlock()
+		if expired {
+			delete(urlTagsJobs, id)
+		}
+	}
+	urlTagsJobs[job.id] = job
+	urlTagsJobsMu.Unlock()
+	go func() {
+		results := runURLTags(proxyStr, urls, depth, func(pages, tags int) {
+			job.mu.Lock()
+			job.pagesFetched, job.tagTotal = pages, tags
+			job.mu.Unlock()
+		})
+		job.mu.Lock()
+		job.results = results
+		job.done = true
+		job.doneAt = time.Now()
+		job.mu.Unlock()
+	}()
+	return job
+}
+
+// handleURLTagsStatus POST /api/url-tags/status {job_id}
+// 返回 {ok,status:running|done,pages_fetched,tag_total[,results,truncated_urls]}
+func handleURLTagsStatus(w http.ResponseWriter, body map[string]any) {
+	id := str(body["job_id"])
+	urlTagsJobsMu.Lock()
+	job := urlTagsJobs[id]
+	urlTagsJobsMu.Unlock()
+	if job == nil {
+		sendJSON(w, map[string]any{"error": "提取任务不存在或已过期，请重新提取"}, 404)
+		return
+	}
+	job.mu.Lock()
+	defer job.mu.Unlock()
+	out := map[string]any{
+		"ok": true, "job_id": job.id,
+		"pages_fetched": job.pagesFetched, "tag_total": job.tagTotal,
+	}
+	if job.done {
+		out["status"] = "done"
+		out["results"] = job.results
+		out["truncated_urls"] = false
+	} else {
+		out["status"] = "running"
+	}
+	sendJSON(w, out, 200)
 }

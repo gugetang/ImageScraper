@@ -1022,8 +1022,18 @@ async function probeUrlTags(urls){
 const btn=document.getElementById('extractBtn');const old=btn.textContent;
 btn.disabled=true;btn.textContent='提取中…';
 const mode=document.getElementById('crawlMode').value;
-const r=await api('/api/url-tags',{urls:urls,depth:mode==='all'||mode==='selected'?-1:+mode,crawl_all:mode==='all',
+// 异步提取+轮询进度：所有页面递归提取是长任务，同步请求会被反向代理超时 504 掐断
+let r=await api('/api/url-tags',{urls:urls,depth:mode==='all'||mode==='selected'?-1:+mode,crawl_all:mode==='all',async:true,
 proxy:document.getElementById('proxyOn').checked?'__config__':''});
+if(r&&r.job_id&&!Array.isArray(r.results)){
+let fails=0;
+while(true){
+await new Promise(res=>setTimeout(res,1000));
+const s=await api('/api/url-tags/status',{job_id:r.job_id});
+if(!s||s.error){if(++fails>=5){r=s;break}continue}
+fails=0;
+if(s.status==='done'){r=s;break}
+btn.textContent='提取中… 已采 '+(s.pages_fetched||0)+' 页 · 标签 '+(s.tag_total||0)+' 个'}}
 btn.disabled=false;btn.textContent=old;
 if(!r||r.error||!Array.isArray(r.results)){toast('标签抓取失败：'+((r&&r.error)||'未知错误'));return}
 const items=[],errors=[],trees=[];
