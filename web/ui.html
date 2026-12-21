@@ -50,7 +50,10 @@ font-size:13px;background:#14161a}
 #urlTags.stale{opacity:.55}
 .urlRow{display:flex;flex-direction:column;gap:8px}
 .urlRow textarea{width:100%;box-sizing:border-box}
-#extractBtn{margin:0;width:100%;white-space:nowrap;padding:9px 16px;font-weight:700}
+#extractBtn{margin:0;width:100%;white-space:nowrap;padding:9px 16px;font-weight:700;transition:background .15s}
+#extractBtn.extracting{background:#e67e22}
+#extractBtn.paused{background:#2ecc71}
+#extractProgress{display:none;margin:4px 0 0;word-break:break-all}
 .tagBar{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 .tagBar .tagHint{font-size:12px;color:#9aa3ad;flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #tagAllBtn,#tagModalAllBtn{margin:0;padding:6px 14px;font-size:13px;font-weight:700;background:#2ecc71;color:#fff;border-radius:8px;min-height:34px;white-space:nowrap}
@@ -370,9 +373,10 @@ label{margin:6px 0 2px}
     </div>
     <div class="urlRow">
       <textarea id="url" rows="2" placeholder="https://example.com/gallery（每行一个，可多个）"></textarea>
+      <div id="extractProgress" class="hint"></div>
+      <div id="extractCurrent" class="hint" style="display:none;margin:4px 0 0;word-break:break-all"></div>
       <button type="button" id="extractBtn" onclick="extractTags()">提取标签</button>
     </div>
-    <div id="extractCurrent" class="hint" style="display:none;margin:4px 0 0;word-break:break-all"></div>
     <div class="hint" style="margin:4px 0 0">勾选关键词/数据源自动填入搜索网址（采集仍按关键词+数据源）；手填网址后不再自动覆盖，点「提取标签」可按标签采集</div>
     <div id="urlStatus"></div>
     <div class="sec">图片设置</div>
@@ -935,6 +939,7 @@ proxy:document.getElementById('proxyOn').checked?'__config__':'',
 // ---- 标签区双态：默认关键词(内置预设) / 网址一级标签(提取后切换显示同一区域) ----
 // 路径1 添加网址→提取标签→采集: 只采选中标签链接; 路径2 不提取: 网址+默认关键词照常采集
 let tagMode='default'; // 'default' | 'url'
+let extractJob=null; // {id,paused} 提取中点按钮=暂停/继续
 let urlTagState=null; // {source:[网址],items:[{name,url,isPage,imgCount,linkCount,on}],errors:[],stale:bool}
 function renderTagArea(){
 const isUrlTagMode=tagMode==='url'&&!!urlTagState;
@@ -942,10 +947,16 @@ document.getElementById('tagAreaTitle').textContent=isUrlTagMode?'网址标签':
 document.getElementById('defaultTags').style.display=isUrlTagMode?'none':'';
 document.getElementById('urlTags').style.display=isUrlTagMode?'':'none';
 const eb=document.getElementById('extractBtn');
-if(eb&&!eb.disabled)eb.textContent=isUrlTagMode?(urlTagState.stale?'重新提取':'提取标签'):'提取标签'}
+if(eb&&!eb.disabled&&!extractJob)eb.textContent=isUrlTagMode?(urlTagState.stale?'重新提取':'提取标签'):'提取标签'}
 function backToDefaultTags(){tagMode='default';syncCrawlModeLock();if(tagModalOpen)closeTagModal();setClassifyMode('keyword');renderTagArea();
 toast('已切回默认关键词，采集按默认关键词+网址进行')}
 async function extractTags(){
+if(extractJob){ // 提取中：点击变色暂停，再点继续
+const wantPaused=!extractJob.paused;
+const r=await api('/api/url-tags/pause',{job_id:extractJob.id,paused:wantPaused});
+if(r&&!r.error){extractJob.paused=!!r.paused;syncExtractBtn()}
+else toast('暂停/继续失败：'+((r&&r.error)||'未知错误'));
+return}
 if(crawlLocked)return;
 if(isAutoUrlBox()){toast('网址框是自动填入的搜索网址，采集直接按关键词+数据源进行；填自己的网址后可提取标签');return}
 const urls=typedUrls();
@@ -1127,9 +1138,16 @@ return '<div class="treeLayout"><div class="treeLeft">'
 +'</div><div class="treeRight">'+treeRightHTML(q)+'</div></div>'}
 function typedUrls(){return document.getElementById('url').value.split('\n').map(x=>x.trim()).filter(Boolean)}
 function sameUrlList(a,b){return a.length===b.length&&a.every((v,i)=>v===b[i])}
+function syncExtractBtn(){
+const btn=document.getElementById('extractBtn');if(!btn)return;
+btn.classList.toggle('extracting',!!extractJob&&!extractJob.paused);
+btn.classList.toggle('paused',!!extractJob&&extractJob.paused);
+if(extractJob){btn.disabled=false;btn.textContent=extractJob.paused?'继续提取':'暂停提取'}}
 async function probeUrlTags(urls){
 const btn=document.getElementById('extractBtn');const old=btn.textContent;
-btn.disabled=true;btn.textContent='提取中…';
+const progEl=document.getElementById('extractProgress');
+const showProgress=t=>{if(progEl){progEl.style.display=t?'':'none';progEl.textContent=t||''}};
+btn.disabled=true;showProgress('提取中…');
 const curEl=document.getElementById('extractCurrent');
 const showCurrent=u=>{if(curEl){curEl.style.display=u?'':'none';curEl.textContent=u?'正在提取：'+u:''}};
 showCurrent(urls[0]||'');
@@ -1138,6 +1156,7 @@ const mode=normalizeCrawlModeValue(document.getElementById('crawlMode').value);
 let r=await api('/api/url-tags',{urls:urls,depth:mode==='0'?0:-1,crawl_all:mode==='sublink',async:true,
 proxy:'__auto__'}); // 默认直连，限流自动切设置代理
 if(r&&r.job_id&&!Array.isArray(r.results)){
+extractJob={id:r.job_id,paused:false};syncExtractBtn();
 let fails=0;
 while(true){
 await new Promise(res=>setTimeout(res,500));
@@ -1145,8 +1164,9 @@ const s=await api('/api/url-tags/status',{job_id:r.job_id});
 if(!s||s.error){if(++fails>=5){r=s;break}continue}
 fails=0;
 if(s.status==='done'){r=s;break}
-btn.textContent='提取中… 第'+(s.round||1)+'轮 · 已采 '+(s.pages_fetched||0)+' 页 · 标签 '+(s.tag_total||0)+' 个';if(s.current_url)showCurrent(s.current_url)}}
-btn.disabled=false;btn.textContent=old;showCurrent('');
+if(extractJob&&typeof s.paused==='boolean'&&extractJob.paused!==s.paused){extractJob.paused=s.paused;syncExtractBtn()}
+showProgress((s.paused?'已暂停 · ':'提取中… ')+'第'+(s.round||1)+'轮 · 已采 '+(s.pages_fetched||0)+' 页 · 标签 '+(s.tag_total||0)+' 个');if(s.current_url)showCurrent(s.current_url)}}
+extractJob=null;syncExtractBtn();btn.disabled=false;btn.textContent=old;showCurrent('');showProgress('');
 if(!r||r.error||!Array.isArray(r.results)){toast('标签抓取失败：'+((r&&r.error)||'未知错误'));return}
 const items=[],errors=[],trees=[];
 r.results.forEach(res=>{

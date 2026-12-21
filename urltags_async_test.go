@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -138,5 +139,99 @@ func TestURLTagsAsyncTimeoutReturnsPartial(t *testing.T) {
 	handleURLTagsStatus(srec, map[string]any{"job_id": "nope-nope"})
 	if srec.Code != 404 {
 		t.Fatalf("不存在的 job 应 404，实际 %d", srec.Code)
+	}
+}
+
+// 提取暂停/继续：暂停后不再抓新页，继续后跑完。
+func TestURLTagsAsyncPauseResume(t *testing.T) {
+	oldFetch := urlTagsFetchFn
+	t.Cleanup(func() { urlTagsFetchFn = oldFetch })
+	var fetches int64
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64, variant fetchVariant) ([]byte, string, string, error) {
+		atomic.AddInt64(&fetches, 1)
+		select {
+		case <-time.After(30 * time.Millisecond):
+		case <-ctx.Done():
+			return nil, "", rawURL, ctx.Err()
+		}
+		if rawURL == "https://pause.example/" {
+			var b strings.Builder
+			for i := 0; i < 20; i++ {
+				fmt.Fprintf(&b, `<a href="/cat/%d">分类%d</a>`, i, i)
+			}
+			return []byte(b.String()), "text/html", rawURL, nil
+		}
+		return []byte(`<h1>图集</h1><img src="/i/1.jpg">`), "text/html", rawURL, nil
+	}
+	rec := httptest.NewRecorder()
+	handleURLTags(rec, map[string]any{
+		"urls": []any{"https://pause.example/"}, "depth": float64(-1), "crawl_all": true, "async": true,
+	})
+	var started map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &started); err != nil {
+		t.Fatal(err)
+	}
+	jobID, _ := started["job_id"].(string)
+	if jobID == "" {
+		t.Fatalf("应返回 job_id: %v", started)
+	}
+	// 等抓到子页再暂停
+	deadline := time.Now().Add(5 * time.Second)
+	for atomic.LoadInt64(&fetches) < 3 {
+		if time.Now().After(deadline) {
+			t.Fatal("提取未开始抓子页")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	prec := httptest.NewRecorder()
+	handleURLTagsPause(prec, map[string]any{"job_id": jobID, "paused": true})
+	var pr map[string]any
+	if err := json.Unmarshal(prec.Body.Bytes(), &pr); err != nil {
+		t.Fatal(err)
+	}
+	if pr["paused"] != true {
+		t.Fatalf("暂停应返回 paused=true: %v", pr)
+	}
+	time.Sleep(100 * time.Millisecond) // 在途一页抓完
+	stopped := atomic.LoadInt64(&fetches)
+	time.Sleep(200 * time.Millisecond)
+	if got := atomic.LoadInt64(&fetches); got != stopped {
+		t.Fatalf("暂停后不应再抓新页: %d -> %d", stopped, got)
+	}
+	srec := httptest.NewRecorder()
+	handleURLTagsStatus(srec, map[string]any{"job_id": jobID})
+	var st map[string]any
+	if err := json.Unmarshal(srec.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if st["status"] != "running" || st["paused"] != true {
+		t.Fatalf("暂停中状态应 running+paused: %v", st)
+	}
+	prec = httptest.NewRecorder()
+	handleURLTagsPause(prec, map[string]any{"job_id": jobID, "paused": false})
+	deadline = time.Now().Add(10 * time.Second)
+	for {
+		srec = httptest.NewRecorder()
+		handleURLTagsStatus(srec, map[string]any{"job_id": jobID})
+		st = nil
+		if err := json.Unmarshal(srec.Body.Bytes(), &st); err != nil {
+			t.Fatal(err)
+		}
+		if st["status"] == "done" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("继续后应完成: %v", st)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if atomic.LoadInt64(&fetches) <= stopped {
+		t.Fatal("继续后应接着抓")
+	}
+	// 不存在的 job 暂停明确 404
+	prec = httptest.NewRecorder()
+	handleURLTagsPause(prec, map[string]any{"job_id": "nope-nope", "paused": true})
+	if prec.Code != 404 {
+		t.Fatalf("不存在的 job 暂停应 404，实际 %d", prec.Code)
 	}
 }

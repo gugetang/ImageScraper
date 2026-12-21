@@ -1243,6 +1243,12 @@ func probeURLTagsDepth(proxyStr, rawURL string, depth int) map[string]any {
 // probeURLTagsDepthProgress 同 probeURLTagsDepth，progress 非空时每处理完一页
 // 回报累计已采页数/标签总数（异步提取任务的进度显示用）。
 func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func(round, pagesFetched, tagTotal int, currentURL string)) map[string]any {
+	return probeURLTagsDepthProgressGate(proxyStr, rawURL, depth, progress, nil)
+}
+
+// probeURLTagsDepthProgressGate 同上，gate 非空时每抓下一页前等暂停解除
+// （Lang：提取可暂停/继续；正在抓的一页抓完才停，不中断在途请求）。
+func probeURLTagsDepthProgressGate(proxyStr, rawURL string, depth int, progress func(round, pagesFetched, tagTotal int, currentURL string), gate *urlTagsPauseGate) map[string]any {
 	depth = normalizeDepthValue(depth)
 	if depth == depthSelected {
 		depth = depthSublink // 选中页面提取：不限深度建树供勾选
@@ -1592,6 +1598,10 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 		// 抓一页就记录其网址入队，再抓下一页；不并发整批——
 		// 并发整批触发风控时子页全回首页（same_content_as_home=208）。
 		for _, item := range batch {
+			if gate != nil && !gate.wait(ctx) {
+				timedOut = true
+				break
+			}
 			if slowed && level > 0 {
 				sleepCtx(urlTagsSlowDelay) // 已检出回首页：降速串行
 			}
@@ -1647,6 +1657,9 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 					addAttempt(strat.proxy, strat.variant, "") // 无 Referer 直达
 					bypassed := false
 					for _, att := range attempts {
+						if gate != nil && !gate.wait(ctx) {
+							break
+						}
 						if ctx.Err() != nil {
 							break
 						}
@@ -2634,7 +2647,7 @@ func handleURLTags(w http.ResponseWriter, body map[string]any) {
 		sendJSON(w, map[string]any{"ok": true, "job_id": job.id, "status": "running"}, 200)
 		return
 	}
-	results := runURLTags(proxyStr, urls, depth, nil)
+	results := runURLTags(proxyStr, urls, depth, nil, nil)
 	sendJSON(w, map[string]any{
 		"ok": true, "results": results, "truncated_urls": false, // 网址数不限, 字段保留兼容旧前端
 	}, 200)
@@ -2642,7 +2655,7 @@ func handleURLTags(w http.ResponseWriter, body map[string]any) {
 
 // runURLTags 串行逐个提取多个网址（不并发整批，防风控回首页）；
 // progress 非空时回报全部网址合计已采页数/标签数。
-func runURLTags(proxyStr string, urls []string, depth int, progress func(round, pagesFetched, tagTotal int, currentURL string)) []map[string]any {
+func runURLTags(proxyStr string, urls []string, depth int, progress func(round, pagesFetched, tagTotal int, currentURL string), gate *urlTagsPauseGate) []map[string]any {
 	results := make([]map[string]any, len(urls))
 	var progMu sync.Mutex
 	lastPages := make([]int, len(urls))
@@ -2679,7 +2692,7 @@ func runURLTags(proxyStr string, urls []string, depth int, progress func(round, 
 			// 单个超时/失败只记该条 error；probeURLTagsFn 被测试替换时无进度回调，
 			// 完成时按结果补报一次进度
 			if progress != nil && probeURLTagsFnIsDefault() {
-				results[i] = probeURLTagsDepthProgress(proxyStr, u, depth, func(rd, p, t int, cur string) { report(i, rd, p, t, cur) })
+				results[i] = probeURLTagsDepthProgressGate(proxyStr, u, depth, func(rd, p, t int, cur string) { report(i, rd, p, t, cur) }, gate)
 			} else {
 				results[i] = probeURLTagsFn(proxyStr, u, depth)
 			}
@@ -2701,10 +2714,56 @@ func probeURLTagsFnIsDefault() bool {
 
 // ---- 异步提取任务：job 注册表，完成后保留结果供轮询取走，过期清理 ----
 
+// urlTagsPauseGate 提取暂停闸：暂停时抓取在下一页前阻塞，继续时广播唤醒。
+type urlTagsPauseGate struct {
+	mu      sync.Mutex
+	paused  bool
+	changed chan struct{}
+}
+
+func newURLTagsPauseGate() *urlTagsPauseGate {
+	return &urlTagsPauseGate{changed: make(chan struct{})}
+}
+
+func (g *urlTagsPauseGate) setPaused(paused bool) {
+	g.mu.Lock()
+	if g.paused != paused {
+		g.paused = paused
+		close(g.changed)
+		g.changed = make(chan struct{})
+	}
+	g.mu.Unlock()
+}
+
+func (g *urlTagsPauseGate) isPaused() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.paused
+}
+
+// wait 暂停中阻塞到继续；ctx 结束返回 false。
+func (g *urlTagsPauseGate) wait(ctx context.Context) bool {
+	for {
+		g.mu.Lock()
+		if !g.paused {
+			g.mu.Unlock()
+			return true
+		}
+		ch := g.changed
+		g.mu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return false
+		}
+	}
+}
+
 type urlTagsJob struct {
 	id           string
 	mu           sync.Mutex
 	done         bool
+	gate         *urlTagsPauseGate
 	pagesFetched int
 	tagTotal     int
 	round        int
@@ -2723,7 +2782,7 @@ var (
 var urlTagsJobTTL = 10 * time.Minute
 
 func startURLTagsJob(proxyStr string, urls []string, depth int) *urlTagsJob {
-	job := &urlTagsJob{id: randomIDGen() + randomIDGen(), createdAt: time.Now()}
+	job := &urlTagsJob{id: randomIDGen() + randomIDGen(), createdAt: time.Now(), gate: newURLTagsPauseGate()}
 	urlTagsJobsMu.Lock()
 	// 清理过期完成任务，防注册表无限增长
 	for id, j := range urlTagsJobs {
@@ -2744,7 +2803,7 @@ func startURLTagsJob(proxyStr string, urls []string, depth int) *urlTagsJob {
 				job.currentURL = current
 			}
 			job.mu.Unlock()
-		})
+		}, job.gate)
 		job.mu.Lock()
 		job.results = results
 		job.done = true
@@ -2768,7 +2827,7 @@ func handleURLTagsStatus(w http.ResponseWriter, body map[string]any) {
 	job.mu.Lock()
 	defer job.mu.Unlock()
 	out := map[string]any{
-		"ok": true, "job_id": job.id,
+		"ok": true, "job_id": job.id, "paused": job.gate.isPaused(),
 		"pages_fetched": job.pagesFetched, "tag_total": job.tagTotal, "round": job.round, "current_url": job.currentURL,
 	}
 	if job.done {
@@ -2779,4 +2838,27 @@ func handleURLTagsStatus(w http.ResponseWriter, body map[string]any) {
 		out["status"] = "running"
 	}
 	sendJSON(w, out, 200)
+}
+
+// handleURLTagsPause POST /api/url-tags/pause {job_id, paused:bool}
+// 暂停/继续提取：暂停后正在抓的一页抓完，下一页前停住；继续从原地接着提。
+func handleURLTagsPause(w http.ResponseWriter, body map[string]any) {
+	id := str(body["job_id"])
+	urlTagsJobsMu.Lock()
+	job := urlTagsJobs[id]
+	urlTagsJobsMu.Unlock()
+	if job == nil {
+		sendJSON(w, map[string]any{"error": "提取任务不存在或已过期，请重新提取"}, 404)
+		return
+	}
+	job.mu.Lock()
+	done := job.done
+	job.mu.Unlock()
+	if done {
+		sendJSON(w, map[string]any{"ok": true, "job_id": job.id, "status": "done", "paused": false}, 200)
+		return
+	}
+	paused := boolOf(body["paused"])
+	job.gate.setPaused(paused)
+	sendJSON(w, map[string]any{"ok": true, "job_id": job.id, "status": "running", "paused": paused}, 200)
 }

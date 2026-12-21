@@ -1680,6 +1680,8 @@ func handlePOST(w http.ResponseWriter, r *http.Request, path string) {
 		handleURLTags(w, body)
 	case "/api/url-tags/status":
 		handleURLTagsStatus(w, body)
+	case "/api/url-tags/pause":
+		handleURLTagsPause(w, body)
 	case "/api/hash-overlap":
 		// 开始采集前查同网址哈希重叠：有记录才提示可清空重新采集
 		var urls []string
