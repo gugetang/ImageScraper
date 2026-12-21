@@ -40,7 +40,7 @@ label{margin:8px 0 3px}}
 .chip{padding:5px 11px;border:1px solid #3a3f47;border-radius:999px;cursor:pointer;
 font-size:13px;background:#14161a}
 .chip.on{background:#4f8cff;border-color:#4f8cff;color:#fff}
-#crawlCard.locked .chips,#crawlCard.locked .tagChips{opacity:.45;pointer-events:none}
+#crawlCard.locked .chips,#crawlCard.locked .tagChips,#crawlCard.locked .tagTree{opacity:.45;pointer-events:none}
 #urlStatus{margin-top:4px;font-size:12px;line-height:1.6;word-break:break-all}
 #urlStatus .uPending{color:#8a919c}
 #urlStatus .uActive{color:#2ecc71;font-weight:600}
@@ -314,11 +314,22 @@ label{margin:6px 0 2px}
 .treeKind{flex:0 0 auto;font-size:10px;color:#5b7a68;background:#e6f4ec;border-radius:999px;padding:1px 7px}
 .treeKind.album{color:#9a3412;background:#ffedd5}
 .treeRow small{opacity:.65;font-size:10px}
-/* 图集名以标签 chip 形式呈现，与标签同级可勾选 */
-.albumChipRow{display:flex;align-items:center;min-height:36px;padding:2px 4px}
-.albumChip{display:inline-flex;align-items:center;gap:5px;max-width:100%;padding:5px 12px;border:1px solid #fed7aa;border-radius:999px;background:#fff7ed;color:#9a3412;font-size:13px;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* 标签树布局：1/2/3 级在左边逐级展开下拉，没有下级时右边显示图集标签 */
+.tagTree{overflow:hidden}
+.treeLayout{display:flex;gap:8px;align-items:stretch;min-height:0}
+.treeLeft{flex:0 0 42%;max-width:46%;min-width:0;overflow-y:auto;overflow-x:hidden;max-height:332px;border-right:1px solid #dcefe3;padding-right:4px}
+.treeRight{flex:1 1 auto;min-width:0;overflow-y:auto;overflow-x:hidden;max-height:332px;padding:2px}
+#tagModalChips.tagTree .treeLayout{height:100%}
+#tagModalChips.tagTree .treeLeft,#tagModalChips.tagTree .treeRight{max-height:none}
+.treeRow.focus{background:#dcf2e5;font-weight:600}
+.treeRightHead{font-size:12px;color:#5b7a68;margin:2px 0 8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.treeRightHead .treeBack{cursor:pointer;color:#10b981;font-weight:600;margin-right:6px}
+.albumChips{display:flex;flex-wrap:wrap;gap:6px;align-content:flex-start}
+/* 图集名以标签 chip 形式呈现在右侧，可勾选，带图片数量 */
+.albumChip{display:inline-flex;align-items:center;gap:5px;max-width:100%;box-sizing:border-box;padding:5px 12px;border:1px solid #fed7aa;border-radius:999px;background:#fff7ed;color:#9a3412;font-size:13px;cursor:pointer;overflow-wrap:anywhere}
 .albumChip.on{background:#ffedd5;border-color:#fb923c;font-weight:600;box-shadow:inset 0 0 0 1px #fb923c}
-.albumChip small{opacity:.65;font-size:10px}
+.albumChip small{opacity:.65;font-size:10px;white-space:nowrap}
+.albumChip .albumMore{color:#ea580c;font-weight:700;padding:0 2px}
 </style></head><body><div class="wrap">
 <header><h1>__SITE_NAME__</h1><div class="headBtns"><button class="ghost" id="sysBtn" onclick="toggleSys()" title="系统设置" aria-label="系统设置" aria-expanded="false"><span class="gear">⚙</span><span class="sysTxt"> 系统设置</span></button><button class="ghost" id="themeBtn" onclick="toggleTheme()">亮色</button><button class="ghost" id="logoutBtn" onclick="logout()">退出登录</button></div></header>
 <div class="grid">
@@ -969,14 +980,41 @@ function tagChipHTML(it,i){return '<span class="chip'+(it.on?' on':'')+'" onclic
 let treeNodeSeq=0;
 function initTreeNodes(nodes,depth){(nodes||[]).forEach(n=>{n._id=++treeNodeSeq;
 if(n.selfOn===undefined)n.selfOn=depth===0;
-// 默认只显示 1 级节点：根（当前页面）展开露出 1 级，1 级及以下全部收起，
-// 没勾选不展开；勾选某节点才展开它的子级，逐级勾选逐级展开。
+// 默认只显示 1 级节点：根（当前页面）展开露出 1 级，1 级及以下全部收起；
+// 点哪一级展开它的下拉下级，没点不全展开。
 n.expanded=depth===0;
 n.children=n.children||[];initTreeNodes(n.children,depth+1)});return nodes||[]}
 function treeWalk(nodes,fn,depth){(nodes||[]).forEach(n=>{fn(n,depth||0);treeWalk(n.children,fn,(depth||0)+1)})}
 function treeTotal(nodes){let t=0;treeWalk(nodes,()=>t++);return t}
 function subtreeChecked(n){let c=n.selfOn?1:0,t=1;(n.children||[]).forEach(ch=>{const r=subtreeChecked(ch);c+=r[0];t+=r[1]});return[c,t]}
 function findTreeNode(id){let found=null;treeWalk(urlTagState&&urlTagState.tree,n=>{if(n._id===id)found=n});return found}
+// 左边只放层级节点（分类/标签），图集节点是右边的标签 chip
+function treeHierarchyKids(n){return (n&&n.children||[]).filter(ch=>ch.kind!=='album')}
+function treeAlbumKids(n){return (n&&n.children||[]).filter(ch=>ch.kind==='album')}
+function findTreeParent(id){let found=null;treeWalk(urlTagState&&urlTagState.tree,n=>{
+(n.children||[]).forEach(ch=>{if(ch._id===id)found=n})});return found}
+// 当前选中（聚焦）节点：点左边哪一级，右边就显示哪一级的图集标签
+function focusedTreeNode(){if(!urlTagState||!Array.isArray(urlTagState.tree)||!urlTagState.tree.length)return null;
+return findTreeNode(urlTagState.focusId)||urlTagState.tree[0]}
+// 点 1 级展开下拉 abc（有下级时）；没有下级右边显示它的图集标签。不勾选，勾选走复选框
+function focusTreeNode(id){if(!urlTagState||urlTagState.stale)return;
+const n=findTreeNode(id);if(!n)return;
+const wasFocused=focusedTreeNode()===n;
+urlTagState.focusId=id;
+if(treeHierarchyKids(n).length)n.expanded=wasFocused?!n.expanded:true;
+renderUrlTags()}
+// 右边显示的图集标签：当前节点没有下级层级时显示它的图集子节点；
+// 搜索时显示全树匹配的图集标签
+function treeRightAlbums(q){if(!urlTagState||!Array.isArray(urlTagState.tree))return[];
+if(q){const out=[];treeWalk(urlTagState.tree,n=>{
+if(n.kind==='album'&&(n.name.toLowerCase().includes(q)||n.url.toLowerCase().includes(q)))out.push(n)});return out}
+const n=focusedTreeNode();if(!n||treeHierarchyKids(n).length)return[];
+return treeAlbumKids(n)}
+// 恢复快照时只保留聚焦路径与已勾选节点的展开状态，没选不全展开
+function pruneTreeExpanded(){if(!urlTagState||!Array.isArray(urlTagState.tree))return;
+const keep=new Set();let n=focusedTreeNode();
+while(n){keep.add(n._id);n=findTreeParent(n._id)}
+treeWalk(urlTagState.tree,(x,d)=>{x.expanded=d===0||keep.has(x._id)||subtreeChecked(x)[0]>0})}
 function treeHasChecked(){let on=false;treeWalk(urlTagState&&urlTagState.tree,n=>{if(n.selfOn)on=true});return on}
 // 标签树勾选与采集模式互斥：树上有勾选即锁定「选中页面」，其它模式不可选；
 // 取消全部勾选（或切回默认关键词）后下拉恢复可选。
@@ -987,10 +1025,11 @@ if(treeOn){el.value='selected';el.disabled=true;
 el.title='已选标签树（选中页面模式），取消全部勾选后可改采集模式'}
 else{el.disabled=typeof crawlLocked!=='undefined'&&!!crawlLocked;el.title=''}}
 function setSubtreeOn(n,on){n.selfOn=on;(n.children||[]).forEach(ch=>setSubtreeOn(ch,on))}
-// 逐级勾选展开：勾选某级自动展开该级列表（显示子节点），勾 2 级展开 2 级、
-// 勾 3 级展开图集列表，直到图集名叶子；取消勾选收起该级。
+// 复选框勾选：勾父带子并展开本级下拉；取消勾选收起该级。
+// 点名称只聚焦展开（focusTreeNode），不改变勾选。
 function toggleTreeNode(id){if(!urlTagState||urlTagState.stale||crawlLocked)return;
 const n=findTreeNode(id);if(!n)return;
+if(n.kind!=='album')urlTagState.focusId=id;
 const[c,t]=subtreeChecked(n);
 // 已全勾但收起（勾上级带下来的）：先展开本级列表，不取消勾选，可继续逐级往下看
 if(c===t&&(n.children||[]).length&&!n.expanded){n.expanded=true;renderUrlTags();return}
@@ -1000,48 +1039,75 @@ treeWalk(n.children,ch=>{ch.expanded=false});
 n.expanded=on;
 // 标签树勾选即「选中页面」模式：只采勾选节点
 document.getElementById('crawlMode').value='selected';renderUrlTags()}
-function toggleTreeExpand(id){const n=findTreeNode(id);if(!n)return;
-// 没勾选不展开：箭头只能收起，或展开已勾选（全勾/部分勾）的节点
-if(!n.expanded&&subtreeChecked(n)[0]===0)return;
-n.expanded=!n.expanded;renderUrlTags()}
-// 采集清单：勾选且非部分勾选的节点；图集节点归最近的非图集祖先标签目录
+function toggleTreeExpand(id){if(!urlTagState||urlTagState.stale)return;
+const n=findTreeNode(id);if(!n)return;
+urlTagState.focusId=id;
+if(treeHierarchyKids(n).length)n.expanded=!n.expanded;
+renderUrlTags()}
+// 采集清单：勾选且非部分勾选的节点；名字带完整祖先路径 A级/B级（图集名由
+// 后端按标题再分一层），保存文件夹即 host/A级/B级/xx图集，像电脑文件夹层级
 function effectiveTreeItems(){const out=[];const multi=(urlTagState.tree||[]).length>1;
-function walk(nodes,inherit,depth){(nodes||[]).forEach(n=>{
-let name=n.kind==='album'?(inherit||n.name):n.name;
+function walk(nodes,path,depth){(nodes||[]).forEach(n=>{
+let name;
 if(depth===0){let host='';try{host=new URL(n.url).host}catch(e){}
 name=(multi&&host?mainHostName(host)+' · ':'')+'当前页面'}
+else if(n.kind==='album'){name=path.length?path.join('/'):n.name}
+else{name=path.concat(n.name).join('/')}
 const[c,t]=subtreeChecked(n);
 if(n.selfOn&&!(c>0&&c<t))out.push({name:name,url:n.url});
-walk(n.children,depth===0?'':(n.kind==='album'?inherit:n.name),depth+1)})}
-walk(urlTagState.tree,'',0);return out}
+walk(n.children,depth===0?[]:(n.kind==='album'?path:path.concat(n.name)),depth+1)})}
+walk(urlTagState.tree,[],0);return out}
 function treeNodeVisible(n,q){if(!q)return true;
 if(n.name.toLowerCase().includes(q)||n.url.toLowerCase().includes(q))return true;
 return (n.children||[]).some(ch=>treeNodeVisible(ch,q))}
-function treeHTML(nodes,depth,q){let html='';
-(nodes||[]).forEach(n=>{if(!treeNodeVisible(n,q))return;
+// 左侧：1/2/3 级层级列表，点哪一级展开它的下拉下级
+function treeLeftHTML(nodes,depth,q){let html='';
+const focus=focusedTreeNode();
+(nodes||[]).forEach(n=>{if(n.kind==='album')return;
+if(!treeNodeVisible(n,q))return;
 const[c,t]=subtreeChecked(n);
 const check=c===0?'☐':(c===t?'☑':'◐');
-const hasKids=(n.children||[]).length>0;
+const hasKids=treeHierarchyKids(n).length>0;
 // 搜索时只展开通往匹配节点的路径，不全展开
-const expanded=n.expanded||(!!q&&(n.children||[]).some(ch=>treeNodeVisible(ch,q)));
-const kindTxt=n.kind==='album'?'图集':(n.kind==='category'?'分类':'标签');
+const expanded=n.expanded||(!!q&&treeHierarchyKids(n).some(ch=>treeNodeVisible(ch,q)));
+const kindTxt=n.kind==='category'?'分类':'标签';
 const imgTxt=n.image_count>=0?('图 '+n.image_count+(n.total_image_count>n.image_count?' · 合计 '+n.total_image_count:'')):'';
-if(n.kind==='album'){
-// 图集名做成可勾选标签 chip，与标签同级呈现
-html+='<div class="albumChipRow" style="padding-left:'+(4+depth*18)+'px" title="'+esc(n.url)+'">'
-+'<span class="albumChip'+(c>0?' on':'')+'" onclick="toggleTreeNode('+n._id+')">'
-+(c===t?'✓ ':(c>0?'◐ ':''))+esc(displayTagName(n.name))
-+(imgTxt?' <small>'+imgTxt+'</small>':'')+'</span></div>'}
-else{
-html+='<div class="treeRow" style="padding-left:'+(4+depth*18)+'px" title="'+esc(n.url)+'">'
+html+='<div class="treeRow'+(focus===n?' focus':'')+'" style="padding-left:'+(4+depth*14)+'px" title="'+esc(n.url)+'">'
 +'<span class="treeArrow" onclick="toggleTreeExpand('+n._id+')">'+(hasKids?(expanded?'▼':'▶'):'')+'</span>'
 +'<span class="treeCheck" onclick="toggleTreeNode('+n._id+')">'+check+'</span>'
-+'<span class="treeName" onclick="toggleTreeNode('+n._id+')">'+esc(displayTagName(n.name))+'</span>'
++'<span class="treeName" onclick="focusTreeNode('+n._id+')">'+esc(displayTagName(n.name))+'</span>'
 +(imgTxt?'<small>'+imgTxt+'</small>':'')
 +(n.count>1?'<small>×'+n.count+'</small>':'')
-+'<span class="treeKind">'+kindTxt+'</span></div>'}
-if(hasKids&&expanded)html+=treeHTML(n.children,depth+1,q)});
++'<span class="treeKind">'+kindTxt+'</span></div>';
+if(hasKids&&expanded)html+=treeLeftHTML(n.children,depth+1,q)});
 return html}
+function albumChipHTML(n){const[c,t]=subtreeChecked(n);
+const imgTxt=n.image_count>=0?('图 '+n.image_count+(n.total_image_count>n.image_count?' · 合计 '+n.total_image_count:'')):'';
+const hasKids=(n.children||[]).length>0;
+return '<span class="albumChip'+(c>0?' on':'')+'" onclick="toggleTreeNode('+n._id+')" title="'+esc(n.url)+'">'
++(c===t?'✓ ':(c>0?'◐ ':''))+esc(displayTagName(n.name))
++(imgTxt?' <small>'+imgTxt+'</small>':'')
++(hasKids?' <span class="albumMore" title="展开这个图集下的标签" onclick="event.stopPropagation();focusTreeNode('+n._id+')">›</span>':'')
++'</span>'}
+// 右侧：当前选中节点没有下级时，显示它的图集标签（带数量，可勾选）
+function treeRightHTML(q){const albums=treeRightAlbums(q);
+if(q)return '<div class="treeRightHead">搜索到的图集标签</div>'
++(albums.length?'<div class="albumChips">'+albums.map(albumChipHTML).join('')+'</div>'
+:'<span class="hint">没有匹配的图集标签</span>');
+const n=focusedTreeNode();if(!n)return '<span class="hint">没有标签</span>';
+const parent=n.kind==='album'?findTreeParent(n._id):null;
+let html='<div class="treeRightHead">'
++(parent?'<span class="treeBack" onclick="focusTreeNode('+parent._id+')">‹ 返回</span>':'')
++esc(displayTagName(n.name))+' 的图集标签</div>';
+if(treeHierarchyKids(n).length)
+return html+'<span class="hint">点左侧下级继续展开，选到没有下级的一级，右边显示图集标签</span>';
+if(!albums.length)
+return html+'<span class="hint">该级下没有图集标签，可勾选左侧本级采集</span>';
+return html+'<div class="albumChips">'+albums.map(albumChipHTML).join('')+'</div>'}
+function treeHTML(nodes,depth,q){
+return '<div class="treeLayout"><div class="treeLeft">'
++(treeLeftHTML(nodes,depth||0,q)||'<span class="hint">没有标签</span>')
++'</div><div class="treeRight">'+treeRightHTML(q)+'</div></div>'}
 function typedUrls(){return document.getElementById('url').value.split('\n').map(x=>x.trim()).filter(Boolean)}
 function sameUrlList(a,b){return a.length===b.length&&a.every((v,i)=>v===b[i])}
 async function probeUrlTags(urls){
@@ -1075,7 +1141,7 @@ if(Array.isArray(res.tree))trees.push(...res.tree);
 if(res.timeout)errors.push(res.url+'：提取超时，已采 '+(res.pages_fetched||0)+' 页、标签共 '+(res.tag_total||0)+' 个，只显示已提取部分');
 else if(res.truncated)errors.push(res.url+'：标签共 '+(res.tag_total||0)+' 个，超过 1000 只显示前 1000 个');
 });
-urlTagState={source:urls.slice(),mode:mode,items:items,tree:initTreeNodes(trees,0),errors:errors,stale:false,tagTotal:r.results.reduce((a,x)=>a+(x.tag_total||0),0)};urlTagQuery='';document.getElementById('tagSearch').value='';if(tagModalOpen)closeTagModal();
+urlTagState={source:urls.slice(),mode:mode,items:items,tree:initTreeNodes(trees,0),focusId:trees.length?trees[0]._id:null,errors:errors,stale:false,tagTotal:r.results.reduce((a,x)=>a+(x.tag_total||0),0)};urlTagQuery='';document.getElementById('tagSearch').value='';if(tagModalOpen)closeTagModal();
 tagMode='url';setClassifyMode('tag');renderUrlTags();
 const tagN=urlTagState.tagTotal||items.filter(i=>!i.isPage).length;
 toast(errors.length&&!items.length?'标签提取失败，看标签区提示':
@@ -1116,7 +1182,8 @@ function toggleUrlTag(i){if(!urlTagState||urlTagState.stale||crawlLocked)return;
 urlTagState.items[i].on=!urlTagState.items[i].on;renderUrlTags()}
 function selectAllUrlTags(all){if(!urlTagState||urlTagState.stale||crawlLocked)return;
 urlTagState.items.forEach(it=>it.on=all);
-if(Array.isArray(urlTagState.tree)&&urlTagState.tree.length){treeWalk(urlTagState.tree,(n,d)=>{n.selfOn=all;n.expanded=all?d<1:false});
+if(Array.isArray(urlTagState.tree)&&urlTagState.tree.length){urlTagState.focusId=urlTagState.tree[0]._id;
+treeWalk(urlTagState.tree,(n,d)=>{n.selfOn=all;n.expanded=all?d<1:false});
 document.getElementById('crawlMode').value='selected'}
 renderUrlTags()}
 // 添加任务/测试/定时/保存编辑时套用：提取态只采选中标签(清关键词)；
@@ -1309,9 +1376,8 @@ curSources=Array.isArray(snap.sources)?new Set(snap.sources.filter(k=>SRC_DEFS.s
 classifyMode=snap.classifyMode==='tag'?'tag':'keyword';
 tagMode=snap.tagMode||'default';
 urlTagState=snap.urlTagState||null;urlTagQuery='';
-// 恢复快照时清掉无勾选节点的旧展开状态：没选不全展开
-if(urlTagState&&Array.isArray(urlTagState.tree))
-treeWalk(urlTagState.tree,(n,d)=>{if(d>0&&subtreeChecked(n)[0]===0)n.expanded=false});
+// 恢复快照时只保留聚焦路径与已勾选节点的展开状态：没选不全展开
+if(urlTagState&&Array.isArray(urlTagState.tree))pruneTreeExpanded();
 const ts=document.getElementById('tagSearch');if(ts)ts.value='';
 if(tagModalOpen)closeTagModal();
 renderCats();renderSources();renderClassifyMode();renderUrlTags();mselLabels();restoreAutoUrlMarker()}

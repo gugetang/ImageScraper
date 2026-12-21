@@ -112,8 +112,9 @@ func displayHostMain(host string) string {
 	return parts[0]
 }
 
-// selectedTagSub 选中一级标签对应的保存子目录：标签页及其子页面统一归 host/标签名；
-// 「当前页面」/空名只归 host，不再建子文件夹。多网址时前端名字带 "host · " 前缀，先剥掉。
+// selectedTagSub 选中标签对应的保存子目录：前端传完整祖先路径 A级/B级，
+// 保存为 host/A级/B级（图集名再由 Album 分一层，即 host/A级/B级/xx图集），
+// 像电脑文件夹层级。「当前页面」/空名只归 host。多网址时名字带 "host · " 前缀，先剥掉。
 func selectedTagSub(pageURL, name string) string {
 	host := ""
 	if u, err := url.Parse(pageURL); err == nil {
@@ -124,17 +125,26 @@ func selectedTagSub(pageURL, name string) string {
 		name = strings.TrimPrefix(name, host+" · ")
 		name = strings.TrimPrefix(name, displayHostMain(host)+" · ")
 	}
-	if name == "" || name == "当前页面" {
-		return host
+	var segs []string
+	for _, seg := range strings.Split(name, "/") {
+		seg = strings.TrimSpace(seg)
+		if host != "" {
+			seg = strings.TrimPrefix(seg, host+" · ")
+			seg = strings.TrimPrefix(seg, displayHostMain(host)+" · ")
+		}
+		cleaned := cleanTag(seg)
+		if cleaned == "" || cleaned == "当前页面" || cleaned == host {
+			continue
+		}
+		segs = append(segs, cleaned)
 	}
-	cleaned := cleanTag(name)
-	if cleaned == "" || cleaned == "当前页面" {
+	if len(segs) == 0 {
 		return host
 	}
 	if host == "" {
-		return cleaned
+		return strings.Join(segs, "/")
 	}
-	return host + "/" + cleaned
+	return host + "/" + strings.Join(segs, "/")
 }
 
 func buildCrawlOpts(body map[string]any) (*crawlOpts, string, string) {

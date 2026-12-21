@@ -669,9 +669,20 @@ func normalizeClassifyMode(m string) string {
 	return "keyword"
 }
 
-// tagModeCategoryTag 按标签分类：category=该图标签（网址图一级标签/关键词图关键词名），
-// tag=来源站主名（图集图再带图集名层级）；上传路径 remote_dir/{标签}/{网站}/[{图集名}/]
+// tagModeCategoryTag 按标签分类：category=该图标签路径（A级/B级，单级时即标签名），
+// tag=图集名（无图集时来源站主名）；上传路径 remote_dir/A级/B级/xx图集，与本地
+// 文件夹层级一致。单级标签保持旧口径 remote_dir/{标签}/{网站}/[{图集名}/]。
 func tagModeCategoryTag(item imgItem, sub string, hasSub bool) (string, string) {
+	if hasSub && sub != "" {
+		parts := strings.Split(filepath.ToSlash(sub), "/")
+		if len(parts) > 2 { // host/A级/B级[/…]
+			category := strings.Join(parts[1:], "/")
+			if item.Album != "" {
+				return category, item.Album
+			}
+			return category, displayHostMain(parts[0])
+		}
+	}
 	category := tagForItem(item, sub, hasSub)
 	tag := "other"
 	if u, err := url.Parse(item.URL); err == nil && u.Host != "" {
