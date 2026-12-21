@@ -25,6 +25,21 @@ type urlTag struct {
 	Count int    `json:"count"` // 同一链接在页面出现次数（合并计数）
 }
 
+// urlTagNode 标签树节点：按页面层级任意深度递归建树（分类→子标签→…→图集名）。
+// kind: category=分类/列表页，tag=子标签页，album=图集详情页（标题作图集名）。
+// 同一 URL 全树只出现一次（首次发现的父级为准），环/重复引用只累加 Count。
+type urlTagNode struct {
+	Name     string        `json:"name"`
+	URL      string        `json:"url"`
+	Kind     string        `json:"kind"`
+	Count    int           `json:"count"`
+	// ImageCount 本节点页面图片数（分页页图片并入所属节点）；-1=未抓到该页未知
+	ImageCount int `json:"image_count"`
+	// TotalImageCount 本节点+全部子节点图片合计（未知按 0 计）
+	TotalImageCount int           `json:"total_image_count"`
+	Children        []*urlTagNode `json:"children"`
+}
+
 const (
 	urlTagsMaxTags     = 1000             // 最多返回标签数(超过返回总数+截断标记, 不静默丢失信息)
 	urlTagsWorkers     = 8                // 提取标签并发工人数(实际抓取再受全局信号量限制)
@@ -327,7 +342,7 @@ func probeFollowLinks(htmlText, pageURL, startHost string) []string {
 func probeURLTagsDepth(proxyStr, rawURL string, depth int) map[string]any {
 	out := map[string]any{
 		"url": rawURL, "final_url": "", "image_count": 0,
-		"tags": []urlTag{}, "tag_total": 0, "truncated": false, "timeout": false,
+		"tags": []urlTag{}, "tree": []*urlTagNode{}, "tag_total": 0, "truncated": false, "timeout": false,
 		"pages_fetched": 0, "page_errors": 0, "depth": depth, "error": "",
 	}
 	u := strings.TrimSpace(rawURL)
@@ -373,9 +388,40 @@ func probeURLTagsDepth(proxyStr, rawURL string, depth int) map[string]any {
 		}
 	}
 
+	// 标签树：任意深度递归，节点按 URL 全树唯一（首次父级为准），
+	// 分页等非标签页不建节点，其子标签挂到最近的祖先节点下。
+	type probeQueueItem struct {
+		url    string
+		node   *urlTagNode // 本页对应节点（nil=分页等非标签页/起始页未建）
+		attach *urlTagNode // 本页子标签挂载的父节点
+		depth  int         // 节点在树中的层级（根=0）
+	}
+	var roots []*urlTagNode
+	nodeByURL := map[string]*urlTagNode{}
+	nodeCount := 0
+	newNode := func(name, nodeURL, kind string, count int) *urlTagNode {
+		if nodeCount >= urlTagsMaxTags {
+			truncated = true
+			return nil
+		}
+		n := &urlTagNode{Name: name, URL: nodeURL, Kind: kind, Count: count, ImageCount: -1, Children: []*urlTagNode{}}
+		nodeByURL[strings.TrimSuffix(nodeURL, "/")] = n
+		nodeCount++
+		return n
+	}
+	kindOf := func(nodeURL string, nodeDepth int) string {
+		if linkPriority(nodeURL) == 0 {
+			return "album" // 详情页（末段数字 ID）：图集名节点
+		}
+		if nodeDepth <= 1 {
+			return "category"
+		}
+		return "tag"
+	}
+
 	visitedKey := func(s string) string { return strings.TrimSuffix(s, "/") }
 	visited := map[string]bool{visitedKey(u): true}
-	queue := []string{u}
+	queue := []probeQueueItem{{url: u}}
 	startHost := ""
 	pagesFetched, pageErrors := 0, 0
 	timedOut := false
@@ -393,17 +439,18 @@ func probeURLTagsDepth(proxyStr, rawURL string, depth int) map[string]any {
 		results := make([]probeFetchedPage, len(batch))
 		sem := make(chan struct{}, urlTagsWorkers)
 		var wg sync.WaitGroup
-		for i, pageURL := range batch {
+		for i, item := range batch {
 			wg.Add(1)
 			go func(i int, pageURL string) {
 				defer wg.Done()
 				sem <- struct{}{}
 				defer func() { <-sem }()
 				results[i] = fetchProbePage(ctx, proxyStr, pageURL)
-			}(i, pageURL)
+			}(i, item.url)
 		}
 		wg.Wait()
-		for _, pg := range results {
+		for bi, pg := range results {
+			item := batch[bi]
 			if pg.err != nil {
 				if level == 0 {
 					out["final_url"] = pg.finalURL
@@ -452,13 +499,85 @@ func probeURLTagsDepth(proxyStr, rawURL string, depth int) map[string]any {
 			if pg.isImage || pg.jsonImgs >= 0 {
 				continue // 子链是图片/JSON 页：无标签可提取，也不继续跟
 			}
+			// 本页节点：起始页建根；图集页抓到后用标题作图集名（album_group 逻辑）
+			pageNode := item.node
+			if level == 0 && pageNode == nil {
+				kind := kindOf(pg.finalURL, 0)
+				if kind != "album" && currentPageAlbumName(pg.finalURL, pg.htmlText) != "" {
+					kind = "album"
+				}
+				name := extractAlbumName(pg.htmlText)
+				if name == "" {
+					name = startHost
+				}
+				pageNode = newNode(name, pg.finalURL, kind, 1)
+				if pageNode != nil {
+					roots = append(roots, pageNode)
+				}
+				item.attach = pageNode
+			}
+			if pageNode != nil && pageNode.Kind == "album" {
+				if name := extractAlbumName(pg.htmlText); name != "" {
+					pageNode.Name = name
+				}
+			}
+			attach := item.attach
+			if pageNode != nil {
+				attach = pageNode
+			}
+			if attach != nil {
+				imgs, _ := parsePageImages(pg.htmlText)
+				seenImg := map[string]bool{}
+				imgCount := 0
+				for _, raw := range imgs {
+					raw = strings.TrimSpace(raw)
+					if raw == "" || strings.HasPrefix(raw, "data:") || strings.HasPrefix(raw, "blob:") {
+						continue
+					}
+					abs := resolveURL(pg.finalURL, raw)
+					if !seenImg[abs] {
+						seenImg[abs] = true
+						imgCount++
+					}
+				}
+				if attach.ImageCount < 0 {
+					attach.ImageCount = 0
+				}
+				attach.ImageCount += imgCount // 分页页图片并入所属图集/分类节点
+			}
 			pageTags, pageTotal, pageTruncated := extractURLTagsRaw(pg.htmlText, pg.finalURL)
 			mergeTags(pageTags, pageTotal, pageTruncated)
+			// 子标签建子节点（任意深度）；已存在的节点只累加引用计数，不重复挂载
+			childNodes := map[string]*urlTagNode{}
+			if attach != nil {
+				for _, tg := range pageTags {
+					key := visitedKey(tg.URL)
+					if exist, ok := nodeByURL[key]; ok {
+						exist.Count += tg.Count
+						childNodes[key] = exist
+						continue
+					}
+					child := newNode(tg.Name, tg.URL, kindOf(tg.URL, item.depth+1), tg.Count)
+					if child == nil {
+						continue
+					}
+					attach.Children = append(attach.Children, child)
+					childNodes[key] = child
+				}
+			}
 			if depth < 0 || level < depth {
 				for _, link := range probeFollowLinks(pg.htmlText, pg.finalURL, startHost) {
-					if !visited[visitedKey(link)] {
-						visited[visitedKey(link)] = true
-						queue = append(queue, link)
+					if visited[visitedKey(link)] {
+						continue
+					}
+					visited[visitedKey(link)] = true
+					if child, ok := childNodes[visitedKey(link)]; ok {
+						queue = append(queue, probeQueueItem{url: link, node: child, attach: child, depth: item.depth + 1})
+					} else if exist, ok := nodeByURL[visitedKey(link)]; ok {
+						queue = append(queue, probeQueueItem{url: link, node: exist, attach: exist, depth: item.depth + 1})
+					} else {
+						// 分页/导航等非标签页：不建节点，子标签挂当前祖先
+						queue = append(queue, probeQueueItem{url: link, attach: attach, depth: item.depth})
 					}
 				}
 			}
@@ -475,6 +594,25 @@ func probeURLTagsDepth(proxyStr, rawURL string, depth int) map[string]any {
 	if merged == nil {
 		merged = []urlTag{}
 	}
+	var fillTotals func(n *urlTagNode) int
+	fillTotals = func(n *urlTagNode) int {
+		total := 0
+		if n.ImageCount > 0 {
+			total = n.ImageCount
+		}
+		for _, c := range n.Children {
+			total += fillTotals(c)
+		}
+		n.TotalImageCount = total
+		return total
+	}
+	for _, r := range roots {
+		fillTotals(r)
+	}
+	if roots == nil {
+		roots = []*urlTagNode{}
+	}
+	out["tree"] = roots
 	out["tags"] = merged
 	out["tag_total"] = tagTotal
 	out["truncated"] = truncated

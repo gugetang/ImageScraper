@@ -1,9 +1,13 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestExtractURLTags(t *testing.T) {
@@ -102,5 +106,241 @@ func TestProbeURLTagsRejectsBadScheme(t *testing.T) {
 	out = probeURLTags("", "http://127.0.0.1:8765/")
 	if out["error"] == "" {
 		t.Fatalf("回环地址应被 SSRF 防护拦截: %+v", out)
+	}
+}
+
+// fakeTagSite 注入假站点：三层结构 + 环 + 跨域链接，记录每页抓取次数
+func fakeTagSite(t *testing.T) map[string]int {
+	t.Helper()
+	pages := map[string]string{
+		"https://example.com/": `<a href="/cat/a">美女</a><a href="/cat/a">美女</a>` +
+			`<a href="/cat/b">帅哥</a><a href="https://other.com/x">外站</a><img src="/i/1.jpg">`,
+		"https://example.com/cat/a": `<a href="/album/1">图集一</a><a href="/tag/x">写真</a>` +
+			`<a href="/">首页</a><a href="https://other.com/y">外站二</a>`,
+		"https://example.com/cat/b":   `<a href="/tag/x">写真</a><a href="/album/2">图集二</a>`,
+		"https://example.com/album/1": `<a href="/tag/deep">深层标签</a><a href="/cat/a">返回分类</a>`,
+		"https://example.com/album/2": `<a href="/tag/deep2">深层二</a>`,
+		"https://example.com/tag/x":   `<a href="/">首页</a>`,
+	}
+	counts := map[string]int{}
+	var mu sync.Mutex
+	old := urlTagsFetchFn
+	t.Cleanup(func() { urlTagsFetchFn = old })
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+		mu.Lock()
+		counts[rawURL]++
+		mu.Unlock()
+		htmlText, ok := pages[rawURL]
+		if !ok {
+			return []byte("<html></html>"), "text/html", rawURL, nil
+		}
+		return []byte(htmlText), "text/html", rawURL, nil
+	}
+	return counts
+}
+
+func tagURLsOf(out map[string]any) map[string]urlTag {
+	byURL := map[string]urlTag{}
+	for _, tg := range out["tags"].([]urlTag) {
+		byURL[tg.URL] = tg
+	}
+	return byURL
+}
+
+func TestProbeURLTagsDepthLevels(t *testing.T) {
+	fakeTagSite(t)
+	// 当前页面：只本页标签
+	out := probeURLTagsDepth("", "https://example.com/", 0)
+	byURL := tagURLsOf(out)
+	if out["error"] != "" || out["pages_fetched"] != 1 || len(byURL) != 2 {
+		t.Fatalf("depth=0 应只抓当前页 2 个标签: %+v", out)
+	}
+	if byURL["https://example.com/cat/a"].Count != 2 {
+		t.Fatalf("同页重复链接应合并计数: %+v", byURL)
+	}
+	if out["image_count"] != 1 {
+		t.Fatalf("起始页图片数应为 1: %+v", out)
+	}
+	// 子链1：跟进一层，合并二层页标签，不到深层
+	out = probeURLTagsDepth("", "https://example.com/", 1)
+	byURL = tagURLsOf(out)
+	for _, want := range []string{"/cat/a", "/cat/b", "/album/1", "/album/2", "/tag/x"} {
+		if _, ok := byURL["https://example.com"+want]; !ok {
+			t.Fatalf("depth=1 缺标签 %s: %+v", want, byURL)
+		}
+	}
+	if _, ok := byURL["https://example.com/tag/deep"]; ok {
+		t.Fatalf("depth=1 不应到深层标签: %+v", byURL)
+	}
+	// 写真被两个分类页引用：合并计数 2
+	if byURL["https://example.com/tag/x"].Count != 2 {
+		t.Fatalf("跨页同 URL 应合并计数: %+v", byURL["https://example.com/tag/x"])
+	}
+	// 子链2：到深层
+	out = probeURLTagsDepth("", "https://example.com/", 2)
+	byURL = tagURLsOf(out)
+	if _, ok := byURL["https://example.com/tag/deep"]; !ok {
+		t.Fatalf("depth=2 应含深层标签: %+v", byURL)
+	}
+	if _, ok := byURL["https://example.com/tag/deep2"]; !ok {
+		t.Fatalf("depth=2 应含深层二: %+v", byURL)
+	}
+}
+
+func TestProbeURLTagsAllPagesRingAndCrossDomain(t *testing.T) {
+	counts := fakeTagSite(t)
+	out := probeURLTagsDepth("", "https://example.com/", -1)
+	byURL := tagURLsOf(out)
+	if out["error"] != "" || out["timeout"] != false {
+		t.Fatalf("所有页面提取不应报错/超时: %+v", out)
+	}
+	for _, want := range []string{"/cat/a", "/album/1", "/tag/deep", "/tag/deep2"} {
+		if _, ok := byURL["https://example.com"+want]; !ok {
+			t.Fatalf("所有页面缺标签 %s: %+v", want, byURL)
+		}
+	}
+	// 环去重：每页只抓一次
+	for u, n := range counts {
+		if n != 1 {
+			t.Fatalf("页面 %s 被抓 %d 次，应去重只抓一次", u, n)
+		}
+	}
+	// 跨域不跟：other.com 从未被抓、也不进标签
+	for u := range counts {
+		if strings.Contains(u, "other.com") {
+			t.Fatalf("跨域链接不应跟进: %s", u)
+		}
+	}
+	for u := range byURL {
+		if strings.Contains(u, "other.com") {
+			t.Fatalf("跨域链接不应进标签: %s", u)
+		}
+	}
+}
+
+func TestProbeURLTagsTimeoutReturnsPartial(t *testing.T) {
+	oldFetch, oldTimeout := urlTagsFetchFn, urlTagsTimeout
+	t.Cleanup(func() { urlTagsFetchFn, urlTagsTimeout = oldFetch, oldTimeout })
+	urlTagsTimeout = 100 * time.Millisecond
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+		if rawURL == "https://example.com/" {
+			return []byte(`<a href="/cat/a">美女</a>`), "text/html", rawURL, nil
+		}
+		<-ctx.Done() // 子页卡住直到总超时
+		return nil, "", rawURL, ctx.Err()
+	}
+	out := probeURLTagsDepth("", "https://example.com/", -1)
+	if out["timeout"] != true || out["truncated"] != true {
+		t.Fatalf("超时应置 timeout+truncated: %+v", out)
+	}
+	if _, ok := tagURLsOf(out)["https://example.com/cat/a"]; !ok {
+		t.Fatalf("超时应返回已提取部分: %+v", out)
+	}
+	if out["error"] != "" {
+		t.Fatalf("子页超时不应记起始页 error: %+v", out)
+	}
+}
+
+func TestHandleURLTagsDepthParse(t *testing.T) {
+	old := probeURLTagsFn
+	t.Cleanup(func() { probeURLTagsFn = old })
+	var gotDepth int
+	probeURLTagsFn = func(proxyStr, rawURL string, depth int) map[string]any {
+		gotDepth = depth
+		return map[string]any{"url": rawURL, "final_url": rawURL, "image_count": 0,
+			"tags": []urlTag{}, "tag_total": 0, "truncated": false, "error": ""}
+	}
+	call := func(body map[string]any) {
+		body["urls"] = []any{"https://example.com/"}
+		handleURLTags(httptest.NewRecorder(), body)
+	}
+	call(map[string]any{"depth": float64(2)})
+	if gotDepth != 2 {
+		t.Fatalf("depth=2 应传 2，实际 %d", gotDepth)
+	}
+	call(map[string]any{"depth": float64(-1), "crawl_all": true})
+	if gotDepth != -1 {
+		t.Fatalf("所有页面应传 -1，实际 %d", gotDepth)
+	}
+	call(map[string]any{})
+	if gotDepth != 0 {
+		t.Fatalf("未传 depth 的旧前端应只抓当前页，实际 %d", gotDepth)
+	}
+}
+
+func TestProbeURLTagsTree(t *testing.T) {
+	pages := map[string]string{
+		"https://example.com/":        `<h1>首页</h1><img src="/i/root.jpg"><a href="/cat/1">分类1</a><a href="/cat/2">分类2</a>`,
+		"https://example.com/cat/1":   `<a href="/tag/abc">abc</a><a href="/tag/a">a</a><a href="/l2">深链</a>`,
+		"https://example.com/cat/2":   `<a href="/tag/bc">bc</a>`,
+		"https://example.com/tag/abc": `<a href="/album/101">点我看</a>`,
+		"https://example.com/tag/a":   `<a href="/album/102">点我看2</a>`,
+		"https://example.com/tag/bc":  `<p>bc</p>`,
+		"https://example.com/album/101": `<h1>ABC图集</h1><img src="/i/1.jpg"><img src="/i/2.jpg"><img src="/i/3.jpg">` +
+			`<a href="/album/101?p=2">下一页</a>`,
+		"https://example.com/album/101?p=2": `<h1>ABC图集</h1><img src="/i/4.jpg"><img src="/i/5.jpg">`,
+		"https://example.com/album/102":     `<h1>AB图集</h1><img src="/i/6.jpg">`,
+		// 任意深度：分类1→l2→l3→l4→l5→图集（共 6 级）
+		"https://example.com/l2":        `<a href="/l3">l3</a>`,
+		"https://example.com/l3":        `<a href="/l4">l4</a>`,
+		"https://example.com/l4":        `<a href="/l5">l5</a>`,
+		"https://example.com/l5":        `<a href="/album/999">深图集链接</a>`,
+		"https://example.com/album/999": `<h1>深层图集</h1><img src="/i/9.jpg">`,
+	}
+	old := urlTagsFetchFn
+	t.Cleanup(func() { urlTagsFetchFn = old })
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+		htmlText, ok := pages[rawURL]
+		if !ok {
+			return []byte("<html></html>"), "text/html", rawURL, nil
+		}
+		return []byte(htmlText), "text/html", rawURL, nil
+	}
+	out := probeURLTagsDepth("", "https://example.com/", -1)
+	tree, ok := out["tree"].([]*urlTagNode)
+	if !ok || len(tree) != 1 {
+		t.Fatalf("应返回单根标签树: %+v", out["tree"])
+	}
+	root := tree[0]
+	if root.Kind != "category" || len(root.Children) != 2 {
+		t.Fatalf("根应为分类且 2 个子分类: %+v", root)
+	}
+	cat1 := root.Children[0]
+	if cat1.Name != "分类1" || cat1.Kind != "category" || len(cat1.Children) != 3 {
+		t.Fatalf("分类1 节点错误: %+v", cat1)
+	}
+	abc := cat1.Children[0]
+	if abc.Name != "abc" || abc.Kind != "tag" || len(abc.Children) != 1 {
+		t.Fatalf("abc 子标签节点错误: %+v", abc)
+	}
+	album := abc.Children[0]
+	// 图集名节点：标题作名、分页图片并入本节点图片数
+	if album.Kind != "album" || album.Name != "ABC图集" {
+		t.Fatalf("图集名节点识别错误: %+v", album)
+	}
+	if album.ImageCount != 5 || album.TotalImageCount != 5 {
+		t.Fatalf("图集图片数应含分页共 5: %+v", album)
+	}
+	// 父节点合计含子节点：根=本页1+ABC5+AB1+深层1
+	if root.ImageCount != 1 || root.TotalImageCount != 8 {
+		t.Fatalf("根图片数/合计错误: own=%d total=%d", root.ImageCount, root.TotalImageCount)
+	}
+	if cat1.TotalImageCount != 7 {
+		t.Fatalf("分类1 合计应为 7: %d", cat1.TotalImageCount)
+	}
+	// 6 级深链到达图集叶子
+	deep := cat1.Children[2]
+	for i := 0; i < 3; i++ {
+		if len(deep.Children) != 1 {
+			t.Fatalf("深链第 %d 级应有 1 个子节点: %+v", i, deep)
+		}
+		deep = deep.Children[0]
+	}
+	if len(deep.Children) != 1 || deep.Children[0].Kind != "album" || deep.Children[0].Name != "深层图集" {
+		t.Fatalf("6 级深链图集叶子错误: %+v", deep)
+	}
+	// 平铺 tags 兼容保留
+	if len(tagURLsOf(out)) == 0 {
+		t.Fatal("平铺 tags 应保留兼容")
 	}
 }
