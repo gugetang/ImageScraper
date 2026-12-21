@@ -600,28 +600,17 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 			if pageNode != nil {
 				attach = pageNode
 			}
-			if attach != nil {
-				imgs, _ := parsePageImages(pg.htmlText)
+			// 图片数量只数节点本页+其分页的自有图片。非标签页（about/find 等）
+			// 挂祖先只是为发现子标签，其模板图不能计入祖先，否则各图集
+			// 数量被同一套模板图垫成相同数（实测 87 个图集全「图 54」、
+			// 左侧分类全「图 125」）。
+			if attach != nil && (pageNode == attach || isPaginationLink(attach.URL, pg.finalURL)) {
 				seenImg := nodeSeenImgs[attach]
 				if seenImg == nil {
 					seenImg = map[string]bool{}
 					nodeSeenImgs[attach] = seenImg
 				}
-				imgCount := 0
-				for _, raw := range imgs {
-					raw = strings.TrimSpace(raw)
-					if raw == "" || strings.HasPrefix(raw, "data:") || strings.HasPrefix(raw, "blob:") {
-						continue
-					}
-					abs := resolveURL(pg.finalURL, raw)
-					if attach.Kind == "album" && isThumbImageURL(abs) {
-						continue // 图集数量只数本图集图片，推荐/封面缩略图不算
-					}
-					if !seenImg[abs] {
-						seenImg[abs] = true
-						imgCount++
-					}
-				}
+				imgCount := countOwnPageImages(pg.htmlText, pg.finalURL, seenImg)
 				if attach.ImageCount < 0 {
 					attach.ImageCount = 0
 				}
@@ -761,6 +750,95 @@ func isThumbImageURL(rawURL string) bool {
 		}
 	}
 	return false
+}
+
+// chromeImageHints 站点模板图（导航/Logo/图标等），每页都一样，不计入节点图片数
+var chromeImageHints = []string{
+	"nav", "logo", "icon", "sprite", "avatar", "favicon",
+	"placeholder", "blank", "loading", "spacer", "pixel", "tracking",
+}
+
+func isChromeImageURL(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	base := strings.ToLower(path.Base(u.Path))
+	for _, hint := range chromeImageHints {
+		if strings.Contains(base, hint) {
+			return true
+		}
+	}
+	return false
+}
+
+var imgAnchorTokenRe = regexp.MustCompile(`(?is)<a\b([^>]*)>|</a\s*>|<img\b([^>]*)>`)
+
+// countOwnPageImages 数本页自有图片：排除缩略图、模板图，以及包在指向
+// 其它页面链接里的推荐/封面图（图集页推荐区、分类页封面都属此类，
+// 每页模板相同，计入会让各节点数量全同）。包在原图链接/同页链接里的
+// 图片仍算本页图。seen 跨分页去重，返回本次新增数。
+func countOwnPageImages(htmlText, pageURL string, seen map[string]bool) int {
+	count := 0
+	var anchorStack []string
+	for _, m := range imgAnchorTokenRe.FindAllStringSubmatch(htmlText, -1) {
+		full := strings.ToLower(m[0])
+		switch {
+		case strings.HasPrefix(full, "</a"):
+			if len(anchorStack) > 0 {
+				anchorStack = anchorStack[:len(anchorStack)-1]
+			}
+		case strings.HasPrefix(full, "<a"):
+			anchorStack = append(anchorStack, parseAttrs(m[1])["href"])
+		default: // <img>
+			a := parseAttrs(m[2])
+			raw := ""
+			for _, attr := range []string{"srcset", "data-srcset"} {
+				if a[attr] != "" {
+					if u := parseSrcset(a[attr]); u != "" {
+						raw = u
+						break
+					}
+				}
+			}
+			if raw == "" {
+				for _, attr := range imgAttrs {
+					if attr == "data-thumb" {
+						continue
+					}
+					if a[attr] != "" {
+						raw = a[attr]
+						break
+					}
+				}
+			}
+			raw = strings.TrimSpace(raw)
+			if raw == "" || strings.HasPrefix(raw, "data:") || strings.HasPrefix(raw, "blob:") {
+				continue
+			}
+			abs := resolveURL(pageURL, raw)
+			if isThumbImageURL(abs) || isChromeImageURL(abs) {
+				continue
+			}
+			if len(anchorStack) > 0 {
+				href := strings.TrimSpace(anchorStack[len(anchorStack)-1])
+				if href != "" && !strings.HasPrefix(href, "#") &&
+					!strings.HasPrefix(strings.ToLower(href), "javascript:") {
+					target := resolveURL(pageURL, href)
+					if tu, err := url.Parse(target); err == nil &&
+						!imageExts[strings.ToLower(filepath.Ext(tu.Path))] &&
+						!samePagePath(pageURL, target) {
+						continue // 推荐/封面图：链到其它页面，不算本页自有图
+					}
+				}
+			}
+			if !seen[abs] {
+				seen[abs] = true
+				count++
+			}
+		}
+	}
+	return count
 }
 
 // rebuildTagTree 按 URL 路径层级重挂标签树父级，像电脑文件夹 A级→B级→xx图集。

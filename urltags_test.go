@@ -548,6 +548,68 @@ func TestProbeURLTagsAlbumNameCountNotSite(t *testing.T) {
 	}
 }
 
+// 线上实测形态：每页同一套模板图（导航图+推荐封面），图集数量不能全同。
+// 图集数量=详情页+分页自有图；推荐封面（缩略图/包链接的非缩略图）、
+// 导航模板图、非分页挂载页（about）的图都不计入；分类页封面不计入本级。
+func TestProbeURLTagsAlbumCountsDiffer(t *testing.T) {
+	chrome := `<img class="navhot" src="/images/navhot.png"><img src="/images/logo.png">`
+	recommend := `<a href="/album/201"><img src="/thumb_205x308/201/cover.jpg"></a>` +
+		`<a href="/album/202"><img src="/album/9/202/cover.jpg"></a>`
+	pages := map[string]string{
+		"https://example.com/": chrome + `<a href="/album/t1/">爱蜜社</a>`,
+		"https://example.com/album/t1/": chrome +
+			`<a href="/album/101"><img src="/thumb_205x308/101/cover.jpg" alt="图集甲"></a>` +
+			`<a href="/album/102"><img src="/thumb_205x308/102/cover.jpg" alt="图集乙"></a>` +
+			`<a href="/album/103"><img src="/thumb_205x308/103/cover.jpg" alt="图集丙"></a>`,
+		"https://example.com/album/101": chrome + `<h1>图集甲</h1>` +
+			`<img src="/album/1/101/000.jpg"><img src="/album/1/101/001.jpg">` + recommend +
+			`<a href="/album/101?p=2">下一页</a><a href="/about/1">关于</a>`,
+		"https://example.com/album/101?p=2": chrome + `<h1>图集甲</h1><img src="/album/1/101/002.jpg">` + recommend,
+		"https://example.com/album/102": chrome + `<h1>图集乙</h1>` +
+			`<img src="/album/1/102/000.jpg"><img src="/album/1/102/001.jpg">` +
+			`<img src="/album/1/102/002.jpg"><img src="/album/1/102/003.jpg">` +
+			`<img src="/album/1/102/004.jpg">` + recommend,
+		"https://example.com/album/103": chrome + `<h1>图集丙</h1><img src="/album/1/103/000.jpg">` + recommend,
+		"https://example.com/about/1":   chrome + `<img src="/i/about1.jpg"><img src="/i/about2.jpg">`,
+	}
+	old := urlTagsFetchFn
+	t.Cleanup(func() { urlTagsFetchFn = old })
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+		htmlText, ok := pages[rawURL]
+		if !ok {
+			return []byte("<html></html>"), "text/html", rawURL, nil
+		}
+		return []byte(htmlText), "text/html", rawURL, nil
+	}
+	out := probeURLTagsDepth("", "https://example.com/", -1)
+	tree := out["tree"].([]*urlTagNode)
+	byURL := map[string]*urlTagNode{}
+	var walk func(n *urlTagNode)
+	walk = func(n *urlTagNode) {
+		byURL[n.URL] = n
+		for _, c := range n.Children {
+			walk(c)
+		}
+	}
+	walk(tree[0])
+	want := map[string]int{
+		"https://example.com/album/101": 3, // 2+分页1，模板/推荐/about 不计
+		"https://example.com/album/102": 5,
+		"https://example.com/album/103": 1,
+	}
+	for u, n := range want {
+		if node := byURL[u]; node == nil || node.ImageCount != n {
+			t.Fatalf("%s 数量应为 %d: %+v", u, n, node)
+		}
+	}
+	if cat := byURL["https://example.com/album/t1/"]; cat == nil || cat.ImageCount != 0 {
+		t.Fatalf("分类页封面/模板图不应计入本级数量: %+v", cat)
+	}
+	if root := tree[0]; root.ImageCount != 0 {
+		t.Fatalf("首页模板图不应计入根数量: %+v", root)
+	}
+}
+
 // 提取不限：总超时默认 0（不限），标签数超过旧上限 1000 不截断。
 func TestProbeURLTagsUnlimited(t *testing.T) {
 	if urlTagsTimeout != 0 {
