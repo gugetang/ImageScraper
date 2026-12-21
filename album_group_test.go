@@ -76,12 +76,12 @@ func TestAlbumGrouping(t *testing.T) {
 
 func TestCleanAlbumName(t *testing.T) {
 	cases := map[string]string{
-		`a/b\c:d*e?f"g<h>i|j`:   "a b c d e f g h i j",
-		"  多  空格  标题  ":        "多 空格 标题",
-		"...点开头结尾...":          "点开头结尾",
-		"图集名 第2页":             "图集名",
-		"":                      "",
-		"...":                   "",
+		`a/b\c:d*e?f"g<h>i|j`:    "a b c d e f g h i j",
+		"  多  空格  标题  ":          "多 空格 标题",
+		"...点开头结尾...":            "点开头结尾",
+		"图集名 第2页":                "图集名",
+		"":                       "",
+		"...":                    "",
 		strings.Repeat("长", 100): strings.Repeat("长", 80),
 	}
 	for in, want := range cases {

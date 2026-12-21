@@ -253,13 +253,13 @@ func TestExtractStatePerTabIsolationUI(t *testing.T) {
 		"const job=currentExtractJob()", // 暂停/继续只作用于当前标签
 		"const tabKey=extractTabKey()",  // 发起时记住原标签
 		"extractJobs.set(tabKey,job)",
-		"if(isCurrent())syncExtractUI()",                                           // 轮询进度不在原标签时不写当前 DOM
-		"pg.snap.urlTagState=JSON.parse(JSON.stringify(state))",                    // 结果写回原标签快照
-		"if(!extractOriginExists(tabKey))return",                                   // 原标签已关闭结果丢弃不串扰
-		"extractJobs.delete('page:'+id)",                                           // 关默认页清理其提取状态
-		"extractJobs.delete('task:'+id)",                                           // 关任务标签清理其提取状态
-		"proxy:document.getElementById('proxyOn').checked?'__config__':'__auto__'", // 开启代理提取走设置代理，未开启直连优先
-		".urlRow{display:flex;flex-direction:row",                                  // 按钮回框体后面
+		"if(isCurrent())syncExtractUI()",                        // 轮询进度不在原标签时不写当前 DOM
+		"pg.snap.urlTagState=JSON.parse(JSON.stringify(state))", // 结果写回原标签快照
+		"if(!extractOriginExists(tabKey))return",                // 原标签已关闭结果丢弃不串扰
+		"cancelExtractJob('page:'+id)",                          // 关默认页清理其提取状态
+		"cancelExtractJob('task:'+id)",                          // 关任务标签清理其提取状态
+		"proxy:proxyOn?'__config__':'__direct__'",               // 开启代理提取走设置代理，未开启直连优先
+		".urlRow{display:flex;flex-direction:row",               // 按钮回框体后面
 		"#extractBtn{margin:0;flex:0 0 auto;width:auto",
 	} {
 		if !strings.Contains(uiHTML, want) {
@@ -279,7 +279,7 @@ func TestExtractStatePerTabIsolationUI(t *testing.T) {
 	}
 	for _, want := range []string{
 		// 进度：层级标签+数量+网址+百分比，层级动态生成
-		"levelLabel(s.round||1)+'标签 '+(s.tag_total||0)+'个 '+job.current+' '+job.percent+'%'",
+		"levelLabel(job.round)+'标签 '+job.tagTotal+'个 '+job.current+' '+job.percent+'% · 已采 '+job.pages+' 页'",
 		"function levelLabel(n)",
 		"id=\"extractBarFill\"",
 		"progEl.style.display=job&&job.progress?'block':'none'", // CSS 默认 none，显式 block 才显示

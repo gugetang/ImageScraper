@@ -15,7 +15,7 @@ import (
 	"html"
 	"io"
 	"log"
-	"net"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -55,7 +55,7 @@ type crawlOpts struct {
 
 func parseInterval(v any) float64 {
 	f := num(v)
-	if f < 0 {
+	if math.IsNaN(f) || math.IsInf(f, 0) || f < 0 {
 		return 0
 	}
 	if f > 7*86400 {
@@ -153,11 +153,11 @@ func buildCrawlOpts(body map[string]any) (*crawlOpts, string, string) {
 		if !ok {
 			return def
 		}
-		n := int(num(v))
-		if n < 0 {
-			return 0
+		max := 10000000
+		if key == "min_size_kb" || key == "max_size_kb" {
+			max = 1024 * 1024 * 1024 // 1TB in KB
 		}
-		return n
+		return boundedInt(v, max)
 	}
 	cfgMu.RLock()
 	olEnabled := true
@@ -183,24 +183,23 @@ func buildCrawlOpts(body map[string]any) (*crawlOpts, string, string) {
 	}
 	opts.ClassifyMode = normalizeClassifyMode(str(body["classify_mode"]))
 	depthRaw, depthPresent := body["depth"]
+	depthPresent = depthPresent && depthRaw != nil
 	opts.Depth = normalizeDepth(depthRaw, depthPresent)
 	if boolOf(body["selected_only"]) || opts.Depth == depthSelected {
-		opts.Depth = depthSelected // 选中页面优先于旧 crawl_all
-	} else if opts.CrawlAll {
-		opts.Depth = depthSublink // 旧所有页面 crawl_all=true 并入当前页面+子链
+		opts.Depth = depthSelected // 选中页面优先于 crawl_all
+	} else if opts.CrawlAll && (!depthPresent || opts.Depth == depthCurrent) {
+		opts.Depth = depthAll // 旧所有页面：无 depth 或 depth=0 且 crawl_all=true
 	}
-	// crawl_all 为兼容字段：子链模式恒 true，当前/选中页面恒 false
-	opts.CrawlAll = opts.Depth == depthSublink
-	opts.RetryCount = int(num(body["retry_count"]))
-	if opts.RetryCount < 0 {
-		opts.RetryCount = 0
-	}
-	if opts.RetryCount > 50 {
-		opts.RetryCount = 50
-	}
+	// crawl_all 为兼容字段：当前页面+子链/所有页面恒 true，当前/选中页面恒 false；
+	// 两者靠 depth=-1/-3 区分，旧任务 depth=-1+crawl_all 仍是当前页面+子链。
+	opts.CrawlAll = depthFollowsLinks(opts.Depth)
+	opts.RetryCount = boundedInt(body["retry_count"], 50)
 	opts.FreqWindow, opts.FreqLimit = parseFreq(body["freq"])
 	opts.Interval = parseInterval(body["interval"])
 	opts.BanWait = num(body["ban_wait"])
+	if math.IsNaN(opts.BanWait) || math.IsInf(opts.BanWait, 0) {
+		opts.BanWait = 0
+	}
 	opts.Proxy = str(body["proxy"])
 	if opts.Proxy == "__config__" {
 		cfgMu.RLock()
@@ -208,7 +207,22 @@ func buildCrawlOpts(body map[string]any) (*crawlOpts, string, string) {
 			opts.Proxy = cfg.Proxy
 		}
 		cfgMu.RUnlock()
+	} else if opts.Proxy == "__direct__" {
+		opts.Proxy = ""
 	}
+	if opts.Proxy != "" {
+		if pu, err := url.Parse(opts.Proxy); err != nil || pu.Host == "" ||
+			(pu.Scheme != "http" && pu.Scheme != "https" && pu.Scheme != "socks5" && pu.Scheme != "socks5h") {
+			return nil, "", "代理地址无效（需 http/https/socks5://主机:端口）"
+		}
+	}
+	// 鉴黄开启但地址为空不能静默失效：建任务时明确报错
+	cfgMu.RLock()
+	if cfg != nil && boolOf(cfg.Filter["nsfw_enabled"]) && strings.TrimSpace(str(cfg.Filter["nsfw_api_url"])) == "" && !testOnly {
+		cfgMu.RUnlock()
+		return nil, "", "已开启鉴黄过滤但未填写鉴黄 API 地址，请填写或关闭鉴黄"
+	}
+	cfgMu.RUnlock()
 	if opts.BanWait < 0 {
 		opts.BanWait = 0 // 0=封禁不等，不回退默认
 	}
@@ -283,16 +297,29 @@ func buildCrawlOpts(body map[string]any) (*crawlOpts, string, string) {
 			}
 		}
 	}
-	if raw, ok := body["sources"].([]any); ok {
-		var picked []string
-		for _, s := range raw {
-			picked = append(picked, str(s))
+	if rawVal, present := body["sources"]; present && rawVal != nil {
+		raw, ok := rawVal.([]any)
+		if !ok {
+			if strs, ok2 := rawVal.([]string); ok2 {
+				opts.Sources = normalizeSources(strs)
+			} else {
+				return nil, "", "sources 必须是数组"
+			}
+		} else {
+			var picked []string
+			for _, s := range raw {
+				picked = append(picked, str(s))
+			}
+			// 显式空/全未知 => 非 nil 空切片=无源，绝不回退全部
+			opts.Sources = normalizeSources(picked)
+			if (keyword != "" || len(presets) > 0) && len(opts.URLs) == 0 && len(opts.Sources) == 0 {
+				// URLs 尚未解析，此处不提前报错；解析后统一校验
+			}
 		}
-		opts.Sources = normalizeSources(picked)
 	}
 	opts.Keyword = keyword
-	// crawl_all 是兼容字段，表示采集模式「当前页面+子链」（翻页/子链不限制），
-	// 不能再沿用旧整站模式清掉勾选的分类/关键词。
+	// crawl_all 是兼容字段，表示递归采集（当前页面+子链/所有页面），
+	// 不能清掉勾选的分类/关键词；具体模式由 depth 区分。
 	var rawLines []string
 	switch raw := body["urls"].(type) {
 	case []any:
@@ -333,8 +360,9 @@ func buildCrawlOpts(body map[string]any) (*crawlOpts, string, string) {
 		} else if parsed.Scheme != "http" && parsed.Scheme != "https" {
 			return nil, "", "网址只支持 http/https：" + u
 		}
-		if !seen[u] { // 网址数不限
-			seen[u] = true
+		key := canonicalPageURL(u)
+		if !seen[key] { // 网址数不限；scheme/www/尾斜杠/跟踪参数变体只保留首次
+			seen[key] = true
 			opts.URLs = append(opts.URLs, u)
 			// 重复网址只保留首次出现的标签，与 urls 去重保持对齐；全部建映射不截断错位
 			if hasSelectedTags && i < len(selectedTags) {
@@ -345,8 +373,14 @@ func buildCrawlOpts(body map[string]any) (*crawlOpts, string, string) {
 	if keyword == "" && len(presets) == 0 && len(opts.URLs) == 0 {
 		return nil, "", "请选择分类、填关键词或填网址"
 	}
+	if (keyword != "" || len(presets) > 0) && len(opts.URLs) == 0 && opts.Sources != nil && len(opts.Sources) == 0 {
+		return nil, "", "未选择任何数据源，请至少选择一个数据源"
+	}
 	if keyword != "" {
-		opts.Subdir = cleanTagRe.ReplaceAllString(keyword, "_")
+		opts.Subdir = sanitizePathComponent(keyword)
+		if opts.Subdir == "" {
+			opts.Subdir = "keyword"
+		}
 	}
 	var parts []string
 	if keyword != "" {
@@ -401,7 +435,7 @@ func boolOf(v any) bool { b, _ := v.(bool); return b }
 // ocrMinCharsOf 配置里没存/非法时回默认 8，前端不显示 0
 // uploadDelayMinOf 延迟上传分钟数：缺失/负数=0 立即上传，封顶 1440（24 小时）
 func uploadDelayMinOf(ol map[string]any) int {
-	n := int(num(ol["upload_delay_min"]))
+	n := boundedInt(ol["upload_delay_min"], 1440)
 	if n < 0 {
 		return 0
 	}
@@ -412,7 +446,7 @@ func uploadDelayMinOf(ol map[string]any) int {
 }
 
 func ocrMinCharsOf(flt map[string]any) int {
-	if n := int(num(flt["ocr_min_chars"])); n >= 1 && n <= 1000 {
+	if n := boundedInt(flt["ocr_min_chars"], 1000); n >= 1 && n <= 1000 {
 		return n
 	}
 	return 8
@@ -428,7 +462,7 @@ func watermarkCropEnabledOf(flt map[string]any) bool {
 
 // watermarkCropMaxPercentOf 裁剪上限默认 10，范围 1-50，非法回默认
 func watermarkCropMaxPercentOf(flt map[string]any) int {
-	if n := int(num(flt["watermark_crop_max_percent"])); n >= 1 && n <= 50 {
+	if n := boundedInt(flt["watermark_crop_max_percent"], 50); n >= 1 && n <= 50 {
 		return n
 	}
 	return 10
@@ -436,7 +470,7 @@ func watermarkCropMaxPercentOf(flt map[string]any) int {
 
 // watermarkCropMinPercentOf 裁剪下限默认 0，范围 0-50，非法回 0，且不超过上限
 func watermarkCropMinPercentOf(flt map[string]any) int {
-	n := int(num(flt["watermark_crop_min_percent"]))
+	n := boundedInt(flt["watermark_crop_min_percent"], 50)
 	if n < 0 || n > 50 {
 		return 0
 	}
@@ -471,6 +505,16 @@ func tgAPI(token, method string, payload map[string]any, timeout time.Duration) 
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	out := map[string]any{}
 	_ = json.Unmarshal(data, &out)
+	if resp.StatusCode >= 400 {
+		desc := str(out["description"])
+		if desc == "" {
+			desc = resp.Status
+		}
+		return out, fmt.Errorf("Telegram API %s: %s", method, desc)
+	}
+	if ok, has := out["ok"].(bool); has && !ok {
+		return out, fmt.Errorf("Telegram API %s 失败: %s", method, str(out["description"]))
+	}
 	return out, nil
 }
 
@@ -496,8 +540,15 @@ func tgAllowedUsers() map[string]bool {
 		}
 	case []any:
 		for _, e := range v {
-			out[strings.TrimSpace(fmt.Sprint(e))] = true
+			switch ev := e.(type) {
+			case string:
+				out[strings.TrimSpace(ev)] = true
+			case float64:
+				out[strconv.FormatInt(int64(ev), 10)] = true
+			}
 		}
+	case float64:
+		out[strconv.FormatInt(int64(v), 10)] = true
 	}
 	return out
 }
@@ -562,15 +613,9 @@ func tgHandle(action string) string {
 		cfgMu.RLock()
 		var body map[string]any
 		if cfg.LastCrawl != nil {
-			body = make(map[string]any, len(cfg.LastCrawl))
-			for k, v := range cfg.LastCrawl {
-				body[k] = v
-			}
+			body = deepCopyMap(cfg.LastCrawl)
 		} else if b, ok := cfg.Schedule["body"].(map[string]any); ok {
-			body = make(map[string]any, len(b))
-			for k, v := range b {
-				body[k] = v
-			}
+			body = deepCopyMap(b)
 		}
 		cfgMu.RUnlock()
 		if body == nil {
@@ -638,6 +683,7 @@ func tgOffsetPath() string {
 
 func tgBotLoop() {
 	offset := 0
+	backoff := 5 * time.Second
 	if data, err := os.ReadFile(tgOffsetPath()); err == nil {
 		var saved map[string]any
 		if json.Unmarshal(data, &saved) == nil {
@@ -652,9 +698,15 @@ func tgBotLoop() {
 		}
 		resp, err := tgAPI(token, "getUpdates", map[string]any{"offset": offset, "timeout": 25}, 35*time.Second)
 		if err != nil {
-			time.Sleep(10 * time.Second)
+			log.Printf("Telegram getUpdates 失败，%v 后重试: %v", backoff, err)
+			time.Sleep(backoff)
+			backoff *= 2
+			if backoff > 5*time.Minute {
+				backoff = 5 * time.Minute
+			}
 			continue
 		}
+		backoff = 5 * time.Second
 		updates, _ := resp["result"].([]any)
 		for _, raw := range updates {
 			upd, _ := raw.(map[string]any)
@@ -706,34 +758,63 @@ func pendingPath() string {
 	return filepath.Join(dir, "pending_task.json")
 }
 
-// pending 带任务标题，删除/清空时只清对应任务的续采记录。
-// 多任务并行同时 save/clear 时串行化 + 原子写，避免写坏/误删他任务记录。
+// pending 按任务 ID 保存（兼容旧单槽位格式），多任务并行不互相覆盖/误删。
 var pendingMu sync.Mutex
 
-func savePending(title string, body map[string]any) {
-	data, err := json.Marshal(map[string]any{"title": title, "body": body})
+func loadPendingLocked() map[string]map[string]any {
+	out := map[string]map[string]any{}
+	data, err := os.ReadFile(pendingPath())
+	if err != nil {
+		return out
+	}
+	var saved map[string]any
+	if json.Unmarshal(data, &saved) != nil {
+		return out
+	}
+	if entries, ok := saved["entries"].(map[string]any); ok {
+		for id, raw := range entries {
+			if entry, ok := raw.(map[string]any); ok {
+				out[id] = entry
+			}
+		}
+		return out
+	}
+	// 旧格式 {title, body} 或直接 body
+	if body, ok := saved["body"].(map[string]any); ok {
+		out["legacy"] = map[string]any{"title": str(saved["title"]), "body": body}
+	} else if len(saved) > 0 {
+		out["legacy"] = map[string]any{"title": "", "body": saved}
+	}
+	return out
+}
+
+func writePendingLocked(entries map[string]map[string]any) {
+	if len(entries) == 0 {
+		_ = os.Remove(pendingPath())
+		return
+	}
+	data, err := json.Marshal(map[string]any{"entries": entries})
 	if err != nil {
 		return
+	}
+	if err := atomicWriteFile(pendingPath(), data, 0o600); err != nil {
+		log.Printf("警告：pending 任务保存失败: %v", err)
+	}
+}
+
+func savePending(title string, body map[string]any) {
+	savePendingFor("", title, body)
+}
+
+func savePendingFor(id, title string, body map[string]any) {
+	if id == "" {
+		id = "title:" + title
 	}
 	pendingMu.Lock()
 	defer pendingMu.Unlock()
-	dir := filepath.Dir(pendingPath())
-	_ = os.MkdirAll(dir, 0o755)
-	tmp, err := os.CreateTemp(dir, ".pending-*.tmp")
-	if err != nil {
-		return
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return
-	}
-	_ = tmp.Chmod(0o600)
-	if err := tmp.Close(); err != nil {
-		return
-	}
-	_ = os.Rename(tmpName, pendingPath())
+	entries := loadPendingLocked()
+	entries[id] = map[string]any{"title": title, "body": deepCopyMap(body)}
+	writePendingLocked(entries)
 }
 
 func clearPending() {
@@ -742,17 +823,30 @@ func clearPending() {
 	_ = os.Remove(pendingPath())
 }
 
-// clearPendingFor 只在 pending 属于该任务标题时才清除
 func clearPendingFor(title string) {
+	clearPendingForID("", title)
+}
+
+func clearPendingForID(id, title string) {
 	pendingMu.Lock()
 	defer pendingMu.Unlock()
-	data, err := os.ReadFile(pendingPath())
-	if err != nil {
-		return
+	entries := loadPendingLocked()
+	changed := false
+	if id != "" {
+		if _, ok := entries[id]; ok {
+			delete(entries, id)
+			changed = true
+		}
 	}
-	var saved map[string]any
-	if json.Unmarshal(data, &saved) == nil && str(saved["title"]) == title {
-		_ = os.Remove(pendingPath())
+	// 兼容旧标题键/legacy
+	for key, entry := range entries {
+		if key == "title:"+title || (key == "legacy" && str(entry["title"]) == title) {
+			delete(entries, key)
+			changed = true
+		}
+	}
+	if changed {
+		writePendingLocked(entries)
 	}
 }
 
@@ -788,27 +882,42 @@ func saveTasks() {
 		}
 		// paused 单独落盘, status 保留 running/queued: 重启时未暂停自动并行继续,
 		// 只有用户真暂停(paused=true)才保持暂停, 不再把运行中任务误存成 paused
+		catCounts := make(map[string]int, len(t.categoryCounts))
+		for k, v := range t.categoryCounts {
+			catCounts[k] = v
+		}
 		entry := map[string]any{
-			"id": t.ID, "title": truncateTitle(t.Title), "body": t.Body, "status": status, "paused": t.paused,
+			"id": t.ID, "title": truncateTitle(t.Title), "body": deepCopyMap(t.Body), "status": status, "paused": t.paused,
 			"total": t.total, "done": t.done, "ok": t.ok, "skipped": t.skipped,
 			"failed": t.failed, "uploaded": t.uploaded, "files": append([]string{}, t.files...),
 			"created_at": t.CreatedAt, "collect_found": t.collectFound, "collecting": t.collecting,
 			"upload_total": t.uploadTotal, "upload_done": t.uploadDone,
 			"upload_failed": t.uploadFailed, "upload_skipped": t.uploadSkipped,
 			"deduped": t.deduped, "deleted": t.deleted,
-			"nsfw_deleted": t.nsfwDeleted, "ocr_deleted": t.ocrDeleted, "category_counts": t.categoryCounts,
+			"nsfw_deleted": t.nsfwDeleted, "ocr_deleted": t.ocrDeleted, "watermark_cropped": t.watermarkCropped,
+			"category_counts": catCounts, "save_root": t.saveRoot,
+			"manual_files": append([]string{}, t.manualFiles...), "manual_retry": t.manualRetry,
 		}
 		t.mu.Unlock()
+		t.addSourceMu.Lock()
+		if len(t.pendingSources) > 0 {
+			srcs := make([]map[string]any, 0, len(t.pendingSources))
+			for _, b := range t.pendingSources {
+				srcs = append(srcs, deepCopyMap(b))
+			}
+			entry["pending_sources"] = srcs
+		}
+		t.addSourceMu.Unlock()
 		if done := t.urlsDoneList(); len(done) > 0 {
 			entry["urls_done"] = done
 		}
 		if done := t.sourcesDoneList(); len(done) > 0 {
 			entry["sources_done"] = done
 		}
-		pending := t.pendingSnapshot(5000)
+		pending := t.pendingSnapshot(0) // 不截断：pending 全量持久化
 		// 采集阶段已采图片清单: 重启后跳过已采网址/来源, 从剩余继续, collect_found 不归零。
 		// 下载阶段已有待下载清单时不重复存全量已发现清单, 避免每10张落盘都写几MB
-		if collected, ok := t.collectedSnapshot(20000); ok && len(collected) > 0 && len(pending) == 0 {
+		if collected, ok := t.collectedSnapshot(0); ok && len(collected) > 0 && len(pending) == 0 {
 			items := make([]map[string]any, 0, len(collected))
 			for _, ci := range collected {
 				items = append(items, map[string]any{
@@ -816,10 +925,7 @@ func saveTasks() {
 				})
 			}
 			entry["collected_items"] = items
-		} else if !ok && len(pending) == 0 {
-			entry["collected_truncated"] = true // 清单过大未存: 恢复时不跳过已采网址, 重新采集+去重防丢图
 		}
-		// 待下载清单上限 5000 张持久化；超过则不存清单，恢复时用已发现清单+去重续
 		if len(pending) > 0 {
 			items := make([]map[string]any, 0, len(pending))
 			for _, it := range pending {
@@ -832,27 +938,14 @@ func saveTasks() {
 		list = append(list, entry)
 	}
 	tasksMu.Unlock()
-	dir := filepath.Dir(tasksPath())
-	_ = os.MkdirAll(dir, 0o755)
 	data, err := json.Marshal(list)
 	if err != nil {
+		log.Printf("警告：任务序列化失败，未保存: %v", err)
 		return
 	}
-	tmp, err := os.CreateTemp(dir, ".tasks-*.tmp")
-	if err != nil {
-		return
+	if err := atomicWriteFile(tasksPath(), data, 0o600); err != nil {
+		log.Printf("警告：任务保存失败: %v", err)
 	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return
-	}
-	_ = tmp.Chmod(0o600)
-	if err := tmp.Close(); err != nil {
-		return
-	}
-	_ = os.Rename(tmpName, tasksPath())
 }
 
 // restorePaused 恢复时是否保持暂停: 只有用户真暂停(paused=true 或旧版 status=paused)
@@ -861,16 +954,9 @@ func restorePaused(entry map[string]any) bool {
 	return boolOf(entry["paused"]) || str(entry["status"]) == "paused"
 }
 
-// restoreTasks 重启恢复：已完成/失败/取消仅恢复展示不重跑；
-// 未完成（running/queued/paused）恢复续采；旧版无 status 字段视为已完成。
+// restoreTasks 重启恢复：同步执行（main 在对外服务前调用），并与已有新任务合并，
+// 不再睡 3 秒后因已有任务整批放弃恢复。已完成仅展示，未完成续采。
 func restoreTasks() {
-	time.Sleep(3 * time.Second)
-	tasksMu.Lock()
-	existing := len(tasks)
-	tasksMu.Unlock()
-	if existing > 0 {
-		return // 启动后已有新任务，不再恢复/续采，避免重复
-	}
 	data, err := os.ReadFile(tasksPath())
 	if err != nil {
 		resumePending()
@@ -882,13 +968,22 @@ func restoreTasks() {
 		return
 	}
 	restoringTasks.Store(true)
+	defer restoringTasks.Store(false)
+	tasksMu.Lock()
+	existingIDs := map[string]bool{}
+	for _, t := range tasks {
+		existingIDs[t.ID] = true
+	}
+	tasksMu.Unlock()
 	var unfinished []map[string]any
 	legacy := 0
-	// list 为新→旧；展示任务按原顺序恢复
 	for _, entry := range list {
 		body, _ := entry["body"].(map[string]any)
 		title, _ := entry["title"].(string)
 		if body == nil {
+			continue
+		}
+		if id := str(entry["id"]); id != "" && existingIDs[id] {
 			continue
 		}
 		status, hasStatus := entry["status"].(string)
@@ -897,7 +992,7 @@ func restoreTasks() {
 			status = "done"
 		}
 		if status == "running" || status == "queued" || status == "paused" {
-			if status == "paused" { // 旧版: paused 混在 status 里, 还原为 queued+paused 标记
+			if status == "paused" {
 				entry["status"] = "queued"
 				entry["paused"] = true
 			}
@@ -908,28 +1003,16 @@ func restoreTasks() {
 		if id := str(entry["id"]); len(id) == 6 {
 			task.ID = id
 		}
-		task.Body = body
+		task.Body = deepCopyMap(body)
+		applyRestoreEntry(task, entry)
 		if opts, _, errStr := buildCrawlOpts(body); errStr == "" {
-			task.Opts = opts
+			task.setOpts(opts)
 		}
 		task.mu.Lock()
 		task.status = status
-		task.total, task.done = int(num(entry["total"])), int(num(entry["done"]))
-		task.ok, task.skipped, task.failed = int(num(entry["ok"])), int(num(entry["skipped"])), int(num(entry["failed"]))
-		task.uploaded = int(num(entry["uploaded"]))
-		task.nsfwDeleted = int(num(entry["nsfw_deleted"]))
-		task.ocrDeleted = int(num(entry["ocr_deleted"]))
-		if ca := str(entry["created_at"]); ca != "" {
-			task.CreatedAt = ca
-		}
-		if raw, ok := entry["files"].([]any); ok {
-			for _, f := range raw {
-				if rel := str(f); rel != "" {
-					task.files = append(task.files, rel)
-				}
-			}
-		}
+		task.paused = false
 		task.mu.Unlock()
+		task.finishDone()
 		tasksMu.Lock()
 		tasks = append(tasks, task)
 		tasksMu.Unlock()
@@ -937,16 +1020,20 @@ func restoreTasks() {
 	if legacy > 0 {
 		log.Printf("tasks.json 有 %d 个旧版任务无状态字段，按已完成恢复展示，不重跑", legacy)
 	}
-	// 未完成按旧→新逆序启动（startTaskMode 前插，保持列表新→旧）；未暂停的立即并行续采
 	for i := len(unfinished) - 1; i >= 0; i-- {
 		entry := unfinished[i]
 		body, _ := entry["body"].(map[string]any)
 		title, _ := entry["title"].(string)
 		opts, _, errStr := buildCrawlOpts(body)
 		if errStr != "" {
-			continue
+			// 手动上传任务 body 可能为空/特殊：用空 opts 恢复，由 startTaskMode 按 manual_files 处理
+			if len(manualFilesOf(entry)) == 0 {
+				log.Printf("恢复任务 %s 参数无效，跳过: %s", title, errStr)
+				continue
+			}
+			opts = &crawlOpts{}
 		}
-		task := startTaskMode(title, opts, body, true, entry)
+		task := startTaskMode(title, opts, deepCopyMap(body), true, entry)
 		task.mu.Lock()
 		doneN, totalN := task.done, task.total
 		task.mu.Unlock()
@@ -957,29 +1044,53 @@ func restoreTasks() {
 	saveTasks()
 }
 
+func manualFilesOf(entry map[string]any) []string {
+	var out []string
+	if raw, ok := entry["manual_files"].([]any); ok {
+		for _, v := range raw {
+			if rel := str(v); rel != "" {
+				out = append(out, rel)
+			}
+		}
+	}
+	return out
+}
+
 func resumePending() {
-	time.Sleep(3 * time.Second)
+	pendingMu.Lock()
+	entries := loadPendingLocked()
+	pendingMu.Unlock()
+	if len(entries) == 0 {
+		return
+	}
 	tasksMu.Lock()
-	existing := len(tasks)
+	existingIDs := map[string]bool{}
+	existingTitles := map[string]bool{}
+	for _, t := range tasks {
+		existingIDs[t.ID] = true
+		existingTitles[t.Title] = true
+	}
 	tasksMu.Unlock()
-	if existing > 0 {
-		return
-	}
-	data, err := os.ReadFile(pendingPath())
-	if err != nil {
-		return
-	}
-	var saved map[string]any
-	if json.Unmarshal(data, &saved) != nil {
-		return
-	}
-	body, _ := saved["body"].(map[string]any)
-	if body == nil {
-		body = saved // 旧版 pending 直接是 body
-	}
-	opts, title, errStr := buildCrawlOpts(body)
-	if errStr == "" {
-		startTask("续采"+title, opts, body)
+	for id, entry := range entries {
+		if existingIDs[id] {
+			continue
+		}
+		body, _ := entry["body"].(map[string]any)
+		if body == nil {
+			continue
+		}
+		title := str(entry["title"])
+		if title != "" && existingTitles[title] && id == "legacy" {
+			continue
+		}
+		opts, autoTitle, errStr := buildCrawlOpts(body)
+		if errStr != "" {
+			continue
+		}
+		if title == "" {
+			title = "续采" + autoTitle
+		}
+		startTask(title, opts, deepCopyMap(body))
 	}
 }
 
@@ -1008,10 +1119,7 @@ func schedulerLoop() {
 	for {
 		time.Sleep(10 * time.Second)
 		cfgMu.RLock()
-		sched := make(map[string]any, len(cfg.Schedule))
-		for k, v := range cfg.Schedule {
-			sched[k] = v
-		}
+		sched := deepCopyMap(cfg.Schedule)
 		cfgMu.RUnlock()
 		freq := str(sched["freq"])
 		body, _ := sched["body"].(map[string]any)
@@ -1019,10 +1127,9 @@ func schedulerLoop() {
 			continue
 		}
 		now := time.Now()
-		hh, mm := 8, 0
-		if parts := strings.Split(str(sched["time"]), ":"); len(parts) == 2 {
-			hh, _ = strconv.Atoi(parts[0])
-			mm, _ = strconv.Atoi(parts[1])
+		hh, mm, okTime := parseScheduleTime(str(sched["time"]))
+		if !okTime {
+			continue
 		}
 		when, marker, ok := scheduleMarker(freq, hh, mm, int(num(sched["weekday"])), now)
 		if !ok || str(sched["last_run"]) == marker {
@@ -1041,28 +1148,50 @@ func schedulerLoop() {
 		opts, title, errStr := buildCrawlOpts(body)
 		if errStr != "" {
 			log.Printf("定时采集参数无效，本周期跳过: %s", errStr)
-			// 标记本周期已处理，避免每 10 秒重复报错；下周期再试
 			cfgMu.Lock()
+			snap := snapshotConfigLocked()
 			if cfg.Schedule != nil {
 				cfg.Schedule["last_run"] = marker
 			}
 			cfgMu.Unlock()
-			saveConfig()
+			if err := saveConfig(); err != nil {
+				restoreConfigSnapshot(snap)
+				log.Printf("定时 last_run 保存失败: %v", err)
+			}
 			continue
 		}
-		// 定时任务立即并行开始（与手动任务共享全局并发上限）；成功启动后才落盘 last_run
-		startTask("定时"+title, opts, body)
+		// 先原子认领本周期并落盘，再启动任务：崩溃最多漏跑一次，不重复触发。
+		cfgMu.Lock()
+		if cfg.Schedule == nil || str(cfg.Schedule["last_run"]) == marker {
+			cfgMu.Unlock()
+			continue
+		}
+		snap := snapshotConfigLocked()
+		cfg.Schedule["last_run"] = marker
+		cfgMu.Unlock()
+		if err := saveConfig(); err != nil {
+			restoreConfigSnapshot(snap)
+			log.Printf("定时 last_run 保存失败，本周期不启动: %v", err)
+			continue
+		}
+		startTask("定时"+title, opts, deepCopyMap(body))
 		if d >= 120*time.Second {
 			log.Printf("定时采集错过计划时间 %s，补跑一次", when.Format("15:04"))
 		}
-		cfgMu.Lock()
-		if cfg.Schedule == nil {
-			cfg.Schedule = map[string]any{}
-		}
-		cfg.Schedule["last_run"] = marker
-		cfgMu.Unlock()
-		saveConfig()
 	}
+}
+
+func parseScheduleTime(v string) (int, int, bool) {
+	parts := strings.Split(strings.TrimSpace(v), ":")
+	if len(parts) != 2 {
+		return 0, 0, false
+	}
+	hh, err1 := strconv.Atoi(parts[0])
+	mm, err2 := strconv.Atoi(parts[1])
+	if err1 != nil || err2 != nil || hh < 0 || hh > 23 || mm < 0 || mm > 59 {
+		return 0, 0, false
+	}
+	return hh, mm, true
 }
 
 // ---------------------------------------------------------------- Web 服务
@@ -1149,27 +1278,86 @@ type loginAttempt struct {
 	fails       int
 	locks       int
 	lockedUntil time.Time
+	inFlight    int
+	lastSeen    time.Time
 }
 
 var loginMu sync.Mutex
 var loginAttempts = map[string]*loginAttempt{}
 
-// clientIP 反代场景取 X-Forwarded-For 最后一项（反代追加的真实 IP），无则 RemoteAddr
-func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		parts := strings.Split(xff, ",")
-		if ip := strings.TrimSpace(parts[len(parts)-1]); ip != "" {
-			return ip
+func clientIP(r *http.Request) string { return clientIPFromRequest(r) }
+
+func cleanupLoginAttemptsLocked(now time.Time) {
+	if len(loginAttempts) <= 1000 {
+		return
+	}
+	for k, v := range loginAttempts {
+		if v.inFlight == 0 && now.After(v.lockedUntil) && now.Sub(v.lastSeen) > time.Hour {
+			delete(loginAttempts, k)
 		}
 	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
 }
 
-// loginLocked 返回剩余锁定秒数（0=未锁）
+// beginLoginAttempt 预占一个登录/注册尝试名额：失败数+在途数达到 5 即拒绝，
+// 并发突发不能在锁定前并行猜密码。返回剩余锁定秒数与释放函数。
+func beginLoginAttempt(ip string) (int, func(success bool)) {
+	loginMu.Lock()
+	now := time.Now()
+	cleanupLoginAttemptsLocked(now)
+	a := loginAttempts[ip]
+	if a == nil {
+		if len(loginAttempts) > 10000 {
+			loginMu.Unlock()
+			return 60, func(bool) {}
+		}
+		a = &loginAttempt{}
+		loginAttempts[ip] = a
+	}
+	a.lastSeen = now
+	if remain := time.Until(a.lockedUntil); remain > 0 {
+		loginMu.Unlock()
+		return int(remain.Seconds()) + 1, func(bool) {}
+	}
+	if a.fails+a.inFlight >= 5 {
+		loginMu.Unlock()
+		return 60, func(bool) {}
+	}
+	a.inFlight++
+	loginMu.Unlock()
+	done := false
+	return 0, func(success bool) {
+		loginMu.Lock()
+		defer loginMu.Unlock()
+		if done {
+			return
+		}
+		done = true
+		cur := loginAttempts[ip]
+		if cur == nil {
+			return
+		}
+		if cur.inFlight > 0 {
+			cur.inFlight--
+		}
+		cur.lastSeen = time.Now()
+		if success {
+			delete(loginAttempts, ip)
+			return
+		}
+		cur.fails++
+		if cur.fails >= 5 {
+			cur.locks++
+			lock := 5 * time.Minute << (cur.locks - 1)
+			if lock > 60*time.Minute {
+				lock = 60 * time.Minute
+			}
+			cur.lockedUntil = time.Now().Add(lock)
+			cur.fails = 0
+			log.Printf("登录失败过多，IP %s 锁定 %v", ip, lock)
+		}
+	}
+}
+
 func loginLocked(ip string) int {
 	loginMu.Lock()
 	defer loginMu.Unlock()
@@ -1180,36 +1368,15 @@ func loginLocked(ip string) int {
 	if remain := time.Until(a.lockedUntil); remain > 0 {
 		return int(remain.Seconds()) + 1
 	}
+	if a.fails+a.inFlight >= 5 {
+		return 60
+	}
 	return 0
 }
 
 func loginFailed(ip string) {
-	loginMu.Lock()
-	defer loginMu.Unlock()
-	a := loginAttempts[ip]
-	if a == nil {
-		a = &loginAttempt{}
-		loginAttempts[ip] = a
-	}
-	a.fails++
-	if a.fails >= 5 {
-		a.locks++
-		lock := 5 * time.Minute << (a.locks - 1)
-		if lock > 60*time.Minute {
-			lock = 60 * time.Minute
-		}
-		a.lockedUntil = time.Now().Add(lock)
-		a.fails = 0
-		log.Printf("登录失败过多，IP %s 锁定 %v", ip, lock)
-	}
-	// 防 map 无限膨胀
-	if len(loginAttempts) > 10000 {
-		for k, v := range loginAttempts {
-			if time.Until(v.lockedUntil) <= 0 && v.fails == 0 {
-				delete(loginAttempts, k)
-			}
-		}
-	}
+	_, finish := beginLoginAttempt(ip)
+	finish(false)
 }
 
 func loginSucceeded(ip string) {
@@ -1290,13 +1457,7 @@ func serveHTML(w http.ResponseWriter, page string) {
 	_, _ = io.WriteString(w, body)
 }
 
-func isHTTPS(r *http.Request) bool {
-	if r.TLS != nil {
-		return true
-	}
-	proto := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0])
-	return strings.EqualFold(proto, "https")
-}
+func isHTTPS(r *http.Request) bool { return requestIsHTTPS(r) }
 
 func newSession(w http.ResponseWriter, r *http.Request) {
 	buf := make([]byte, 24)
@@ -1373,6 +1534,24 @@ func maskProxy(proxy string) string {
 	return u.String()
 }
 
+func allowedUserIDsString(v any) string {
+	switch t := v.(type) {
+	case string:
+		return t
+	case float64:
+		return strconv.FormatInt(int64(t), 10)
+	case []any:
+		var parts []string
+		for _, e := range t {
+			parts = append(parts, allowedUserIDsString(e))
+		}
+		return strings.Join(parts, ",")
+	}
+	return ""
+}
+
+func numFromQuery(v string) float64 { f, _ := strconv.ParseFloat(v, 64); return f }
+
 func handleGET(w http.ResponseWriter, r *http.Request, path string) {
 	if path == "/" {
 		cfgMu.RLock()
@@ -1402,9 +1581,9 @@ func handleGET(w http.ResponseWriter, r *http.Request, path string) {
 		out := map[string]any{
 			"save_dir": cfg.SaveDir, "subdir_by_category": cfg.SubdirByCategory,
 			"concurrency": cfg.Concurrency, "dedupe": cfg.Dedupe,
-			"custom_categories": cfg.CustomCategories,
-			"hidden_categories": cfg.HiddenCategories,
-			"ui_prefs":          cfg.UIPrefs,
+			"custom_categories": deepCopyJSONValue(cfg.CustomCategories),
+			"hidden_categories": append([]string{}, cfg.HiddenCategories...),
+			"ui_prefs":          deepCopyMap(cfg.UIPrefs),
 			"schedule": map[string]any{
 				"freq": str(sched["freq"]), "time": str(sched["time"]),
 				"weekday": int(num(sched["weekday"])),
@@ -1424,8 +1603,8 @@ func handleGET(w http.ResponseWriter, r *http.Request, path string) {
 			"telegram": map[string]any{
 				"enabled":          tg["enabled"],
 				"bot_token":        map[bool]string{true: "********", false: ""}[str(tg["bot_token"]) != ""],
-				"chat_id":          str(tg["chat_id"]),
-				"allowed_user_ids": str(tg["allowed_user_ids"]),
+				"chat_id":          allowedUserIDsString(tg["chat_id"]),
+				"allowed_user_ids": allowedUserIDsString(tg["allowed_user_ids"]),
 			},
 			"filter": map[string]any{
 				"nsfw_enabled":               flt["nsfw_enabled"],
@@ -1462,6 +1641,7 @@ func handleGET(w http.ResponseWriter, r *http.Request, path string) {
 		dir := cfg.SaveDir
 		cfgMu.RUnlock()
 		if tid := r.URL.Query().Get("task_id"); tid != "" {
+			_ = dir
 			id := tid
 			tasksMu.Lock()
 			var task *Task
@@ -1477,7 +1657,11 @@ func handleGET(w http.ResponseWriter, r *http.Request, path string) {
 			}
 			task.mu.Lock()
 			rels := append([]string{}, task.files...)
+			taskRoot := task.saveRoot
 			task.mu.Unlock()
+			if taskRoot != "" {
+				dir = taskRoot
+			}
 			out := []map[string]any{}
 			seen := map[string]bool{}
 			for i := len(rels) - 1; i >= 0 && len(out) < 2000; i-- {
@@ -1486,7 +1670,10 @@ func handleGET(w http.ResponseWriter, r *http.Request, path string) {
 					continue
 				}
 				seen[rel] = true
-				full := filepath.Join(dir, filepath.FromSlash(rel))
+				full, okPath := safeJoinWithin(dir, rel)
+				if !okPath {
+					continue
+				}
 				info, err := os.Stat(full)
 				if err != nil || info.IsDir() {
 					continue
@@ -1499,7 +1686,21 @@ func handleGET(w http.ResponseWriter, r *http.Request, path string) {
 			sendJSON(w, out, 200)
 			return
 		}
-		sendJSON(w, listLocalFiles(dir), 200)
+		allFiles := listLocalFiles(dir)
+		offset := boundedIntFromFloat(numFromQuery(r.URL.Query().Get("offset")), 10000000)
+		limit := boundedIntFromFloat(numFromQuery(r.URL.Query().Get("limit")), 10000000)
+		if limit <= 0 {
+			limit = 500
+		}
+		if offset > len(allFiles) {
+			offset = len(allFiles)
+		}
+		end := offset + limit
+		if end > len(allFiles) {
+			end = len(allFiles)
+		}
+		w.Header().Set("X-Total-Count", strconv.Itoa(len(allFiles)))
+		sendJSON(w, allFiles[offset:end], 200)
 	case strings.HasPrefix(path, "/files/"):
 		// r.URL.Path 已由 Go 解码一次，不再二次 PathUnescape
 		rel := strings.TrimPrefix(path, "/files/")
@@ -1546,28 +1747,14 @@ func handleGET(w http.ResponseWriter, r *http.Request, path string) {
 }
 
 // safeImagePath 校验 rel 是保存目录内的图片文件：
-// 禁点文件/点目录、只允许图片扩展名、EvalSymlinks 后仍在根目录内
+// 禁绝对路径/.. /点文件，只允许图片扩展名，符号链接解析后仍在根目录内。
 func safeImagePath(root, rel string) (string, bool) {
-	rel = filepath.Clean(filepath.FromSlash(rel))
-	if rel == "." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || rel == ".." || filepath.IsAbs(rel) {
+	clean, ok := safeRelPath(rel)
+	if !ok || !imageExts[strings.ToLower(filepath.Ext(clean))] {
 		return "", false
 	}
-	for _, part := range strings.Split(rel, string(os.PathSeparator)) {
-		if strings.HasPrefix(part, ".") {
-			return "", false
-		}
-	}
-	if !imageExts[strings.ToLower(filepath.Ext(rel))] {
-		return "", false
-	}
-	rootAbs, err := filepath.Abs(root)
-	if err != nil {
-		return "", false
-	}
-	if resolved, err := filepath.EvalSymlinks(rootAbs); err == nil {
-		rootAbs = resolved
-	}
-	full := filepath.Join(rootAbs, rel)
+	rootAbs := canonicalSaveRoot(root)
+	full := filepath.Join(rootAbs, filepath.FromSlash(clean))
 	resolved, err := filepath.EvalSymlinks(full)
 	if err != nil {
 		return "", false
@@ -1584,43 +1771,58 @@ func safeImagePath(root, rel string) (string, bool) {
 
 func handlePOST(w http.ResponseWriter, r *http.Request, path string) {
 	if path == "/api/register" {
+		if configLoadErr != nil {
+			sendJSON(w, map[string]any{"error": "配置文件损坏，已拒绝注册，请修复配置后重启"}, 503)
+			return
+		}
 		ip := clientIP(r)
-		if remain := loginLocked(ip); remain > 0 {
+		remain, finishAttempt := beginLoginAttempt(ip)
+		if remain > 0 {
 			sendJSON(w, map[string]any{"error": fmt.Sprintf("尝试过多，请 %d 秒后再试", remain)}, 429)
 			return
 		}
 		body, ok := readJSON(w, r)
 		if !ok {
+			finishAttempt(false)
 			return
 		}
 		username := strings.TrimSpace(str(body["username"]))
 		password := str(body["password"])
-		if username == "" || len(password) < 6 {
-			loginFailed(ip)
-			sendJSON(w, map[string]any{"error": "用户名必填，密码至少 6 位"}, 400)
+		if username == "" || len([]rune(password)) < 6 {
+			finishAttempt(false)
+			sendJSON(w, map[string]any{"error": "用户名必填，密码至少 6 个字符"}, 400)
 			return
 		}
 		cfgMu.Lock()
-		if cfg.UIPassword != "" { // 写锁内复查，防并发注册覆盖管理员
+		if cfg.UIPassword != "" {
 			cfgMu.Unlock()
+			finishAttempt(false)
 			sendJSON(w, map[string]any{"error": "已注册，请登录"}, 400)
 			return
 		}
+		snap := snapshotConfigLocked()
 		cfg.UIUsername, cfg.UIPassword = username, hashPassword(password)
 		cfgMu.Unlock()
-		saveConfig()
-		loginSucceeded(ip)
+		if err := saveConfig(); err != nil {
+			restoreConfigSnapshot(snap)
+			finishAttempt(false)
+			sendJSON(w, map[string]any{"error": "注册保存失败: " + err.Error()}, 500)
+			return
+		}
+		finishAttempt(true)
 		newSession(w, r)
 		return
 	}
 	if path == "/api/login" {
 		ip := clientIP(r)
-		if remain := loginLocked(ip); remain > 0 {
+		remain, finishAttempt := beginLoginAttempt(ip)
+		if remain > 0 {
 			sendJSON(w, map[string]any{"error": fmt.Sprintf("登录失败过多，请 %d 秒后再试", remain)}, 429)
 			return
 		}
 		body, ok := readJSON(w, r)
 		if !ok {
+			finishAttempt(false)
 			return
 		}
 		cfgMu.RLock()
@@ -1631,19 +1833,27 @@ func handlePOST(w http.ResponseWriter, r *http.Request, path string) {
 		}
 		matched, upgrade := verifyPassword(pw, str(body["password"]))
 		if pw != "" && str(body["username"]) == user && matched {
-			if upgrade { // 旧明文/低迭代哈希登录成功后自动升级
+			if upgrade {
 				cfgMu.Lock()
+				snap := snapshotConfigLocked()
+				changed := false
 				if cfg.UIPassword == pw {
 					cfg.UIPassword = hashPassword(str(body["password"]))
+					changed = true
 				}
 				cfgMu.Unlock()
-				saveConfig()
+				if changed {
+					if err := saveConfig(); err != nil {
+						restoreConfigSnapshot(snap)
+						log.Printf("警告：密码哈希升级保存失败，已回滚: %v", err)
+					}
+				}
 			}
-			loginSucceeded(ip)
+			finishAttempt(true)
 			newSession(w, r)
 			return
 		}
-		loginFailed(ip)
+		finishAttempt(false)
 		sendJSON(w, map[string]any{"error": "用户名或密码错误"}, 401)
 		return
 	}
@@ -1681,6 +1891,9 @@ func handlePOST(w http.ResponseWriter, r *http.Request, path string) {
 	case "/api/url-tags/status":
 		handleURLTagsStatus(w, body)
 	case "/api/url-tags/pause":
+		handleURLTagsPause(w, body)
+	case "/api/url-tags/cancel":
+		body["cancelled"] = true
 		handleURLTagsPause(w, body)
 	case "/api/hash-overlap":
 		// 开始采集前查同网址哈希重叠：有记录才提示可清空重新采集
@@ -1773,44 +1986,51 @@ func handlePOST(w http.ResponseWriter, r *http.Request, path string) {
 			sendJSON(w, map[string]any{"error": "频率不对"}, 400)
 			return
 		}
-		t := str(body["time"])
+		t := strings.TrimSpace(str(body["time"]))
 		if t == "" {
 			t = "08:00"
 		}
-		if len(t) > 5 {
-			t = t[:5]
+		hh, mm, okTime := parseScheduleTime(t)
+		if !okTime {
+			sendJSON(w, map[string]any{"error": "定时时间无效（需 HH:MM，00:00-23:59）"}, 400)
+			return
 		}
-		weekday := int(num(body["weekday"]))
-		if weekday < 0 {
-			weekday = 0
-		}
-		if weekday > 6 {
-			weekday = 6
-		}
+		t = fmt.Sprintf("%02d:%02d", hh, mm)
+		weekday := boundedInt(body["weekday"], 6)
 		var crawlBody any
 		if freq != "" {
-			crawlBody = body["crawl"]
+			crawl, ok := body["crawl"].(map[string]any)
+			if !ok || crawl == nil {
+				sendJSON(w, map[string]any{"error": "定时采集缺少 crawl 参数"}, 400)
+				return
+			}
+			if _, _, errStr := buildCrawlOpts(crawl); errStr != "" {
+				sendJSON(w, map[string]any{"error": "定时采集参数无效: " + errStr}, 400)
+				return
+			}
+			crawlBody = deepCopyMap(crawl)
 		}
 		cfgMu.Lock()
 		old := cfg.Schedule
 		lastRun := ""
 		if old != nil && str(old["freq"]) == freq && str(old["time"]) == t &&
 			int(num(old["weekday"])) == weekday {
-			lastRun = str(old["last_run"]) // 设置未变保留 last_run，窗口内保存不重复触发
+			lastRun = str(old["last_run"])
 		} else if freq != "" {
-			// 设置变更：标记当前周期已处理，从下一周期开始触发，避免保存即补跑
-			hh, mm := 8, 0
-			if parts := strings.Split(t, ":"); len(parts) == 2 {
-				hh, _ = strconv.Atoi(parts[0])
-				mm, _ = strconv.Atoi(parts[1])
-			}
-			if _, marker, ok := scheduleMarker(freq, hh, mm, weekday, time.Now()); ok {
+			// 设置变更：计划时间已过才标记本周期已处理（防保存即补跑）；
+			// 计划时间还在今天稍后（如 07:00 改每天 08:00）不标记，今天照常触发。
+			if when, marker, ok := scheduleMarker(freq, hh, mm, weekday, time.Now()); ok && !time.Now().Before(when) {
 				lastRun = marker
 			}
 		}
+		snap := snapshotConfigLocked()
 		cfg.Schedule = map[string]any{"freq": freq, "time": t, "weekday": weekday, "body": crawlBody, "last_run": lastRun}
 		cfgMu.Unlock()
-		saveConfig()
+		if err := saveConfig(); err != nil {
+			restoreConfigSnapshot(snap)
+			sendJSON(w, map[string]any{"error": "定时保存失败: " + err.Error()}, 500)
+			return
+		}
 		sendJSON(w, map[string]any{"ok": true}, 200)
 	case "/api/clear-traces":
 		tasksMu.Lock()
@@ -1833,8 +2053,9 @@ func handlePOST(w http.ResponseWriter, r *http.Request, path string) {
 			t.mu.Unlock()
 			if st == "queued" {
 				t.cancel()
+				t.waitDone()
 			}
-			clearPendingFor(t.Title)
+			clearPendingForID(t.ID, t.Title)
 		}
 		cfgMu.RLock()
 		dir := cfg.SaveDir
@@ -1865,8 +2086,8 @@ func updateConfig(body map[string]any) (string, bool) {
 			return "当前密码不正确", false
 		}
 	} else if newPassword != "" {
-		if len(newPassword) < 6 {
-			return "新密码至少 6 位", false
+		if len([]rune(newPassword)) < 6 {
+			return "新密码至少 6 个字符", false
 		}
 		if matched, _ := verifyPassword(curPassword, str(body["ui_password_current"])); !matched {
 			return "当前密码不正确（改密需填当前密码）", false
@@ -1919,7 +2140,50 @@ func updateConfig(body map[string]any) (string, bool) {
 		}
 	}
 
+	// 嵌套字段类型校验：错类型明确报错，不静默变空
+	for _, section := range []string{"openlist", "telegram", "filter", "ui_prefs"} {
+		if v, has := body[section]; has && v != nil {
+			if _, ok := v.(map[string]any); !ok {
+				return section + " 必须是对象", false
+			}
+		}
+	}
+	if ol, ok := body["openlist"].(map[string]any); ok {
+		for _, k := range []string{"url", "username", "password", "remote_dir"} {
+			if v, has := ol[k]; has {
+				if _, ok := v.(string); !ok {
+					return "openlist." + k + " 必须是字符串", false
+				}
+			}
+		}
+		for _, k := range []string{"enabled", "auto_upload", "delete_after_upload"} {
+			if v, has := ol[k]; has {
+				if _, ok := v.(bool); !ok {
+					return "openlist." + k + " 必须是布尔值", false
+				}
+			}
+		}
+	}
+	if flt, ok := body["filter"].(map[string]any); ok {
+		enabled := boolOf(flt["nsfw_enabled"])
+		if _, has := flt["nsfw_enabled"]; !has {
+			cfgMu.RLock()
+			enabled = boolOf(cfg.Filter["nsfw_enabled"])
+			cfgMu.RUnlock()
+		}
+		nsfwURL := strings.TrimSpace(str(flt["nsfw_api_url"]))
+		if _, has := flt["nsfw_api_url"]; !has {
+			cfgMu.RLock()
+			nsfwURL = strings.TrimSpace(str(cfg.Filter["nsfw_api_url"]))
+			cfgMu.RUnlock()
+		}
+		if enabled && nsfwURL == "" {
+			return "已开启鉴黄过滤但未填写鉴黄 API 地址，请填写或关闭鉴黄", false
+		}
+	}
+
 	cfgMu.Lock()
+	snap := snapshotConfigLocked()
 	if cfg.Filter == nil {
 		cfg.Filter = map[string]any{}
 	}
@@ -1938,17 +2202,44 @@ func updateConfig(body map[string]any) (string, bool) {
 	if v := str(body["save_dir"]); v != "" {
 		cfg.SaveDir = v
 	}
-	if v, ok := body["proxy"].(string); ok {
-		// UI 回填的是掩码代理（无凭据）：协议/主机/端口未变时保留已存凭据
-		keep := false
-		if nu, err1 := url.Parse(v); err1 == nil && nu.User == nil {
-			if ou, err2 := url.Parse(cfg.Proxy); err2 == nil && ou.User != nil &&
-				nu.Scheme == ou.Scheme && nu.Host == ou.Host {
-				keep = true
+	if boolOf(body["proxy_clear"]) {
+		cfg.Proxy = ""
+	} else if v, ok := body["proxy"].(string); ok {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			cfg.Proxy = ""
+		} else if nu, err := url.Parse(v); err == nil {
+			ou, _ := url.Parse(cfg.Proxy)
+			sameHost := ou != nil && ou.User != nil && nu.Scheme == ou.Scheme && nu.Host == ou.Host
+			switch {
+			case boolOf(body["proxy_clear_credentials"]):
+				nu.User = nil
+				cfg.Proxy = nu.String()
+			case nu.User != nil && nu.User.Username() == "***":
+				// 掩码回填：同主机保留已存凭据，换主机则不带旧凭据
+				if sameHost {
+					// 保留 cfg.Proxy 原样
+				} else {
+					nu.User = nil
+					cfg.Proxy = nu.String()
+				}
+			case nu.User == nil:
+				// 无凭据提交：同主机保留已存凭据（UI 留空保留），换主机不带旧凭据；
+				// 显式 proxy_keep_credentials=false 时同主机也清除凭据。
+				if sameHost && body["proxy_keep_credentials"] != false {
+					// 保留 cfg.Proxy 原样
+				} else {
+					cfg.Proxy = v
+				}
+			default:
+				// 有账号：密码留空且同主机同账号时保留旧密码（只改密码/只改账号都生效）
+				if _, hasPass := nu.User.Password(); !hasPass && sameHost && ou.User.Username() == nu.User.Username() {
+					if oldPass, ok := ou.User.Password(); ok {
+						nu.User = url.UserPassword(nu.User.Username(), oldPass)
+					}
+				}
+				cfg.Proxy = nu.String()
 			}
-		}
-		if !keep {
-			cfg.Proxy = v
 		}
 	}
 	if v, ok := body["subdir_by_category"].(bool); ok {
@@ -1958,15 +2249,12 @@ func updateConfig(body map[string]any) (string, bool) {
 		cfg.Dedupe = v
 	}
 	if v, ok := body["ui_prefs"].(map[string]any); ok {
-		cfg.UIPrefs = v
+		cfg.UIPrefs = deepCopyMap(v)
 	}
 	if _, ok := body["concurrency"]; ok {
-		n := int(num(body["concurrency"]))
+		n := boundedInt(body["concurrency"], 64)
 		if n < 1 {
 			n = 1
-		}
-		if n > 64 {
-			n = 64
 		}
 		cfg.Concurrency = n
 	}
@@ -1986,8 +2274,8 @@ func updateConfig(body map[string]any) (string, bool) {
 	}
 	if ol, ok := body["openlist"].(map[string]any); ok {
 		for _, k := range []string{"url", "username", "remote_dir"} {
-			if v, has := ol[k]; has {
-				cfg.OpenList[k] = v
+			if v, has := ol[k].(string); has {
+				cfg.OpenList[k] = strings.TrimSpace(v)
 			}
 		}
 		if boolOf(ol["password_clear"]) {
@@ -2014,10 +2302,10 @@ func updateConfig(body map[string]any) (string, bool) {
 			cfg.Telegram["bot_token"] = strings.TrimSpace(v)
 		}
 		if _, has := tg["chat_id"]; has {
-			cfg.Telegram["chat_id"] = strings.TrimSpace(fmt.Sprint(tg["chat_id"]))
+			cfg.Telegram["chat_id"] = allowedUserIDsString(tg["chat_id"])
 		}
 		if _, has := tg["allowed_user_ids"]; has {
-			cfg.Telegram["allowed_user_ids"] = strings.TrimSpace(fmt.Sprint(tg["allowed_user_ids"]))
+			cfg.Telegram["allowed_user_ids"] = allowedUserIDsString(tg["allowed_user_ids"])
 		}
 	}
 	if flt, ok := body["filter"].(map[string]any); ok {
@@ -2035,10 +2323,10 @@ func updateConfig(body map[string]any) (string, bool) {
 			cfg.Filter["nsfw_threshold"] = num(v)
 		}
 		if v, has := flt["ocr_min_chars"]; has {
-			cfg.Filter["ocr_min_chars"] = int(num(v))
+			cfg.Filter["ocr_min_chars"] = boundedInt(v, 1000)
 		}
 		if v, has := flt["watermark_crop_max_percent"]; has {
-			n := int(num(v))
+			n := boundedInt(v, 50)
 			if n < 1 {
 				n = 1
 			}
@@ -2048,7 +2336,7 @@ func updateConfig(body map[string]any) (string, bool) {
 			cfg.Filter["watermark_crop_max_percent"] = n
 		}
 		if v, has := flt["watermark_crop_min_percent"]; has {
-			n := int(num(v))
+			n := boundedInt(v, 50)
 			if n < 0 {
 				n = 0
 			}
@@ -2069,8 +2357,11 @@ func updateConfig(body map[string]any) (string, bool) {
 	}
 	dir := cfg.SaveDir
 	cfgMu.Unlock()
+	if err := saveConfig(); err != nil {
+		restoreConfigSnapshot(snap)
+		return "设置保存失败: " + err.Error(), false
+	}
 	globalFetchSem.notify() // concurrency 调大后立即放行等待抓取的任务
-	saveConfig()
 	_ = os.MkdirAll(dir, 0o755)
 	relogin := clearPassword || newPassword != "" || usernameChanged
 	if relogin {
@@ -2110,13 +2401,19 @@ func handleCategories(w http.ResponseWriter, body map[string]any) {
 		sum := md5.Sum([]byte(name + fmt.Sprint(float64(time.Now().UnixNano())/1e9)))
 		key := "custom_" + hex.EncodeToString(sum[:])[:10]
 		cfgMu.Lock()
+		snap := snapshotConfigLocked()
 		cfg.CustomCategories = append(cfg.CustomCategories, map[string]any{"key": key, "name": name, "q": q})
 		cfgMu.Unlock()
-		saveConfig()
+		if err := saveConfig(); err != nil {
+			restoreConfigSnapshot(snap)
+			sendJSON(w, map[string]any{"error": "保存失败: " + err.Error()}, 500)
+			return
+		}
 		sendJSON(w, map[string]any{"ok": true, "key": key}, 200)
 	case "delete":
 		key := str(body["key"])
 		cfgMu.Lock()
+		snap := snapshotConfigLocked()
 		found := false
 		var kept []map[string]any
 		for _, c := range cfg.CustomCategories {
@@ -2149,13 +2446,22 @@ func handleCategories(w http.ResponseWriter, body map[string]any) {
 			sendJSON(w, map[string]any{"error": "分类不存在"}, 400)
 			return
 		}
-		saveConfig()
+		if err := saveConfig(); err != nil {
+			restoreConfigSnapshot(snap)
+			sendJSON(w, map[string]any{"error": "保存失败: " + err.Error()}, 500)
+			return
+		}
 		sendJSON(w, map[string]any{"ok": true}, 200)
 	case "restore":
 		cfgMu.Lock()
+		snap := snapshotConfigLocked()
 		cfg.HiddenCategories = []string{}
 		cfgMu.Unlock()
-		saveConfig()
+		if err := saveConfig(); err != nil {
+			restoreConfigSnapshot(snap)
+			sendJSON(w, map[string]any{"error": "保存失败: " + err.Error()}, 500)
+			return
+		}
 		sendJSON(w, map[string]any{"ok": true}, 200)
 	default:
 		sendJSON(w, map[string]any{"error": "未知操作"}, 400)
@@ -2166,10 +2472,7 @@ func handleDelete(w http.ResponseWriter, body map[string]any) {
 	cfgMu.RLock()
 	root := cfg.SaveDir
 	cfgMu.RUnlock()
-	rootAbs, _ := filepath.Abs(root)
-	if resolved, err := filepath.EvalSymlinks(rootAbs); err == nil {
-		rootAbs = resolved
-	}
+	rootAbs := canonicalSaveRoot(root)
 	deleted := 0
 	deletedRels := map[string]bool{}
 	if files, ok := body["files"].([]any); ok {
@@ -2191,7 +2494,7 @@ func handleDelete(w http.ResponseWriter, body map[string]any) {
 		indexMu.Lock()
 		dead := map[string]bool{}
 		for h, info := range index.Hashes {
-			if deletedRels[info.Rel] {
+			if info != nil && deletedRels[info.Rel] {
 				dead[h] = true
 				delete(index.Hashes, h)
 			}
@@ -2209,47 +2512,82 @@ func handleDelete(w http.ResponseWriter, body map[string]any) {
 
 func handleUpload(w http.ResponseWriter, body map[string]any) {
 	cfgMu.RLock()
-	ol := make(map[string]any, len(cfg.OpenList))
-	for k, v := range cfg.OpenList {
-		ol[k] = v
-	}
+	ol := deepCopyMap(cfg.OpenList)
 	saveDir := cfg.SaveDir
 	cfgMu.RUnlock()
 	if v, ok := ol["enabled"].(bool); ok && !v {
 		sendJSON(w, map[string]any{"error": "OpenList 已关闭"}, 400)
 		return
 	}
-	olURL, olUser, olPass := str(ol["url"]), str(ol["username"]), str(ol["password"])
+	olURL, olUser := str(ol["url"]), str(ol["username"])
 	if olURL == "" || olUser == "" {
 		sendJSON(w, map[string]any{"error": "未配置 OpenList"}, 400)
 		return
 	}
-	files := listLocalFiles(saveDir)
-	wanted := map[string]bool{}
-	if raw, ok := body["files"].([]any); ok {
-		for _, f := range raw {
-			wanted[str(f)] = true
-		}
-	}
-	if len(wanted) == 0 && !boolOf(body["all"]) {
-		// 空 files 不再默认上传全部，必须显式 all:true
-		sendJSON(w, map[string]any{"error": "请勾选要上传的图片（上传全部需显式 all:true）"}, 400)
-		return
-	}
-	if len(wanted) > 0 {
-		var kept []map[string]any
-		for _, f := range files {
-			if wanted[str(f["rel"])] {
-				kept = append(kept, f)
+	// 上传枚举完整遍历保存目录（不限深度/数量），与画廊分页分离；
+	// 带 task_id 时限定该任务保存根与文件清单
+	if tid := str(body["task_id"]); tid != "" {
+		tasksMu.Lock()
+		var found *Task
+		for _, t := range tasks {
+			if t.ID == tid {
+				found = t
+				break
 			}
 		}
-		files = kept
+		tasksMu.Unlock()
+		if found == nil {
+			sendJSON(w, map[string]any{"error": "任务不存在"}, 404)
+			return
+		}
+		if found.saveRoot != "" {
+			saveDir = found.saveRoot
+		}
+	}
+	allFiles := listAllLocalFiles(saveDir)
+	byRel := map[string]map[string]any{}
+	for _, f := range allFiles {
+		byRel[str(f["rel"])] = f
+	}
+	var files []map[string]any
+	if raw, ok := body["files"].([]any); ok && len(raw) > 0 {
+		var missing []string
+		seen := map[string]bool{}
+		for _, v := range raw {
+			rel := str(v)
+			if seen[rel] {
+				continue
+			}
+			seen[rel] = true
+			if f, ok := byRel[rel]; ok {
+				files = append(files, f)
+			} else {
+				missing = append(missing, rel)
+			}
+		}
+		if len(missing) > 0 {
+			sendJSON(w, map[string]any{"error": fmt.Sprintf("有 %d 个勾选文件不存在或不在保存目录内: %s", len(missing), strings.Join(missing, ", "))}, 400)
+			return
+		}
+	} else if boolOf(body["all"]) {
+		files = allFiles
+	} else {
+		sendJSON(w, map[string]any{"error": "请勾选要上传的图片（上传全部需显式 all:true）"}, 400)
+		return
 	}
 	if len(files) == 0 {
 		sendJSON(w, map[string]any{"error": "没有可上传的文件"}, 400)
 		return
 	}
+	retries := boundedInt(body["retry_count"], 50)
 	task := newTask(fmt.Sprintf("上传到 OpenList × %d", len(files)))
+	task.saveRoot = canonicalSaveRoot(saveDir)
+	task.manualRetry = retries
+	for _, f := range files {
+		task.manualFiles = append(task.manualFiles, str(f["rel"]))
+	}
+	task.Body = map[string]any{"manual_upload": true, "files": append([]string{}, task.manualFiles...), "retry_count": retries}
+	task.setOpts(&crawlOpts{RetryCount: retries})
 	task.mu.Lock()
 	task.total = len(files)
 	task.uploadTotal = len(files)
@@ -2258,90 +2596,109 @@ func handleUpload(w http.ResponseWriter, body map[string]any) {
 	tasks = append([]*Task{task}, tasks...)
 	trimTasksLocked()
 	tasksMu.Unlock()
-	retries := int(num(body["retry_count"]))
-	if retries < 0 {
-		retries = 0
-	}
-	if retries > 50 {
-		retries = 50
-	}
-	go func() {
-		client := &openListClient{base: strings.TrimSuffix(olURL, "/"), username: olUser, password: olPass, ctx: task.ctx}
-		if err := client.login(); err != nil {
-			task.mu.Lock()
-			task.status = "failed"
-			task.mu.Unlock()
-			task.log(fmt.Sprintf("OpenList 连接失败 (%v)", err))
-			return
-		}
-		remoteBase := strings.TrimSuffix(str(ol["remote_dir"]), "/")
-		if remoteBase == "" {
-			remoteBase = "/images"
-		}
-		deleteAfter, _ := ol["delete_after_upload"].(bool)
-		for _, f := range files {
-			task.waitIfPaused()
-			if task.isCancelled() {
-				task.mu.Lock()
-				task.status = "cancelled"
-				task.mu.Unlock()
-				task.log("上传已取消")
-				saveTasks()
-				return
-			}
-			rel := str(f["rel"])
-			relDir := filepath.Dir(rel)
-			remoteDir := remoteBase
-			if relDir != "." {
-				remoteDir += "/" + filepath.ToSlash(relDir)
-			}
-			if err := client.ensureDir(remoteDir); err != nil {
-				task.log(fmt.Sprintf("创建远程目录失败 %s (%v)，继续尝试上传", remoteDir, err))
-			}
-			if err := retryUpload(client, filepath.Join(saveDir, rel), remoteDir, retries, task.log, task); err != nil {
-				task.mu.Lock()
-				task.failed++
-				task.uploadFailed++
-				task.uploadDone++
-				task.mu.Unlock()
-				task.log(fmt.Sprintf("上传失败 %s (%v)", rel, err))
-			} else {
-				task.mu.Lock()
-				task.uploaded++
-				task.uploadDone++
-				task.ok++
-				task.mu.Unlock()
-				task.log("已上传 " + rel)
-				if deleteAfter {
-					if err := os.Remove(filepath.Join(saveDir, rel)); err != nil {
-						task.log(fmt.Sprintf("删除本地失败 %s (%v)，未标记已上传删除", rel, err))
-					} else {
-						task.mu.Lock()
-						task.deleted++
-						task.mu.Unlock()
-						markUploaded(saveDir, rel)
-						task.log("已删除本地 " + rel)
-					}
-				}
-			}
-			task.mu.Lock()
-			task.done++
-			task.mu.Unlock()
-		}
+	saveTasks() // 手动上传任务立即持久化，重启可恢复
+	task.markStarted()
+	go runManualUpload(task, files, ol, saveDir, retries)
+	sendJSON(w, map[string]any{"ok": true, "task_id": task.ID}, 200)
+}
+
+func runManualUpload(task *Task, files []map[string]any, ol map[string]any, saveDir string, retries int) {
+	defer task.finishDone()
+	defer saveTasks()
+	olURL, olUser, olPass := str(ol["url"]), str(ol["username"]), str(ol["password"])
+	client := &openListClient{base: strings.TrimSuffix(olURL, "/"), username: olUser, password: olPass, ctx: task.ctx}
+	if err := client.login(); err != nil {
 		task.mu.Lock()
 		if task.cancelled {
 			task.status = "cancelled"
-		} else if task.ok == 0 && task.failed > 0 {
-			task.status = "failed" // 上传全失败
 		} else {
-			task.status = "done"
+			task.status = "failed"
 		}
-		ok, failed := task.ok, task.failed
 		task.mu.Unlock()
-		task.log(fmt.Sprintf("上传完成：成功 %d，失败 %d", ok, failed))
-		saveTasks()
-	}()
-	sendJSON(w, map[string]any{"ok": true, "task_id": task.ID}, 200)
+		task.log(fmt.Sprintf("OpenList 连接失败 (%v)", err))
+		return
+	}
+	remoteBase := strings.TrimSuffix(str(ol["remote_dir"]), "/")
+	if remoteBase == "" {
+		remoteBase = "/images"
+	}
+	deleteAfter, _ := ol["delete_after_upload"].(bool)
+	ensured := map[string]bool{}
+	for _, f := range files {
+		task.waitIfPaused()
+		if task.isCancelled() {
+			task.mu.Lock()
+			task.status = "cancelled"
+			task.mu.Unlock()
+			task.log("上传已取消")
+			return
+		}
+		rel := str(f["rel"])
+		full, okPath := safeJoinWithin(saveDir, rel)
+		if !okPath {
+			task.mu.Lock()
+			task.failed++
+			task.uploadFailed++
+			task.uploadDone++
+			task.done++
+			task.mu.Unlock()
+			task.log("上传跳过（路径不在保存目录内）" + rel)
+			continue
+		}
+		relDir := filepath.Dir(rel)
+		remoteDir := remoteBase
+		if relDir != "." {
+			remoteDir += "/" + filepath.ToSlash(relDir)
+		}
+		if !ensured[remoteDir] {
+			if err := client.ensureDir(remoteDir); err != nil {
+				task.log(fmt.Sprintf("创建远程目录失败 %s (%v)，继续尝试上传", remoteDir, err))
+			} else {
+				ensured[remoteDir] = true
+			}
+		}
+		if err := retryUpload(client, full, remoteDir, retries, task.log, task); err != nil {
+			task.mu.Lock()
+			task.failed++
+			task.uploadFailed++
+			task.uploadDone++
+			task.mu.Unlock()
+			task.log(fmt.Sprintf("上传失败 %s (%v)", rel, err))
+		} else {
+			// 上传成功即标记 Uploaded，与是否删除本地分离
+			markUploaded(saveDir, rel)
+			task.mu.Lock()
+			task.uploaded++
+			task.uploadDone++
+			task.ok++
+			task.mu.Unlock()
+			task.log("已上传 " + rel)
+			if deleteAfter {
+				if err := os.Remove(full); err != nil {
+					task.log(fmt.Sprintf("删除本地失败 %s (%v)，已标记已上传", rel, err))
+				} else {
+					task.mu.Lock()
+					task.deleted++
+					task.mu.Unlock()
+					task.log("已删除本地 " + rel)
+				}
+			}
+		}
+		task.mu.Lock()
+		task.done++
+		task.mu.Unlock()
+	}
+	task.mu.Lock()
+	if task.cancelled {
+		task.status = "cancelled"
+	} else if task.ok == 0 && task.failed > 0 {
+		task.status = "failed"
+	} else {
+		task.status = "done"
+	}
+	ok, failed := task.ok, task.failed
+	task.mu.Unlock()
+	task.log(fmt.Sprintf("上传完成：成功 %d，失败 %d", ok, failed))
 }
 
 func handleTaskControl(w http.ResponseWriter, body map[string]any) {
@@ -2361,31 +2718,40 @@ func handleTaskControl(w http.ResponseWriter, body map[string]any) {
 	action := str(body["action"])
 	switch action {
 	case "clear":
-		// 清空任务 = 删除全部数据和痕迹：停任务、删本地图片、清去重索引条目、
-		// 清断点清单、删任务记录（云盘已上传文件不在此列）
 		task.mu.Lock()
 		st := task.status
 		files := append([]string(nil), task.files...)
+		saveRoot := task.saveRoot
 		task.mu.Unlock()
 		if st == "running" || st == "queued" {
 			task.cancel()
+			task.waitDone() // 等全部 worker 退出，旧 goroutine 不再写文件/计数/索引
 		}
-		cfgMu.RLock()
-		dir := cfg.SaveDir
-		cfgMu.RUnlock()
+		if saveRoot == "" {
+			cfgMu.RLock()
+			saveRoot = cfg.SaveDir
+			cfgMu.RUnlock()
+		}
+		saveRoot = canonicalSaveRoot(saveRoot)
 		removed := 0
 		relSet := map[string]bool{}
 		for _, rel := range files {
-			relSet[rel] = true
-			if err := os.Remove(filepath.Join(dir, filepath.FromSlash(rel))); err == nil {
-				removed++
+			clean, ok := safeRelPath(rel)
+			if !ok {
+				continue
+			}
+			relSet[clean] = true
+			if full, ok := safeJoinWithin(saveRoot, clean); ok {
+				if err := os.Remove(full); err == nil {
+					removed++
+				}
 			}
 		}
-		index := getHashIndex(dir, nil)
+		index := getHashIndex(saveRoot, nil)
 		indexMu.Lock()
 		dead := map[string]bool{}
 		for h, info := range index.Hashes {
-			if relSet[info.Rel] {
+			if info != nil && relSet[info.Rel] {
 				dead[h] = true
 				delete(index.Hashes, h)
 			}
@@ -2395,33 +2761,20 @@ func handleTaskControl(w http.ResponseWriter, body map[string]any) {
 				delete(index.URLs, u)
 			}
 		}
-		saveHashIndexLocked(dir, index)
+		saveHashIndexLocked(saveRoot, index)
 		indexMu.Unlock()
-		clearPendingFor(task.Title)
-		// 保留任务壳（参数在 Body），状态 cleared，前端按钮变「重新采集」
-		task.mu.Lock()
-		task.status = "cleared"
-		task.paused, task.cancelled = false, false
-		task.total, task.done, task.collectFound = 0, 0, 0
-		task.ok, task.skipped, task.failed, task.uploaded = 0, 0, 0, 0
-		task.uploadTotal, task.uploadDone, task.uploadFailed, task.uploadSkipped = 0, 0, 0, 0
-		task.deduped, task.deleted, task.retrying = 0, 0, 0
-		task.nsfwDeleted, task.ocrDeleted, task.watermarkCropped, task.categoryCounts = 0, 0, 0, nil
-		task.logs, task.urls, task.files, task.current = nil, nil, nil, ""
-		task.pendingItems, task.pendingOrder = nil, nil
-		task.mu.Unlock()
+		clearPendingForID(task.ID, task.Title)
+		task.resetAfterClear()
 		saveTasks()
 		sendJSON(w, map[string]any{"ok": true, "removed_files": removed}, 200)
 		return
 	case "delete":
-		// 关闭任务标签走此接口：先 cancel 结束所有动作（采集/下载/上传队列，
-		// paused 是 running/queued 上的标记，cancel 一并解除暂停），再删任务记录；
-		// 已完成/失败任务直接删记录。未关闭任务仍在列表中，刷新后恢复标签。
 		task.mu.Lock()
 		st := task.status
 		task.mu.Unlock()
 		if st == "running" || st == "queued" {
 			task.cancel()
+			task.waitDone()
 		}
 		tasksMu.Lock()
 		var kept []*Task
@@ -2432,16 +2785,21 @@ func handleTaskControl(w http.ResponseWriter, body map[string]any) {
 		}
 		tasks = kept
 		tasksMu.Unlock()
-		clearPendingFor(task.Title)
+		clearPendingForID(task.ID, task.Title)
 		saveTasks()
 		sendJSON(w, map[string]any{"ok": true}, 200)
 		return
 	}
 	task.mu.Lock()
 	st := task.status
+	cancelled := task.cancelled
 	task.mu.Unlock()
 	if st != "running" && st != "queued" {
 		sendJSON(w, map[string]any{"error": "任务已结束"}, 400)
+		return
+	}
+	if cancelled && action != "cancel" {
+		sendJSON(w, map[string]any{"error": "任务已取消"}, 400)
 		return
 	}
 	switch action {
@@ -2453,34 +2811,21 @@ func handleTaskControl(w http.ResponseWriter, body map[string]any) {
 		saveTasks()
 		go tgNotify("⏸ 已暂停："+task.Title, true)
 	case "resume":
-		// 普通继续不带 crawl、不重复追加来源；仅编辑状态（editing:true）应用参数并追加新增来源
 		if crawl, ok := body["crawl"].(map[string]any); ok && boolOf(body["editing"]) {
-			if newOpts, _, errStr := buildCrawlOpts(crawl); errStr == "" {
-				if cur := task.getOpts(); cur != nil {
-					merged := *cur
-					merged.Interval = newOpts.Interval
-					merged.RetryCount = newOpts.RetryCount
-					merged.BanWait = newOpts.BanWait
-					merged.Proxy = newOpts.Proxy
-					merged.Count, merged.Depth = newOpts.Count, newOpts.Depth
-					merged.URLParallel, merged.Sorting = newOpts.URLParallel, newOpts.Sorting
-					merged.ClassifyMode = newOpts.ClassifyMode
-					merged.FreqWindow, merged.FreqLimit = newOpts.FreqWindow, newOpts.FreqLimit
-					merged.MinSizeKB, merged.MaxSizeKB = newOpts.MinSizeKB, newOpts.MaxSizeKB
-					merged.AllowedExts, merged.Tiers, merged.Orientations = newOpts.AllowedExts, newOpts.Tiers, newOpts.Orientations
-					merged.URLTagSubs = newOpts.URLTagSubs
-					merged.Sources = newOpts.Sources
-					task.setOpts(&merged)
-					task.setProxy(newOpts.Proxy)
-				}
-				task.mu.Lock()
-				task.Body = crawl
-				task.mu.Unlock()
-				task.log("已应用暂停期间修改的参数")
-				if task.queueAddSource(crawl) {
-					task.log("新增来源已排队，下载阶段追加采集")
-				}
+			newOpts, _, errStr := buildCrawlOpts(crawl)
+			if errStr != "" {
+				sendJSON(w, map[string]any{"error": "参数无效: " + errStr}, 400)
+				return
 			}
+			// 全部参数生效（模式/标签/数量/来源/分类/网址），不只子集
+			task.setOpts(newOpts)
+			task.setProxy(newOpts.Proxy)
+			task.mu.Lock()
+			task.Body = deepCopyMap(crawl)
+			task.mu.Unlock()
+			task.log("已应用暂停期间修改的参数")
+			task.queueAddSource(deepCopyMap(crawl))
+			task.log("来源变更已排队，下载阶段追加/重采")
 		}
 		task.resume()
 		saveTasks()

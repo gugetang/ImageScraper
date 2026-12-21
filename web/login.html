@@ -8,6 +8,7 @@ input{width:100%;padding:10px;margin:12px 0;border:1px solid #3a3f47;border-radi
 background:#14161a;color:#e8eaed;box-sizing:border-box}
 button{width:100%;padding:10px;border:0;border-radius:8px;background:#4f8cff;
 color:#fff;font-size:15px;cursor:pointer}
+button:disabled{opacity:.55;cursor:not-allowed}
 body.light{background:#f4f6f8;color:#1c2128}
 body.light .box{background:#fff;border:1px solid #dde2e8}
 body.light input{background:#fff;border-color:#dde2e8;color:#1c2128}
@@ -28,13 +29,43 @@ function toggleTheme(){localStorage.setItem('theme',
 document.body.classList.contains('light')?'dark':'light');applyTheme()}
 applyTheme();</script>
 <div class="box"><h3 style="margin:0">__SITE_NAME__</h3>
-<input id="un" placeholder="用户名" autocomplete="username">
+<input id="un" placeholder="用户名" autocomplete="username" autofocus>
 <input type="password" id="pw" placeholder="密码" autocomplete="current-password">
-<button onclick="login()">登录</button><p id="err" style="color:#ff7b72"></p></div>
-<script>async function login(){const r=await fetch('/api/login',{method:'POST',
+<button id="loginBtn" onclick="login()">登录</button><p id="err" style="color:#ff7b72"></p></div>
+<script>let busy=false,lockTimer=null;
+function setErr(m){document.getElementById('err').textContent=m||''}
+// 锁定倒计时：服务端 429 文案带剩余秒数，期间禁用按钮逐秒更新提示
+function startLockCountdown(sec,prefix){
+const btn=document.getElementById('loginBtn');
+let remain=Math.max(1,parseInt(sec)||0);
+clearInterval(lockTimer);btn.disabled=true;
+const tick=()=>{if(remain<=0){clearInterval(lockTimer);lockTimer=null;
+btn.disabled=false;btn.textContent='登录';setErr('');return}
+setErr(prefix+'，请 '+remain+' 秒后再试');
+btn.textContent='登录（'+remain+' 秒）';remain--};
+tick();lockTimer=setInterval(tick,1000)}
+async function login(){
+if(busy||lockTimer)return; // 防重复提交（含 Enter 连按）
+const username=document.getElementById('un').value.trim();
+const password=document.getElementById('pw').value;
+if(!username){setErr('请填用户名');document.getElementById('un').focus();return}
+if(!password){setErr('请填密码（至少 6 位）');document.getElementById('pw').focus();return}
+busy=true;setErr('');
+const btn=document.getElementById('loginBtn');
+btn.disabled=true;btn.textContent='登录中…';
+try{
+const r=await fetch('/api/login',{method:'POST',
 headers:{'Content-Type':'application/json'},
-body:JSON.stringify({username:document.getElementById('un').value.trim(),
-password:document.getElementById('pw').value})});
-if(r.ok)location.reload();else document.getElementById('err').textContent='用户名或密码错误';}
-['un','pw'].forEach(id=>document.getElementById(id).addEventListener('keydown',e=>{if(e.key==='Enter')login()}));
+body:JSON.stringify({username:username,password:password})});
+if(r.ok){btn.textContent='登录成功，正在进入…';location.reload();return}
+const d=await r.json().catch(()=>({}));
+const msg=d.error||'';
+if(r.status===429){busy=false;
+const m=msg.match(/(\d+)\s*秒/);
+startLockCountdown(m?m[1]:60,'登录失败过多，已暂时锁定');return}
+setErr(msg||'用户名或密码错误');
+}catch(e){setErr('网络错误，请检查连接后重试')}
+busy=false;btn.disabled=false;btn.textContent='登录'}
+['un','pw'].forEach(id=>document.getElementById(id).addEventListener('keydown',e=>{
+if(e.key==='Enter'&&!e.isComposing){e.preventDefault();login()}}));
 </script></body></html>

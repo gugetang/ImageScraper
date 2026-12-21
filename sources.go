@@ -22,14 +22,47 @@ var searchSourceOrder = []struct{ Key, Name string }{
 	{"wikimedia", "Wikimedia Commons"},
 }
 
-// normalizeSources 清洗前端传来的 sources：只留已知 key、去重、按固定顺序排；
-// 空/全未知返回 nil，代表全部源（兼容旧任务与未选场景）。
+// 数据源选择三态语义（sources []string 全仓统一，禁止再用 len(sources)==0 判断全部）：
+//   - nil：字段缺失/旧任务未保存选择 => 全部已知源（兼容旧任务）
+//   - 非 nil 空切片：显式空选，或显式选择里没有已知源 => 无源启用
+//   - 非 nil 非空：只启用其中的已知源子集（规范化后按 searchSourceOrder 排）
+//
+// 未知 key 永远不启用：显式选择全是未知源时结果是无源启用，绝不回退全部；
+// sourceEnabled 对未知 key 恒为 false（即使 sources=nil 表示全部已知源）。
+// 序列化时 nil 与非 nil 空切片分别对应 JSON null 与 []，往返后三态不丢失。
+
+// canonicalSourceKey 规范化单个数据源 key（去空白、转小写），并报告是否为已知源。
+func canonicalSourceKey(raw string) (string, bool) {
+	key := strings.ToLower(strings.TrimSpace(raw))
+	for _, s := range searchSourceOrder {
+		if s.Key == key {
+			return key, true
+		}
+	}
+	return key, false
+}
+
+// allSourceKeys 返回全部已知源 key（固定顺序的新切片，调用方修改不影响定义层）。
+func allSourceKeys() []string {
+	out := make([]string, 0, len(searchSourceOrder))
+	for _, s := range searchSourceOrder {
+		out = append(out, s.Key)
+	}
+	return out
+}
+
+// normalizeSources 规范化一次显式数据源选择：只留已知 key、大小写/空白不敏感、
+// 去重、按固定兜底顺序排（与输入顺序无关）。
+// 恒返回非 nil 切片：空输入/全未知返回非 nil 空切片=无源启用，不代表全部。
+// 字段缺失场景不要直接调用本函数，应走 normalizeSourcesField/parseSourcesField。
 func normalizeSources(raw []string) []string {
 	want := map[string]bool{}
 	for _, s := range raw {
-		want[strings.ToLower(strings.TrimSpace(s))] = true
+		if key, known := canonicalSourceKey(s); known {
+			want[key] = true
+		}
 	}
-	var out []string
+	out := make([]string, 0, len(want))
 	for _, s := range searchSourceOrder {
 		if want[s.Key] {
 			out = append(out, s.Key)
@@ -38,44 +71,134 @@ func normalizeSources(raw []string) []string {
 	return out
 }
 
-// sourceEnabled sources 为空=全部启用；否则只启用所选
+// unknownSourceKeys 列出显式选择里的未知 key（规范化后去重、按首次出现顺序，
+// 空白项忽略）；无未知时返回 nil。供调用方报错/记日志，规范化本身不因未知项失败：
+// 已知子集照常保留，全未知则由 normalizeSources 给出无源启用。
+func unknownSourceKeys(raw []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, s := range raw {
+		key, known := canonicalSourceKey(s)
+		if key == "" || known || seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, key)
+	}
+	return out
+}
+
+// normalizeSourcesField 按字段是否出现区分缺失与显式选择：
+// present=false（字段缺失）返回 nil=全部已知源；present=true 返回规范化显式选择，
+// 其中显式空数组/全未知返回非 nil 空切片=无源启用。
+func normalizeSourcesField(raw []string, present bool) []string {
+	if !present {
+		return nil
+	}
+	return normalizeSources(raw)
+}
+
+// parseSourcesField 从任务 body 解析 sources 字段，供 buildCrawlOpts 等入口接线：
+//   - 字段缺失或值为 JSON null：返回 nil, nil（未设置=全部已知源，与 depth 缺失口径一致）
+//   - []any/[]string：规范化显式选择；[]/全未知返回非 nil 空切片=无源启用
+//   - string：按逗号拆分后规范化（如 "bing,google"；空字符串=显式空选）
+//   - 其它类型或数组含非字符串元素：返回非 nil 空切片与 error（失败关闭：
+//     即使调用方漏查 error 也只是无源启用，显式畸形值绝不回退全部启用）
+func parseSourcesField(body map[string]any) ([]string, error) {
+	raw, present := body["sources"]
+	if !present || raw == nil {
+		return nil, nil
+	}
+	switch v := raw.(type) {
+	case []any:
+		picked := make([]string, 0, len(v))
+		for i, item := range v {
+			s, ok := item.(string)
+			if !ok {
+				return []string{}, fmt.Errorf("sources[%d] 必须是字符串", i)
+			}
+			picked = append(picked, s)
+		}
+		return normalizeSources(picked), nil
+	case []string:
+		return normalizeSources(v), nil
+	case string:
+		return normalizeSources(strings.Split(v, ",")), nil
+	default:
+		return []string{}, fmt.Errorf("sources 必须是字符串数组")
+	}
+}
+
+// enabledSourceKeys 把三态选择解析为实际启用的已知源清单（固定顺序）：
+// nil=全部已知源，非 nil 空=无源，子集=规范化子集。恒返回非 nil 切片。
+func enabledSourceKeys(sources []string) []string {
+	if sources == nil {
+		return allSourceKeys()
+	}
+	return normalizeSources(sources)
+}
+
+// sourceEnabled 判断某个源在三态选择下是否启用：未知 key 恒 false；
+// sources=nil（字段缺失）时全部已知源启用；非 nil 时只启用所选子集，
+// 显式空选无源启用。sources 与 key 都做规范化，未清洗的直传值同样可用。
 func sourceEnabled(sources []string, key string) bool {
-	if len(sources) == 0 {
+	canonical, known := canonicalSourceKey(key)
+	if !known {
+		return false
+	}
+	if sources == nil {
 		return true
 	}
 	for _, s := range sources {
-		if s == key {
+		if k, ok := canonicalSourceKey(s); ok && k == canonical {
 			return true
 		}
 	}
 	return false
 }
 
-// 采集模式 depth 哨兵（Lang 2026-12-21 合并）：
-// 0=当前页面，-1=当前页面+子链（不限深度，递归到底），
-// -2=选中页面（标签树勾选节点本身+同图集分页）。
-// 旧模式兼容映射：所有页面(-1/crawl_all)与当前页面+子链1/2/3(1/2/3)
-// 一律并入当前页面+子链(-1)。
+// 采集模式 depth 哨兵：
+// 0=当前页面，-1=当前页面+子链（从输入页递归同站子链），
+// -2=选中页面（标签树勾选节点本身+同图集分页），
+// -3=所有页面（从站点首页整站递归，采集时同时保留输入页）。
+// 旧当前页面+子链1/2/3(1/2/3)并入当前页面+子链(-1)；
+// 旧所有页面 depth=0+crawl_all=true 在 buildCrawlOpts/handleURLTags 映射为 -3。
 const (
 	depthCurrent  = 0
 	depthSublink  = -1
 	depthSelected = -2
+	depthAll      = -3
 )
 
-// normalizeDepthValue 把内部 depth 归一到三档模式：
-// 正数（旧子链1/2/3 及更大）与小于 -2 的旧值都并入子链不限深度。
+// normalizeDepthValue 把内部 depth 归一到四档模式：
+// 正数（旧子链1/2/3 及更大）与小于 -3 的旧值都并入子链不限深度。
 func normalizeDepthValue(d int) int {
 	switch {
-	case d == depthCurrent, d == depthSelected:
+	case d == depthCurrent, d == depthSelected, d == depthAll:
 		return d
 	default:
 		return depthSublink
 	}
 }
 
+// depthFollowsLinks 当前页面+子链/所有页面都递归跟进同站链接。
+func depthFollowsLinks(depth int) bool {
+	d := normalizeDepthValue(depth)
+	return d == depthSublink || d == depthAll
+}
+
+// siteRootURL 返回网址所属站点首页；所有页面模式以它为整站入口。
+func siteRootURL(rawURL string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host + "/"
+}
+
 // normalizeDepth 解析采集模式 depth。缺失/非法默认 -1（当前页面+子链）；
-// 旧值 -1/1/2/3 映射 -1，0 当前页面，-2 选中页面；
-// 字符串模式名（新旧）同样映射。
+// -1/旧 1/2/3 映射 -1，0 当前页面，-2 选中页面，-3 所有页面；
+// 字符串模式名同样映射。
 func normalizeDepth(v any, present bool) int {
 	if !present || v == nil {
 		return depthSublink
@@ -100,8 +223,10 @@ func normalizeDepth(v any, present bool) int {
 			return depthCurrent
 		case "selected", "选中页面":
 			return depthSelected
-		case "sublink", "all", "当前页面+子链", "所有页面":
+		case "sublink", "当前页面+子链":
 			return depthSublink
+		case "all", "所有页面":
+			return depthAll
 		}
 		parsed, err := strconv.ParseFloat(strings.TrimSpace(n), 64)
 		if err != nil {
@@ -118,13 +243,28 @@ func normalizeDepth(v any, present bool) int {
 }
 
 // depthPageLimit 关键词数据源翻页上限：
-// 当前页面+子链（-1，含旧所有页面/子链1~3）返回 0=不限，翻到无新图为止；
+// 当前页面+子链/所有页面返回 0=不限，翻到无新图为止；
 // 当前页面/选中页面只采第 1 页。
 func depthPageLimit(depth int) int {
-	if normalizeDepthValue(depth) == depthSublink {
+	if depthFollowsLinks(depth) {
 		return 0
 	}
 	return 1
+}
+
+// sourceCountReached 每词数量是否已凑够：count<=0 表示不限制（与任务 count=0
+// 语义一致），永不算凑够、靠翻页无新图/页数上限停；count>0 时已选达到即停。
+// 数据源循环禁止再写 len(results) < count，否则 count=0 会直接零结果。
+func sourceCountReached(collected, count int) bool {
+	return count > 0 && collected >= count
+}
+
+// sourceCountLabel 日志里的数量上限显示：不限制时显示「不限」，不显示 0/负数。
+func sourceCountLabel(count int) string {
+	if count <= 0 {
+		return "不限"
+	}
+	return strconv.Itoa(count)
 }
 
 func depthModeName(depth int) string {
@@ -133,21 +273,24 @@ func depthModeName(depth int) string {
 		return "选中页面"
 	case depthCurrent:
 		return "当前页面"
+	case depthAll:
+		return "所有页面"
 	default:
 		return "当前页面+子链"
 	}
 }
 
-// presetQuery 预设分类给通用搜索引擎用的搜索词：优先 Query，其次 Q
+// presetQuery 预设分类给通用搜索引擎用的搜索词：优先关键词，其次 Query，再其次 Q；
+// 各级都去首尾空白，纯空白视为未填并继续回退，全空返回 ""。
 func presetQuery(preset *Category, keyword string) string {
-	if keyword != "" {
-		return keyword
+	if q := strings.TrimSpace(keyword); q != "" {
+		return q
 	}
 	if preset != nil {
-		if preset.Query != "" {
-			return preset.Query
+		if q := strings.TrimSpace(preset.Query); q != "" {
+			return q
 		}
-		return preset.Q
+		return strings.TrimSpace(preset.Q)
 	}
 	return ""
 }
@@ -230,7 +373,7 @@ func bingImages(task *Task, preset *Category, keyword string, count, minSizeKB, 
 	seen := map[string]bool{}
 	maxPage := depthPageLimit(depth) // 0=不限
 	const pageSize = 35
-	for page := 0; len(results) < count && (maxPage <= 0 || page < maxPage); page++ {
+	for page := 0; !sourceCountReached(len(results), count) && (maxPage <= 0 || page < maxPage); page++ {
 		if task != nil && task.isCancelled() {
 			return results, nil
 		}
@@ -264,12 +407,12 @@ func bingImages(task *Task, preset *Category, keyword string, count, minSizeKB, 
 				continue
 			}
 			results = append(results, imgItem{URL: hit.URL, Referer: "https://www.bing.com/"})
-			if len(results) >= count {
+			if sourceCountReached(len(results), count) {
 				break
 			}
 		}
 		newN := notifyFound(onFound, results[pageStart:])
-		log(fmt.Sprintf("Bing 第 %d 页，已选 %d/%d（本页新图 %d）", page+1, len(results), count, newN))
+		log(fmt.Sprintf("Bing 第 %d 页，已选 %d/%s（本页新图 %d）", page+1, len(results), sourceCountLabel(count), newN))
 		if newOnPage == 0 {
 			break // 整页都是见过的图，翻到底了
 		}
@@ -371,7 +514,7 @@ func googleImages(task *Task, preset *Category, keyword string, count, minSizeKB
 	var results []imgItem
 	seen := map[string]bool{}
 	maxPage := depthPageLimit(depth) // 0=不限
-	for page := 0; len(results) < count && (maxPage <= 0 || page < maxPage); page++ {
+	for page := 0; !sourceCountReached(len(results), count) && (maxPage <= 0 || page < maxPage); page++ {
 		if task != nil && task.isCancelled() {
 			return results, nil
 		}
@@ -405,12 +548,12 @@ func googleImages(task *Task, preset *Category, keyword string, count, minSizeKB
 				continue
 			}
 			results = append(results, imgItem{URL: hit.URL, Referer: "https://www.google.com/"})
-			if len(results) >= count {
+			if sourceCountReached(len(results), count) {
 				break
 			}
 		}
 		newN := notifyFound(onFound, results[pageStart:])
-		log(fmt.Sprintf("Google 第 %d 页，已选 %d/%d（本页新图 %d）", page+1, len(results), count, newN))
+		log(fmt.Sprintf("Google 第 %d 页，已选 %d/%s（本页新图 %d）", page+1, len(results), sourceCountLabel(count), newN))
 		if newOnPage == 0 {
 			break
 		}

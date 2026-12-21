@@ -90,11 +90,17 @@ func TestNormalizeSources(t *testing.T) {
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("normalizeSources=%v want %v", got, want)
 	}
-	if normalizeSources(nil) != nil || normalizeSources([]string{"nope"}) != nil {
-		t.Error("空/全未知应返回 nil=全部源")
+	// 显式选择恒非 nil：空/全未知=无源启用，绝不回退全部；nil 只表示字段缺失
+	for _, raw := range [][]string{nil, {}, {"nope"}, {"", "  "}} {
+		if out := normalizeSources(raw); out == nil || len(out) != 0 {
+			t.Errorf("normalizeSources(%v)=%v, want 非 nil 空切片", raw, out)
+		}
 	}
 	if !sourceEnabled(nil, "google") || sourceEnabled([]string{"bing"}, "google") || !sourceEnabled([]string{"bing"}, "bing") {
 		t.Error("sourceEnabled 逻辑错误")
+	}
+	if sourceEnabled([]string{}, "google") || sourceEnabled(nil, "nope") {
+		t.Error("显式空选应无源启用，未知 key 恒不启用")
 	}
 }
 
@@ -113,7 +119,7 @@ func TestCollectFromCategorySourceFilter(t *testing.T) {
 		t.Errorf("只选 wikimedia 应只请求它, got %v", requested)
 	}
 
-	// sources 为空=全部：bing 先行，bing 有结果就不再往后
+	// sources=nil（字段缺失）=全部已知源：bing 先行，bing 有结果就不再往后
 	requested = nil
 	taskFetchFn = func(task *Task, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
 		requested = append(requested, rawURL)
@@ -142,11 +148,25 @@ func TestBuildCrawlOptsSources(t *testing.T) {
 	}
 	opts2, _, _ := buildCrawlOpts(map[string]any{"keyword": "cat"})
 	if opts2.Sources != nil {
-		t.Errorf("旧任务无 sources 应为 nil=全部, got %v", opts2.Sources)
+		t.Errorf("旧任务无 sources 应为 nil=全部已知源, got %v", opts2.Sources)
+	}
+	// 显式空选/全未知与缺失区分：非 nil 空=无源启用，不能变成全部；
+	// 纯关键词任务无源可采应明确报错，带网址时允许（网址采集不依赖数据源）
+	for _, raw := range []any{[]any{}, []any{"bogus"}, []any{"", "nope"}} {
+		if _, _, errStr := buildCrawlOpts(map[string]any{"keyword": "cat", "sources": raw}); !strings.Contains(errStr, "未选择任何数据源") {
+			t.Errorf("显式 sources=%v 纯关键词应报未选择数据源, err=%q", raw, errStr)
+		}
+		optsN, _, errStr := buildCrawlOpts(map[string]any{"urls": []any{"https://example.com/"}, "sources": raw})
+		if errStr != "" {
+			t.Fatal(errStr)
+		}
+		if optsN.Sources == nil || len(optsN.Sources) != 0 {
+			t.Errorf("显式 sources=%v 应为非 nil 空切片, got %v", raw, optsN.Sources)
+		}
 	}
 }
 
-// 采集模式三档：当前页面/当前页面+子链(默认,不限深度)/选中页面；旧值映射
+// 采集模式四档：当前页面/当前页面+子链(默认)/所有页面/选中页面；旧值映射
 func TestDepthMode(t *testing.T) {
 	cases := []struct {
 		body map[string]any
@@ -160,12 +180,16 @@ func TestDepthMode(t *testing.T) {
 		{map[string]any{"categories": []any{"scenery"}, "depth": float64(3)}, -1},                     // 旧子链3
 		{map[string]any{"categories": []any{"scenery"}, "depth": float64(99)}, -1},                    // 旧大深度并入子链
 		{map[string]any{"categories": []any{"scenery"}, "depth": float64(-2), "crawl_all": true}, -2}, // 选中优先
-		{map[string]any{"categories": []any{"scenery"}, "depth": float64(0), "crawl_all": true}, -1},  // 旧所有页面
-		{map[string]any{"categories": []any{"scenery"}, "depth": "all"}, -1},
+		{map[string]any{"categories": []any{"scenery"}, "depth": float64(-1), "crawl_all": true}, -1}, // 现行子链保存格式
+		{map[string]any{"categories": []any{"scenery"}, "depth": float64(-3), "crawl_all": true}, -3}, // 所有页面
+		{map[string]any{"categories": []any{"scenery"}, "depth": float64(0), "crawl_all": true}, -3},  // 旧所有页面
+		{map[string]any{"categories": []any{"scenery"}, "crawl_all": true}, -3},                       // 旧所有页面只传 crawl_all
+		{map[string]any{"categories": []any{"scenery"}, "depth": "all"}, -3},
+		{map[string]any{"categories": []any{"scenery"}, "depth": "所有页面"}, -3},
 		{map[string]any{"categories": []any{"scenery"}, "depth": "sublink"}, -1},
 		{map[string]any{"categories": []any{"scenery"}, "depth": "selected"}, -2},
-		{map[string]any{"categories": []any{"scenery"}, "depth": "bogus"}, -1}, // 非法=默认子链
-		{map[string]any{"categories": []any{"scenery"}, "depth": float64(-5)}, -1},
+		{map[string]any{"categories": []any{"scenery"}, "depth": "bogus"}, -1},     // 非法=默认子链
+		{map[string]any{"categories": []any{"scenery"}, "depth": float64(-5)}, -1}, // 未知负值回退默认子链
 	}
 	for i, c := range cases {
 		opts, _, errStr := buildCrawlOpts(c.body)
@@ -175,16 +199,20 @@ func TestDepthMode(t *testing.T) {
 		if opts.Depth != c.want {
 			t.Errorf("case %d depth=%d want %d", i, opts.Depth, c.want)
 		}
+		if wantRecursive := c.want == depthSublink || c.want == depthAll; opts.CrawlAll != wantRecursive {
+			t.Errorf("case %d crawl_all=%v want %v", i, opts.CrawlAll, wantRecursive)
+		}
 		if opts.RetryCount != 0 {
 			t.Errorf("case %d retry_count 缺失应默认 0, got %d", i, opts.RetryCount)
 		}
 	}
-	if depthPageLimit(-1) != 0 || depthPageLimit(0) != 1 ||
+	if depthPageLimit(-1) != 0 || depthPageLimit(-3) != 0 || depthPageLimit(0) != 1 ||
 		depthPageLimit(1) != 0 || depthPageLimit(3) != 0 || depthPageLimit(-2) != 1 {
 		t.Error("depthPageLimit 逻辑错误")
 	}
 	if depthModeName(-1) != "当前页面+子链" || depthModeName(0) != "当前页面" ||
-		depthModeName(2) != "当前页面+子链" || depthModeName(-2) != "选中页面" {
+		depthModeName(2) != "当前页面+子链" || depthModeName(-2) != "选中页面" ||
+		depthModeName(-3) != "所有页面" {
 		t.Error("depthModeName 错误")
 	}
 }

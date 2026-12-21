@@ -92,12 +92,12 @@ func TestClearHashesForSameSite(t *testing.T) {
 
 func TestRegistrableDomain(t *testing.T) {
 	cases := map[string]string{
-		"www.xsnvshen.com":    "xsnvshen.com",
-		"img.xsnvshen.com":    "xsnvshen.com",
-		"xsnvshen.com":        "xsnvshen.com",
-		"www.grajapa.co.jp":   "grajapa.co.jp",
-		"example.com:8443":    "example.com",
-		"localhost":           "localhost",
+		"www.xsnvshen.com":  "xsnvshen.com",
+		"img.xsnvshen.com":  "xsnvshen.com",
+		"xsnvshen.com":      "xsnvshen.com",
+		"www.grajapa.co.jp": "grajapa.co.jp",
+		"example.com:8443":  "example.com",
+		"localhost":         "localhost",
 	}
 	for in, want := range cases {
 		if got := registrableDomain(in); got != want {

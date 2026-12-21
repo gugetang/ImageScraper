@@ -8,6 +8,7 @@ input{width:100%;padding:10px;margin:12px 0;border:1px solid #3a3f47;border-radi
 background:#14161a;color:#e8eaed;box-sizing:border-box}
 button{width:100%;padding:10px;border:0;border-radius:8px;background:#4f8cff;
 color:#fff;font-size:15px;cursor:pointer}
+button:disabled{opacity:.55;cursor:not-allowed}
 .hint{font-size:12px;color:#7d8590}
 body.light{background:#f4f6f8;color:#1c2128}
 body.light .box{background:#fff;border:1px solid #dde2e8}
@@ -30,21 +31,49 @@ document.body.classList.contains('light')?'dark':'light');applyTheme()}
 applyTheme();</script>
 <div class="box"><h3 style="margin:0">__SITE_NAME__</h3>
 <p class="hint">首次使用，请注册管理员账号</p>
-<input id="un" placeholder="用户名" autocomplete="username">
+<input id="un" placeholder="用户名" autocomplete="username" autofocus>
 <input type="password" id="pw" placeholder="密码（至少 6 位）" autocomplete="new-password">
 <input type="password" id="pw2" placeholder="确认密码" autocomplete="new-password">
-<button onclick="register()">注册并登录</button><p id="err" style="color:#ff7b72"></p></div>
-<script>async function register(){
+<p class="hint">密码至少 6 位字符</p>
+<button id="registerBtn" onclick="register()">注册并登录</button><p id="err" style="color:#ff7b72"></p></div>
+<script>let busy=false,lockTimer=null;
+function setErr(m){document.getElementById('err').textContent=m||''}
+// 锁定倒计时：服务端 429 文案带剩余秒数，期间禁用按钮逐秒更新提示
+function startLockCountdown(sec,prefix){
+const btn=document.getElementById('registerBtn');
+let remain=Math.max(1,parseInt(sec)||0);
+clearInterval(lockTimer);btn.disabled=true;
+const tick=()=>{if(remain<=0){clearInterval(lockTimer);lockTimer=null;
+btn.disabled=false;btn.textContent='注册并登录';setErr('');return}
+setErr(prefix+'，请 '+remain+' 秒后再试');
+btn.textContent='注册并登录（'+remain+' 秒）';remain--};
+tick();lockTimer=setInterval(tick,1000)}
+async function register(){
+if(busy||lockTimer)return; // 防重复提交（含 Enter 连按）
+const username=document.getElementById('un').value.trim();
 const pw=document.getElementById('pw').value;
+if(!username){setErr('请填用户名');document.getElementById('un').focus();return}
+if([...pw].length<6){setErr('密码至少 6 位字符');
+document.getElementById('pw').focus();return}
 if(pw!==document.getElementById('pw2').value){
-document.getElementById('err').textContent='两次密码不一致';return}
+setErr('两次密码不一致');document.getElementById('pw2').focus();return}
+busy=true;setErr('');
+const btn=document.getElementById('registerBtn');
+btn.disabled=true;btn.textContent='注册中…';
+try{
 const r=await fetch('/api/register',{method:'POST',
 headers:{'Content-Type':'application/json'},
-body:JSON.stringify({username:document.getElementById('un').value.trim(),
-password:pw})});
-if(r.ok)location.reload();
-else{const d=await r.json().catch(()=>({}));
-document.getElementById('err').textContent=d.error||'注册失败'}}
+body:JSON.stringify({username:username,password:pw})});
+if(r.ok){btn.textContent='注册成功，正在进入…';location.reload();return}
+const d=await r.json().catch(()=>({}));
+const msg=d.error||'';
+if(r.status===429){busy=false;
+const m=msg.match(/(\d+)\s*秒/);
+startLockCountdown(m?m[1]:60,'尝试过多，已暂时锁定');return}
+setErr(msg||'注册失败');
+}catch(e){setErr('网络错误，请检查连接后重试')}
+busy=false;btn.disabled=false;btn.textContent='注册并登录'}
 ['un','pw','pw2'].forEach(id=>document.getElementById(id)
-.addEventListener('keydown',e=>{if(e.key==='Enter')register()}));
+.addEventListener('keydown',e=>{
+if(e.key==='Enter'&&!e.isComposing){e.preventDefault();register()}}));
 </script></body></html>

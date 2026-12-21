@@ -259,7 +259,7 @@ func TestHandleURLTagsDepthParse(t *testing.T) {
 	}
 	call(map[string]any{"depth": float64(-1), "crawl_all": true})
 	if gotDepth != -1 {
-		t.Fatalf("旧所有页面应映射子链 -1，实际 %d", gotDepth)
+		t.Fatalf("现行子链 depth=-1+crawl_all 应保持子链 -1，实际 %d", gotDepth)
 	}
 	call(map[string]any{"depth": float64(0)})
 	if gotDepth != 0 {

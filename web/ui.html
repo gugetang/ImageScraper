@@ -420,6 +420,7 @@ label{margin:6px 0 2px}
       <div><label>采集模式</label><select id="crawlMode">
         <option value="0">当前页面</option>
         <option value="sublink" selected>当前页面+子链</option>
+        <option value="all">所有页面</option>
         <option value="selected">选中页面</option></select></div>
       <div><label>重试次数（0=不重试）</label><input id="retryCount" type="number" value="0" min="0" max="50"></div>
       <div><label>封禁等待（0=不等）</label><input id="banWait" type="number" value="30" min="0" max="86400"></div>
@@ -547,7 +548,7 @@ label{margin:6px 0 2px}
   </div>
 </div></div>
 <h2 style="font-size:15px;color:#9db4d8;margin:22px 0 4px">已下载图片 <span class="hint" id="galleryScope" style="font-size:12px">（全部）</span>
-  <button class="ghost" style="margin:0 0 0 10px;padding:5px 12px" onclick="loadFiles()">刷新</button>
+  <button class="ghost" style="margin:0 0 0 10px;padding:5px 12px" onclick="loadFiles(true)">刷新</button>
   <select id="thumbSize" onchange="applyThumbSize(this.value)"
     style="width:auto;display:inline-block;margin-left:10px;padding:5px 8px;font-size:13px">
     <option value="s">图标：小</option><option value="m">图标：中</option>
@@ -557,10 +558,15 @@ label{margin:6px 0 2px}
   <button class="ghost" style="margin:0;padding:6px 14px" onclick="selectAllFiles(true)">全选</button>
   <button class="ghost" style="margin:0;padding:6px 14px" onclick="selectAllFiles(false)">取消选择</button>
   <button id="uploadSelBtn" style="margin:0;padding:6px 14px" onclick="uploadSelected()">上传选中到 OpenList</button>
+  <button class="ghost" id="uploadAllBtn" style="margin:0;padding:6px 14px" onclick="uploadAllFiles()">上传全部到 OpenList</button>
   <button class="ghost" style="margin:0;padding:6px 14px;color:#ff7b72" onclick="deleteSelected()">删除选中</button>
   <span class="hint" id="selHint" style="margin:0"></span>
 </div>
 <div class="gallery" id="gallery"></div>
+<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px">
+  <button class="ghost" id="galleryMoreBtn" style="display:none;margin:0;padding:6px 14px" onclick="loadMoreFiles()">加载更多</button>
+  <span class="hint" id="galleryHint" style="margin:0"></span>
+</div>
 <footer>
 © <span id="year"></span> AlicloudImageScraper · <a href="https://github.com/gugetang/ImageScraper" target="_blank" title="GitHub 项目地址" style="color:#9db4d8;text-decoration:none"><svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" style="vertical-align:-3px"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg> GitHub</a>
 </footer>
@@ -646,8 +652,13 @@ SRC_DEFS.forEach(([key,name])=>{const d=document.createElement('span');
 d.className='chip'+(curSources.has(key)?' on':'');
 d.textContent=(curSources.has(key)?'✓ ':'')+name;
 d.onclick=()=>{if(crawlLocked)return;
-if(curSources.has(key))curSources.delete(key);else curSources.add(key);
+if(curSources.has(key)){
+// 显式全取消不能被后端当成「全部启用」：最后一个数据源不许取消
+if(curSources.size<=1){toast('至少保留一个数据源；全部取消不会按全部数据源采集');return}
+curSources.delete(key)}else curSources.add(key);
 renderSources();syncAutoUrls();savePrefs()};box.appendChild(d)})}
+// 旧偏好/快照恢复出空数据源时，关键词采集直接拦下提示，不发送空数组冒充全启用
+function sourcesMissing(body){return !!(body&&Array.isArray(body.categories)&&body.categories.length&&curSources.size===0)}
 function catText(t){const c=t.category_counts||{};const ks=Object.keys(c).filter(k=>c[k]>0);
 return ks.length?' · 分类 '+ks.map(k=>k+' '+c[k]).join(' / '):''}
 function toast(m){const t=document.getElementById('toast');t.textContent=m;
@@ -660,9 +671,20 @@ if(r.status===401){if(!window._authReload){window._authReload=true;location.relo
 return{error:'unauthorized'}}
 try{return await r.json()}catch(e){return{error:'响应异常（HTTP '+r.status+'）'}}}
 async function logout(){await api('/api/logout',{});location.reload()}
-async function loadConfig(){const c=await api('/api/config');
-if(!c||c.error){toast('配置加载失败：'+((c&&c.error)||''));return}
+// preserveForm=true 时只刷新关键词列表/定时提示，绝不重填表单：
+// 添加/删除关键词、保存定时后调用，避免旧 ui_prefs 把刚勾选的关键词和
+// 用户未保存的采集参数覆盖掉。
+async function loadConfig(opts){const preserveForm=!!(opts&&opts.preserveForm);
+const c=await api('/api/config');
+if(!c||c.error){toast('配置加载失败：'+((c&&c.error)||''));return false}
 c.openlist=c.openlist||{};c.telegram=c.telegram||{};c.filter=c.filter||{};c.categories=c.categories||[];c.schedule=c.schedule||{};
+const sc=c.schedule||{};
+const _t=(sc.time||'08:00').split(':');
+document.getElementById('schedHint').textContent=sc.freq?
+'已开启：'+({hourly:'每小时的 '+(_t[1]||'00')+' 分',daily:'每天',weekly:'每周'}[sc.freq])+
+(sc.freq==='weekly'?'周'+'一二三四五六日'[sc.weekday||0]:'')+
+(sc.freq==='hourly'?'':' '+sc.time)+' 执行（错过窗口自动补跑一次）':'';
+if(!preserveForm){
 document.getElementById('saveDir').value=c.save_dir;
 document.getElementById('subdir').checked=c.subdir_by_category;
 document.getElementById('concurrency').value=c.concurrency||8;
@@ -674,18 +696,11 @@ document.getElementById('olUser').value=c.openlist.username||'';
 document.getElementById('olPass').value=c.openlist.password||'';
 document.getElementById('siteName').value=c.site_name||'Alicloud采集工具';
 document.getElementById('uiUsername').value=c.ui_username||'admin';
-const sc=c.schedule||{};
 document.getElementById('schedEnabled').checked=!!sc.freq;
 document.getElementById('schedFreq').value=sc.freq||'daily';
-const _t=(sc.time||'08:00').split(':');
 document.getElementById('schedHour').value=_t[0].padStart(2,'0');
 document.getElementById('schedMinute').value=(_t[1]||'00').padStart(2,'0');
 document.getElementById('schedWeekday').value=sc.weekday||0;
-document.getElementById('schedHint').textContent=sc.freq?
-'已开启：'+({hourly:'每小时的 '+(_t[1]||'00')+' 分',daily:'每天',weekly:'每周'}[sc.freq])+
-(sc.freq==='weekly'?'周'+'一二三四五六日'[sc.weekday||0]:'')+
-(sc.freq==='hourly'?'':' '+sc.time)+' 执行（错过窗口自动补跑一次）':'';
-applySchedFreq();
 document.getElementById('uiPassword').placeholder=c.ui_password?'已设置，留空不修改':'未设置，填了保存即生效';
 document.getElementById('olDir').value=c.openlist.remote_dir||'/images';
 document.getElementById('olDelete').checked=c.openlist.delete_after_upload;
@@ -713,11 +728,15 @@ document.getElementById('aiKey').value=c.filter.ai_api_key||'';
 document.getElementById('aiModel').value=c.filter.ai_model||'';
 document.getElementById('uploadTemplate').value=c.filter.upload_path_template||'';
 document.getElementById('randomIdEnabled').checked=!!c.filter.random_id_enabled;
+}
+applySchedFreq();
 allCats=c.categories;hiddenCount=(c.hidden_categories||[]).length;
-window._prefs=c.ui_prefs||{};if(!window._pagesRestored)applyPrefs(window._prefs);
+if(!preserveForm){window._prefs=c.ui_prefs||{};if(!window._pagesRestored)applyPrefs(window._prefs)}
 document.getElementById('configPathHint').textContent=
 '配置文件：'+(c.config_path||'')+'（Docker 部署需把 /data 挂卷，更新容器才不丢设置）';
-renderCats();renderSources();renderClassifyMode();renderTagArea();restoreAutoUrlMarker()}
+renderCats();renderSources();renderClassifyMode();renderTagArea();
+if(!preserveForm)restoreAutoUrlMarker();
+return true}
 function renderCats(){const box=document.getElementById('cats');box.innerHTML='';
 allCats.forEach(cat=>{const d=document.createElement('div');
 d.className='chip'+(curCats.has(cat.key)?' on':'');
@@ -764,18 +783,30 @@ document.getElementById('addCatModal').addEventListener('click',e=>{
 if(e.target.id==='addCatModal')closeAddCat()});
 document.getElementById('newCatName').addEventListener('keydown',e=>{
 if(e.key==='Enter')addCategory()});
+let categoryBusy=false;
 async function addCategory(){
+if(categoryBusy)return;
 const name=document.getElementById('newCatName').value.trim();
 if(!name){toast('请填关键词');return}
+categoryBusy=true;
+try{
 const r=await api('/api/categories',{action:'add',name:name,q:name});
 if(r.ok){toast('关键词已添加');document.getElementById('newCatName').value='';
-closeAddCat();curCats.add(r.key);loadConfig()}
-else toast('失败：'+(r.error||''))}
+closeAddCat();if(r.key)curCats.add(r.key);savePrefs();
+// 保表单重载：只刷新关键词列表，新词保持自动选中，不被旧偏好撤销
+await loadConfig({preserveForm:true});syncAutoUrls();saveActivePage()}
+else toast('失败：'+(r.error||''));
+}finally{categoryBusy=false}}
 async function deleteCategory(cat){
+if(categoryBusy)return;
 if(!confirm('删除关键词「'+cat.name+'」？已下载图片不受影响'))return;
+categoryBusy=true;
+try{
 const r=await api('/api/categories',{action:'delete',key:cat.key});
-if(r.ok){toast('已删除');curCats.delete(cat.key);loadConfig()}
-else toast('失败：'+(r.error||''))}
+if(r.ok){toast('已删除');curCats.delete(cat.key);savePrefs();
+await loadConfig({preserveForm:true});syncAutoUrls();saveActivePage()}
+else toast('失败：'+(r.error||''));
+}finally{categoryBusy=false}}
 async function saveSettings(){const r=await api('/api/config',{
 save_dir:document.getElementById('saveDir').value,
 subdir_by_category:document.getElementById('subdir').checked,
@@ -832,7 +863,8 @@ function applyOlEnabled(){const on=document.getElementById('olEnabled').checked;
 // 只禁用 OpenList 自己的字段，不连带 Telegram 设置
 ['olUrl','olUser','olPass','olDir','olAutoUpload','olDelete','olUploadDelay','olTestBtn','olSaveBtn']
 .forEach(id=>{const el=document.getElementById(id);if(el)el.disabled=!on});
-document.getElementById('uploadSelBtn').disabled=!on}
+document.getElementById('uploadSelBtn').disabled=!on;
+const upAll=document.getElementById('uploadAllBtn');if(upAll)upAll.disabled=!on}
 async function toggleOpenList(){applyOlEnabled();
 const r=await api('/api/config',{openlist:
 {enabled:document.getElementById('olEnabled').checked}});
@@ -857,14 +889,19 @@ return sec>0&&cnt>0?sec+'s/'+cnt+'次':''}
 function setFreq(v){const m=String(v||'').match(/^\s*(\d+(?:\.\d+)?)\s*s?\s*\/\s*(\d+)\s*(?:次)?\s*$/);
 document.getElementById('freqSec').value=m?m[1]:0;
 document.getElementById('freqCount').value=m?m[2]:0}
-// 采集模式三档（默认当前页面+子链）：0=当前页面 / sublink=当前页面+子链不限深度(-1) /
-// selected=选中页面(-2，标签树勾选节点)。旧值 all/1/2/3 一律映射 sublink。
-function normalizeCrawlModeValue(v){return v==='selected'?'selected':(String(v)==='0'?'0':'sublink')}
+// 采集模式四档（默认当前页面+子链）：0=当前页面 / sublink=当前页面+子链(-1) /
+// all=所有页面(-3，从站点首页整站递归) / selected=选中页面(-2，标签树勾选节点)。
+// 旧子链1/2/3映射 sublink；旧 depth=0+crawl_all 映射 all。
+function normalizeCrawlModeValue(v){const s=String(v);
+return s==='selected'||s==='-2'?'selected':(s==='all'||s==='-3'?'all':(s==='0'?'0':'sublink'))}
 function crawlModeDepth(){const v=normalizeCrawlModeValue(document.getElementById('crawlMode').value);
-return v==='sublink'?-1:(v==='selected'?-2:0)}
-function crawlModeFromDepth(d,crawlAll){if(+d===-2)return 'selected';
-if(crawlAll||d===undefined||d===null||+d!==0)return 'sublink';
-return '0'}
+return v==='all'?-3:(v==='sublink'?-1:(v==='selected'?-2:0))}
+function crawlModeFromDepth(d,crawlAll){if(d==='selected'||+d===-2)return 'selected';
+if(d==='all'||+d===-3||(crawlAll&&(d===undefined||d===null||+d===0)))return 'all';
+if(+d===0)return '0';
+return 'sublink'}
+function crawlModeRecursive(){const v=normalizeCrawlModeValue(document.getElementById('crawlMode').value);
+return v==='sublink'||v==='all'}
 function applyPrefs(p){
 if(Array.isArray(p.categories))curCats=new Set(p.categories);
 if(Array.isArray(p.sources))curSources=new Set(p.sources.filter(k=>SRC_DEFS.some(s=>s[0]===k)));
@@ -894,7 +931,7 @@ maxsize:document.getElementById('maxsize').value,
 maxsize_unit:document.getElementById('maxsizeUnit').value,
 ext:pickedRes('extPick').join(','),
 resolutions:pickedRes('resPick'),
-crawl_all:normalizeCrawlModeValue(document.getElementById('crawlMode').value)==='sublink',
+crawl_all:crawlModeRecursive(),
 url_parallel:true,
 retry_count:+document.getElementById('retryCount').value||0,
 freq:freqValue(),
@@ -931,6 +968,14 @@ function pickedRes(cls){return [...document.querySelectorAll('.'+cls+':checked')
 function minSizeKb(inputId,unitId){
 const v=parseFloat(document.getElementById(inputId).value)||0;
 return Math.round(document.getElementById(unitId).value==='MB'?v*1024:v)}
+// KB 回填保精度：非整 MB 一律用 KB 显示（1-5KB/500KB 不再变成 0/0.49MB），
+// 整 MB 才用 MB；回填后再提交数值不变。
+function setSizeField(inputId,unitId,kb,defaultUnit){
+kb=Math.max(0,Math.round(+kb||0));
+const input=document.getElementById(inputId),unit=document.getElementById(unitId);
+if(kb>0&&kb%1024===0){input.value=kb/1024;unit.value='MB'}
+else if(kb>0){input.value=kb;unit.value='KB'}
+else{input.value=0;unit.value=defaultUnit||'KB'}}
 function fmtSize(kb){return kb>=1024?(kb/1024).toFixed(1)+'MB':kb+'KB'}
 function crawlBody(){
 const urls=isAutoUrlBox()?[]:document.getElementById('url').value.split('\n')
@@ -945,7 +990,7 @@ min_size_kb:minSizeKb('minsize','minsizeUnit'),
 max_size_kb:minSizeKb('maxsize','maxsizeUnit'),
 resolutions:pickedRes('resPick'),
 ext:pickedRes('extPick').join(','),
-crawl_all:normalizeCrawlModeValue(document.getElementById('crawlMode').value)==='sublink',
+crawl_all:crawlModeRecursive(),
 orientations:pickedRes('orientPick'),
 interval:0,
 url_parallel:true,
@@ -953,6 +998,9 @@ retry_count:+document.getElementById('retryCount').value||0,
 freq:freqValue(),
 ban_wait:Math.max(0,+document.getElementById('banWait').value||0),
 proxy:document.getElementById('proxyOn').checked?'__config__':'',
+// 代理开关显式契约：未勾=直连且不许自动切设置代理（后端识别这两个字段）
+proxy_on:document.getElementById('proxyOn').checked,
+allow_proxy_fallback:document.getElementById('proxyOn').checked,
 }}}
 
 // ---- 标签区双态：默认关键词(内置预设) / 网址一级标签(提取后切换显示同一区域) ----
@@ -968,6 +1016,24 @@ function extractOriginExists(tabKey){
 if(tabKey===extractTabKey())return true;
 if(tabKey.startsWith('page:'))return defaultPages.some(pg=>'page:'+pg.id===tabKey);
 return lastTasks.some(t=>'task:'+t.id===tabKey)}
+// 异步提取取消契约：POST /api/url-tags/cancel {job_id}。
+// 关闭标签/刷新页面/开始采集/放弃轮询时调用；keepalive 保证卸载时也能发出。
+// job 还在 starting（尚无 job_id）时只打 cancelled 标记，probe 拿到 id 后补发。
+function sendExtractCancel(jobId){
+if(!jobId)return;
+try{fetch('/api/url-tags/cancel',{method:'POST',keepalive:true,
+headers:{'Content-Type':'application/json'},
+body:JSON.stringify({job_id:jobId})}).catch(()=>{})}catch(e){}}
+function cancelExtractJob(tabKey){
+const job=extractJobs.get(tabKey);if(!job)return false;
+job.cancelled=true;extractJobs.delete(tabKey);
+sendExtractCancel(job.id);
+if(tabKey===extractTabKey())syncExtractUI();
+return true}
+function cancelAllExtractJobs(){
+[...extractJobs.keys()].forEach(tabKey=>cancelExtractJob(tabKey))}
+window.addEventListener('beforeunload',cancelAllExtractJobs);
+window.addEventListener('pagehide',cancelAllExtractJobs);
 // 只把当前标签的提取状态画到按钮/进度行；别的标签的进度不写进当前 DOM
 function syncExtractUI(){
 const job=currentExtractJob();
@@ -1050,7 +1116,9 @@ if(box){box.focus();try{box.setSelectionRange(box.value.length,box.value.length)
 // 清单只含勾选且非部分勾选的节点网址——勾叶子 C 就只采 C。
 let treeNodeSeq=0;
 function initTreeNodes(nodes,depth){(nodes||[]).forEach(n=>{n._id=++treeNodeSeq;
-if(n.selfOn===undefined)n.selfOn=depth===0;
+// 根节点不默认勾选：默认勾选会把采集模式锁死在「选中页面」；
+// 不勾选时按用户选的模式采输入网址，只有手动勾选才锁选中模式。
+if(n.selfOn===undefined)n.selfOn=false;
 // 默认只显示 1 级节点：根（当前页面）展开露出 1 级，1 级及以下全部收起；
 // 点哪一级展开它的下拉下级，没点不全展开。
 n.expanded=depth===0;
@@ -1088,13 +1156,14 @@ function albumTotals(){const seen=new Set(),selSeen=new Set();let total=0,sel=0;
 treeWalk(urlTagState&&urlTagState.tree,n=>{if(n.kind!=='album'||seen.has(n.url))return;
 seen.add(n.url);total++;if(subtreeChecked(n)[0]>0&&!selSeen.has(n.url)){selSeen.add(n.url);sel++}});
 return[total,sel]}
-// 右侧全选/全不选当前显示的相册
+// 右侧全选/全不选当前显示的相册：必须尊重搜索过滤（相册搜索 albumQuery /
+// 弹窗标签搜索 urlTagQuery），只动看得见的，不把搜索外的相册一起勾上。
 function toggleRightAlbums(){if(!urlTagState||urlTagState.stale||crawlLocked)return;
-const albums=treeRightAlbums('');
+const albums=treeRightAlbums(tagModalOpen?urlTagQuery:'');
 if(!albums.length)return;
 const on=!albums.every(a=>subtreeChecked(a)[0]>0);
 albums.forEach(a=>setSubtreeOn(a,on));
-if(on)document.getElementById('crawlMode').value='selected';
+urlTagState.treeManualSelection=true;
 renderUrlTags()}
 // 实际最大显示层级：根与其子项同为第1级行，往下逐级+1，有456级就生成到456
 function treeMaxLevel(){let max=1;
@@ -1115,14 +1184,23 @@ const keep=new Set();let n=focusedTreeNode();
 while(n){keep.add(n._id);n=findTreeParent(n._id)}
 treeWalk(urlTagState.tree,(x,d)=>{x.expanded=d===0||keep.has(x._id)||subtreeChecked(x)[0]>0})}
 function treeHasChecked(){let on=false;treeWalk(urlTagState&&urlTagState.tree,n=>{if(n.selfOn)on=true});return on}
-// 标签树勾选与采集模式互斥：树上有勾选即锁定「选中页面」，其它模式不可选；
-// 取消全部勾选（或切回默认关键词）后下拉恢复可选。
+// 标签树勾选与采集模式互斥：只有用户手动勾选（treeManualSelection）才锁定
+// 「选中页面」；提取后默认不勾选、不锁。取消全部勾选后解锁并恢复锁前模式。
 function syncCrawlModeLock(){const el=document.getElementById('crawlMode');if(!el)return;
 const treeOn=tagMode==='url'&&!!urlTagState&&!urlTagState.stale&&
-Array.isArray(urlTagState.tree)&&urlTagState.tree.length>0&&treeHasChecked();
-if(treeOn){el.value='selected';el.disabled=true;
-el.title='已选标签树（选中页面模式），取消全部勾选后可改采集模式'}
-else{el.disabled=typeof crawlLocked!=='undefined'&&!!crawlLocked;el.title=''}}
+Array.isArray(urlTagState.tree)&&urlTagState.tree.length>0&&
+urlTagState.treeManualSelection===true&&treeHasChecked();
+if(treeOn){
+if(!urlTagState.treeLockActive){
+urlTagState.treeLockActive=true;
+urlTagState.preTreeLockMode=normalizeCrawlModeValue(el.value)}
+el.value='selected';el.disabled=true;
+el.title='已手动勾选标签树（选中页面模式），取消全部勾选后可改采集模式'}
+else{
+if(urlTagState&&urlTagState.treeLockActive){
+urlTagState.treeLockActive=false;
+el.value=normalizeCrawlModeValue(urlTagState.preTreeLockMode||urlTagState.mode||'sublink')}
+el.disabled=typeof crawlLocked!=='undefined'&&!!crawlLocked;el.title=''}}
 function setSubtreeOn(n,on){n.selfOn=on;(n.children||[]).forEach(ch=>setSubtreeOn(ch,on))}
 // 复选框勾选：勾父带子并展开本级下拉；取消勾选收起该级。
 // 点名称只聚焦展开（focusTreeNode），不改变勾选。
@@ -1136,8 +1214,9 @@ const on=c<t;setSubtreeOn(n,on);
 // 只展开本级子列表，子级以下保持收起（清掉旧展开状态，避免一勾全展开）
 treeWalk(n.children,ch=>{ch.expanded=false});
 n.expanded=on;
-// 标签树勾选即「选中页面」模式：只采勾选节点
-document.getElementById('crawlMode').value='selected';renderUrlTags()}
+// 手动勾选才锁「选中页面」（syncCrawlModeLock 统一处理，取消全部后解锁恢复）
+urlTagState.treeManualSelection=true;
+renderUrlTags()}
 function toggleTreeExpand(id){if(!urlTagState||urlTagState.stale)return;
 const n=findTreeNode(id);if(!n)return;
 urlTagState.focusId=id;
@@ -1227,7 +1306,8 @@ let tabs='';
 for(let lv=1;lv<=maxLevel;lv++)tabs+='<button type="button" class="levelTab'+(lv===activeLevel?' on':'')
 +'" onclick="setLevelTab('+lv+')">'+levelLabel(lv)+'标签</button>';
 const[albumTotal,albumSel]=albumTotals();
-const rightAlbums=treeRightAlbums('');
+// 全选按钮状态按当前可见相册（含搜索过滤）判断，与 toggleRightAlbums 一致
+const rightAlbums=treeRightAlbums(q);
 const allOn=rightAlbums.length>0&&rightAlbums.every(a=>subtreeChecked(a)[0]>0);
 const tagTotal=(urlTagState.tagTotal||treeTotal(urlTagState.tree));
 return '<div class="treeLayout"><div class="treeLeft">'
@@ -1269,26 +1349,40 @@ const isCurrent=()=>extractTabKey()===tabKey;
 let originHost='';try{originHost=mainHostName(new URL(urls[0]).host)}catch(e){}
 const awayPrefix=()=>isCurrent()?'':(originHost?originHost+' ':'');
 saveActivePage(); // 先存本页快照，提取中切走后结果能写回原标签
-const job={id:null,paused:false,starting:true,percent:0,progress:levelLabel(1)+'标签 0个 '+(urls[0]||'')+' 0%',current:urls[0]||'',urls:urls.slice()};
+const job={id:null,paused:false,starting:true,cancelled:false,percent:0,pages:0,tagTotal:0,round:1,progress:levelLabel(1)+'标签 0个 '+(urls[0]||'')+' 0% · 已采 0 页',current:urls[0]||'',urls:urls.slice()};
 extractJobs.set(tabKey,job);syncExtractUI();
 const mode=normalizeCrawlModeValue(document.getElementById('crawlMode').value);
+const proxyOn=document.getElementById('proxyOn').checked;
 // 异步提取+轮询进度：子链不限深度递归提取是长任务，同步请求会被反向代理超时 504 掐断
-let r=await api('/api/url-tags',{urls:urls,depth:mode==='0'?0:-1,crawl_all:mode==='sublink',async:true,
-proxy:document.getElementById('proxyOn').checked?'__config__':'__auto__'}); // 开启代理走设置代理；未开启直连优先，限流自动切设置代理
+// 代理契约：勾选=proxy __config__ 走设置代理；未勾=proxy __direct__ +
+// proxy_on:false + allow_proxy_fallback:false，明确直连、限流也不自动切代理。
+let r=await api('/api/url-tags',{urls:urls,depth:crawlModeDepth(),crawl_all:mode==='sublink'||mode==='all',async:true,
+proxy:proxyOn?'__config__':'__direct__',proxy_on:proxyOn,allow_proxy_fallback:proxyOn});
+if(job.cancelled){ // starting 期间被取消：拿到 job_id 后补发取消，结果丢弃
+if(r&&r.job_id)sendExtractCancel(r.job_id);return}
 if(r&&r.job_id&&!Array.isArray(r.results)){
 job.id=r.job_id;job.starting=false;if(isCurrent())syncExtractUI();
 let fails=0;
 while(true){
 await new Promise(res=>setTimeout(res,500));
+if(job.cancelled)return; // 已取消（关标签/刷新/开始采集），停止轮询不写结果
 const s=await api('/api/url-tags/status',{job_id:r.job_id});
-if(!s||s.error){if(++fails>=5){r=s;break}continue}
+if(job.cancelled)return;
+if(!s||s.error){if(++fails>=5){cancelExtractJob(tabKey);r=s;break}continue} // 放弃轮询时请求后端取消
 fails=0;
+if(s.status==='cancelled'){r={error:'提取已取消'};break}
 if(s.status==='done'){r=s;break}
 if(typeof s.paused==='boolean')job.paused=s.paused;
 if(s.current_url)job.current=s.current_url;
-job.percent=s.percent||0;
-job.progress=(s.paused?'已暂停 · ':'')+levelLabel(s.round||1)+'标签 '+(s.tag_total||0)+'个 '+job.current+' '+job.percent+'%';
+// 已采页数/标签数/轮次/百分比全部单调不回退（后端 percent 随待采队列
+// 增长会变小，显示层取历史最大值，完成才到 100）
+job.pages=Math.max(job.pages||0,s.pages_fetched||s.pages||0);
+job.tagTotal=Math.max(job.tagTotal||0,s.tag_total||0);
+job.round=Math.max(job.round||1,s.round||1);
+job.percent=Math.max(job.percent||0,Math.min(99,s.percent||0));
+job.progress=(s.paused?'已暂停 · ':'')+levelLabel(job.round)+'标签 '+job.tagTotal+'个 '+job.current+' '+job.percent+'% · 已采 '+job.pages+' 页';
 if(isCurrent())syncExtractUI()}} // 不在原标签时只更新它自己的 job，不动当前页面
+if(job.cancelled)return;
 if(extractJobs.get(tabKey)===job)extractJobs.delete(tabKey);
 if(isCurrent())syncExtractUI();
 if(!extractOriginExists(tabKey))return; // 原标签已关闭，结果丢弃不串到别的标签
@@ -1313,7 +1407,8 @@ if(isCurrent())stale=!sameUrlList(typedUrls(),urls);
 else if(tabKey.startsWith('page:')){const pg=defaultPages.find(x=>'page:'+x.id===tabKey);
 const savedUrls=pg&&pg.snap&&pg.snap.fields?String(pg.snap.fields.url||'').split('\n').map(x=>x.trim()).filter(Boolean):[];
 stale=!sameUrlList(savedUrls,urls)}
-const state={source:urls.slice(),mode:mode,items:items,tree:initTreeNodes(trees,0),focusId:trees.length?trees[0]._id:null,errors:errors,stale:stale,tagTotal:r.results.reduce((a,x)=>a+(x.tag_total||0),0)};
+if(trees.length)items.forEach(i=>{if(i.isPage)i.on=false}); // 有标签树时根不默认勾选，与树一致
+const state={source:urls.slice(),mode:mode,items:items,tree:initTreeNodes(trees,0),focusId:trees.length?trees[0]._id:null,errors:errors,stale:stale,treeManualSelection:false,treeLockActive:false,tagTotal:r.results.reduce((a,x)=>a+(x.tag_total||0),0)};
 if(!applyExtractResult(tabKey,state))return;
 const tagN=state.tagTotal||items.filter(i=>!i.isPage).length;
 const pagesN=r.results.reduce((a,x)=>a+(x.pages_fetched||0),0);
@@ -1335,7 +1430,7 @@ const totalNodes=hasTree?treeTotal(urlTagState.tree):urlTagState.items.length;
 document.getElementById('tagHint').textContent=urlTagState.stale
 ?'网址已改，标签已失效，请重新点「提取标签」'
 :'标签 已选 '+sel+' / '+totalNodes+(urlTagState.tagTotal&&urlTagState.tagTotal>urlTagState.items.length?'（共'+urlTagState.tagTotal+'个）':'');
-document.getElementById('tagHint').title='当前页面默认选，标签勾选后才采集；一个都不选=只采当前页面';
+document.getElementById('tagHint').title='手动勾选标签后只采选中的（锁定选中页面模式）；一个都不选=按当前采集模式采输入网址，取消全部勾选恢复原模式';
 const chipsBox=document.getElementById('tagChips');
 chipsBox.className=hasTree?'tagTree':'tagChips';
 chipsBox.innerHTML=hasTree?(treeHTML(urlTagState.tree,0,'')||'<span class="hint">没有标签</span>')
@@ -1362,17 +1457,18 @@ function selectAllUrlTags(all){if(!urlTagState||urlTagState.stale||crawlLocked)r
 urlTagState.items.forEach(it=>it.on=all);
 if(Array.isArray(urlTagState.tree)&&urlTagState.tree.length){urlTagState.focusId=urlTagState.tree[0]._id;
 treeWalk(urlTagState.tree,(n,d)=>{n.selfOn=all;n.expanded=all?d<1:false});
-document.getElementById('crawlMode').value='selected'}
+urlTagState.treeManualSelection=true} // 全选锁选中模式，全不选解锁恢复（syncCrawlModeLock）
 renderUrlTags()}
 // 添加任务/测试/定时/保存编辑时套用：提取态只采选中标签(清关键词)；
 // 默认态/失效/未提取则按原网址+默认关键词照常采集
 function applyTagSelection(body,urls){
 if(tagMode==='url'&&urlTagState&&!urlTagState.stale&&sameUrlList(typedUrls(),urlTagState.source)){
 body.categories=[];body.keyword='';
-if(Array.isArray(urlTagState.tree)&&urlTagState.tree.length&&treeHasChecked()){
-// 标签树就是选中页面模式：只采勾选节点（+同图集分页），不跟子链
-body.depth=-2;body.crawl_all=false;body.selected_only=true;
-document.getElementById('crawlMode').value='selected'}
+if(Array.isArray(urlTagState.tree)&&urlTagState.tree.length&&
+urlTagState.treeManualSelection===true&&treeHasChecked()){
+// 手动勾选标签树才是选中页面模式：只采勾选节点（+同图集分页），不跟子链；
+// 没手动勾选时保留用户选的采集模式（当前/子链/所有页面）采输入网址。
+body.depth=-2;body.crawl_all=false;body.selected_only=true}
 const sel=(Array.isArray(urlTagState.tree)&&urlTagState.tree.length)
 ?effectiveTreeItems():urlTagState.items.filter(i=>i.on);
 if(sel.length){
@@ -1400,8 +1496,10 @@ const test=lastTasks.find(t=>t.body&&t.body.test_only&&
 if(test){await api('/api/task-control',{id:test.id,action:'delete'});toast('已停止采集，测试数据已删除');loadTasks();return}
 const{urls,body}=crawlBody();body.test_only=true;
 const finalUrls=applyTagSelection(body,urls);
+if(sourcesMissing(body)){toast('数据源已全部取消，请至少勾选一个数据源');return}
 if(!finalUrls.length&&!curCats.size){
 toast('请选择关键词或填网址');return}
+cancelExtractJob(extractTabKey());
 const r=await api('/api/crawl',body);
 toast(r.ok?'采集测试开始（不下载不上传）':'失败：'+(r.error||''));loadTasks()}
 function clearDefaultForm(){
@@ -1432,9 +1530,11 @@ return confirm('该网址之前采过（哈希记录：'+desc+'），重新采�
 async function queueCrawl(){
 const{urls,body}=crawlBody();
 const finalUrls=applyTagSelection(body,urls);
+if(sourcesMissing(body)){toast('数据源已全部取消，请至少勾选一个数据源');return}
 if(!curCats.size&&!finalUrls.length){
 toast('请选择关键词或填网址');return}
 if(await confirmClearHashes(finalUrls))body.clear_hashes=true;
+cancelExtractJob(extractTabKey()); // 开始采集：本标签提取任务取消，不再后台跑
 const r=await api('/api/crawl',body);
 if(r.ok){
 // 添加成功：当前页面变成任务页，参数保留显示；点 + 再开默认页
@@ -1445,18 +1545,27 @@ unhideTab(selectedTaskId);
 if(selectedTaskId)fillFormFromBody(body)}
 toast(r.ok?'已添加任务，当前页已切换为任务页':'失败：'+(r.error||''));
 loadTasks();loadFiles()}
+let scheduleBusy=false;
 async function saveSchedule(){
+if(scheduleBusy)return;
 const freq=document.getElementById('schedEnabled').checked?
 document.getElementById('schedFreq').value:'';
 const{urls,body}=crawlBody();
 const finalUrls=applyTagSelection(body,urls);
+if(freq&&sourcesMissing(body)){toast('数据源已全部取消，请至少勾选一个数据源');return}
 if(freq&&!finalUrls.length&&!curCats.size){
 toast('先选关键词或填网址，再保存定时');return}
+scheduleBusy=true;
+const btn=document.getElementById('schedSave');if(btn)btn.disabled=true;
+try{
 const r=await api('/api/schedule',{freq:freq,
 time:document.getElementById('schedHour').value+':'+document.getElementById('schedMinute').value,
 weekday:+document.getElementById('schedWeekday').value,crawl:body});
 toast(r.ok?(freq?'定时已保存，按当前采集设置执行':'定时已关闭')
-:'失败：'+(r.error||''));loadConfig()}
+:'失败：'+(r.error||''));
+// 保表单重载只更新定时提示，不覆盖当前采集参数/勾选
+if(r.ok)await loadConfig({preserveForm:true});
+}finally{scheduleBusy=false;if(btn)btn.disabled=false}}
 function esc(s){return s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
 
 let crawlLocked=null;
@@ -1516,7 +1625,7 @@ if(!confirm(closeTabConfirmText(t)))return;
 const r=await api('/api/task-control',{id,action:'delete'});
 if(!r.ok){toast('关闭失败：'+(r.error||''));return}
 closedTabs.add(id);saveClosedTabs();
-extractJobs.delete('task:'+id);extractResults.delete('task:'+id);
+cancelExtractJob('task:'+id);extractResults.delete('task:'+id);
 lastTasks=lastTasks.filter(x=>x.id!==id);
 if(selectedTaskId===id){selectedTaskId=null;editingTaskId=null;
 ensureDefaultPage();const pg=defaultPages.find(x=>x.id===activePageId);if(pg&&pg.snap)applySnapshot(pg.snap);else clearDefaultForm()}
@@ -1546,7 +1655,7 @@ document.getElementById('crawlMode').value='sublink';
 Object.entries(snap.fields||{}).forEach(([id,v])=>{const el=document.getElementById(id);
 if(!el)return;if(el.type==='checkbox')el.checked=!!v;else el.value=id==='crawlMode'?normalizeCrawlModeValue(v):v});
 if(snap.fields&&snap.fields.depth!==undefined&&snap.fields.crawlMode===undefined)
-document.getElementById('crawlMode').value=snap.fields.depth==='selected'?'selected':crawlModeFromDepth(snap.fields.depth,snap.fields.depth==='all'||snap.fields.depth==='sublink');
+document.getElementById('crawlMode').value=crawlModeFromDepth(snap.fields.depth,snap.fields.crawl_all);
 if(snap.fields&&snap.fields.freq!==undefined&&snap.fields.freqSec===undefined)setFreq(snap.fields.freq);
 ['extPick','resPick','orientPick'].forEach(c=>
 document.querySelectorAll('.'+c).forEach(x=>x.checked=((snap.picks||{})[c]||[]).includes(x.value)));
@@ -1555,6 +1664,14 @@ curSources=Array.isArray(snap.sources)?new Set(snap.sources.filter(k=>SRC_DEFS.s
 classifyMode=snap.classifyMode==='tag'?'tag':'keyword';
 tagMode=snap.tagMode||'default';
 urlTagState=snap.urlTagState||null;urlTagQuery='';
+// 旧快照迁移：无手动标记且只有根节点勾选=旧版默认勾选，取消掉不锁模式；
+// 有非根勾选视为手动勾选，保留并补标记。
+if(urlTagState&&Array.isArray(urlTagState.tree)&&urlTagState.tree.length&&
+urlTagState.treeManualSelection===undefined){
+let nonRootChecked=false;
+treeWalk(urlTagState.tree,(n,d)=>{if(d>0&&n.selfOn)nonRootChecked=true});
+if(nonRootChecked)urlTagState.treeManualSelection=true;
+else urlTagState.tree.forEach(n=>{n.selfOn=false})}
 // 恢复快照时只保留聚焦路径与已勾选节点的展开状态：没选不全展开
 if(urlTagState&&Array.isArray(urlTagState.tree))pruneTreeExpanded();
 const ts=document.getElementById('tagSearch');if(ts)ts.value='';
@@ -1564,7 +1681,7 @@ function ensureDefaultPage(){if(!defaultPages.length){
 defaultPages=[{id:++pageSeq,snap:null}];activePageId=defaultPages[0].id;persistPages()}
 if(!defaultPages.find(x=>x.id===activePageId))activePageId=defaultPages[0].id}
 function removeActiveDefaultPage(){if(!activePageId)return;
-extractJobs.delete('page:'+activePageId);
+cancelExtractJob('page:'+activePageId);
 defaultPages=defaultPages.filter(x=>x.id!==activePageId);
 activePageId=defaultPages.length?defaultPages[0].id:null;persistPages()}
 async function selectDefaultPage(id){saveActivePage();
@@ -1576,7 +1693,7 @@ loadTasks();loadFiles()}
 async function closeDefaultPage(id,ev){ev.stopPropagation();
 const idx=defaultPages.findIndex(x=>x.id===id);if(idx<0)return;
 const wasActive=!selectedTaskId&&activePageId===id;
-extractJobs.delete('page:'+id);
+cancelExtractJob('page:'+id);
 defaultPages.splice(idx,1);
 if(!defaultPages.length){defaultPages=[{id:++pageSeq,snap:null}]}
 if(activePageId===id)activePageId=defaultPages[Math.min(idx,defaultPages.length-1)].id;
@@ -1645,7 +1762,7 @@ deleteTask(selectedTaskId)}
 async function deleteTask(id){
 const r=await api('/api/task-control',{id,action:'delete'});
 toast(r.ok?'任务已删除':'失败：'+(r.error||''));
-if(r.ok){extractJobs.delete('task:'+id);extractResults.delete('task:'+id)}
+if(r.ok){cancelExtractJob('task:'+id);extractResults.delete('task:'+id)}
 if(selectedTaskId===id)selectedTaskId=null;syncExtractUI();loadTasks();loadFiles()}
 async function loadTasks(){const all=await api('/api/tasks');
 if(!Array.isArray(all))return;lastTasks=all;
@@ -1731,12 +1848,13 @@ set('count',b.count===null||b.count===undefined?0:b.count);
 classifyMode=b.classify_mode==='tag'?'tag':'keyword';renderClassifyMode();set('crawlMode',crawlModeFromDepth(b.selected_only?-2:b.depth,b.crawl_all));
 set('retryCount',b.retry_count===undefined?0:b.retry_count);
 setFreq(b.freq||'');set('banWait',b.ban_wait===undefined||b.ban_wait===null?30:b.ban_wait);
-set('minsize',b.min_size_kb?Math.round(b.min_size_kb/1024*100)/100:0);set('minsizeUnit','MB');
-set('maxsize',b.max_size_kb?Math.round(b.max_size_kb/1024*100)/100:0);set('maxsizeUnit','MB');
+setSizeField('minsize','minsizeUnit',b.min_size_kb,'KB');
+setSizeField('maxsize','maxsizeUnit',b.max_size_kb,'MB');
 document.querySelectorAll('.extPick').forEach(x=>x.checked=String(b.ext||'').split(',').includes(x.value));
 document.querySelectorAll('.resPick').forEach(x=>x.checked=(b.resolutions||[]).includes(x.value));
 document.querySelectorAll('.orientPick').forEach(x=>x.checked=(b.orientations||[]).includes(x.value));
-document.getElementById('proxyOn').checked=!!b.proxy;
+document.getElementById('proxyOn').checked=typeof b.proxy_on==='boolean'?b.proxy_on:
+!!(b.proxy&&b.proxy!=='__direct__'&&b.proxy!=='__auto__');
 mselLabels();
 if(Array.isArray(b.selected_tags)&&b.selected_tags.length){
 urlTagState={source:(b.urls||[]).slice(),stale:false,errors:[],
@@ -1763,26 +1881,37 @@ toast('任务已暂停，修改后点「开始采集」');loadTasks()}
 async function saveEdit(){
 if(!editingTaskId)return;
 const{urls,body}=crawlBody();applyTagSelection(body,urls);
+if(sourcesMissing(body)){toast('数据源已全部取消，请至少勾选一个数据源');return}
+cancelExtractJob(extractTabKey()); // 开始采集（应用修改继续）：取消本标签提取
 const r=await api('/api/task-control',{id:editingTaskId,action:'resume',editing:true,crawl:body});
 if(r.ok){window._prefs=collectPrefs();await api('/api/config',{ui_prefs:window._prefs})}
 toast(r.ok?'已保存，继续采集':'失败：'+(r.error||''));
 editingTaskId=null;loadTasks()}
+// 开始采集防重复提交：整个异步过程（查任务/确认哈希/提交）只允许一次，
+// 连点/Enter 重复触发直接忽略，按钮同步禁用。
+let startPauseBusy=false;
 async function toggleStartPause(){
+if(startPauseBusy)return;
+startPauseBusy=true;
+const btn=document.getElementById('pauseBtn');if(btn)btn.disabled=true;
+try{
 if(!selectedTaskId){await queueCrawl();return} // 默认页：开始采集=添加并立即采集
 const tasks=await api('/api/tasks');
 const t=Array.isArray(tasks)?tasks.find(x=>x.id===selectedTaskId):null;
 if(!t){toast('任务不存在');loadTasks();return}
 if(t.status==='paused'&&editingTaskId===t.id){await saveEdit();return}
-if(t.status==='running'||t.status==='queued'){taskControl(t.id,'pause');return}
-if(t.status==='paused'){taskControl(t.id,'resume');return}
+if(t.status==='running'||t.status==='queued'){await taskControl(t.id,'pause');return}
+if(t.status==='paused'){cancelExtractJob(extractTabKey());await taskControl(t.id,'resume');return}
 // cleared/done/cancelled/failed：开始采集=按原参数新建，删旧壳
 const restartBody=Object.assign({},t.body||{});
 if(t.status!=='cleared'&&await confirmClearHashes(restartBody.urls||[]))restartBody.clear_hashes=true;
+cancelExtractJob(extractTabKey());
 const r=await api('/api/crawl',restartBody);
 if(r.ok){await api('/api/task-control',{id:t.id,action:'delete'});
-extractJobs.delete('task:'+t.id);extractResults.delete('task:'+t.id);
+extractResults.delete('task:'+t.id);
 selectedTaskId=r.task_id||null;editingTaskId=null;unhideTab(selectedTaskId);syncExtractUI()}
-toast(r.ok?'已开始采集':'失败：'+(r.error||''));loadTasks();loadFiles()}
+toast(r.ok?'已开始采集':'失败：'+(r.error||''));loadTasks();loadFiles();
+}finally{startPauseBusy=false;if(btn)btn.disabled=false}}
 const togglePauseLatest=toggleStartPause;
 async function taskControl(id,action){
 const payload={id,action}; // 普通继续不带 crawl，避免重复追加来源
@@ -1800,8 +1929,13 @@ closeModal();
 const r=await api('/api/clear-traces',{});
 toast(r.ok?'痕迹已清空':'失败：'+(r.error||''));loadTasks();loadFiles()}
 let selectedFiles=new Set();let galleryFiles=[];
+// 画廊分页：每页 120。请求同时带 offset/limit 与 page/page_size，
+// 响应兼容旧数组与新 {files,total,has_more}（或 items/data/count/next）；
+// 旧后端忽略分页参数返回同一页时按 rel 去重、无新增即判定到底。
+const GALLERY_PAGE=120;
+let galleryTotal=null,galleryHasMore=false,galleryScopeKey=null,gallerySeq=0,galleryBusy=false;
 function updateSelHint(){document.getElementById('selHint').textContent=
-selectedFiles.size?'已选 '+selectedFiles.size+' 张':''}
+selectedFiles.size?'已选 '+selectedFiles.size+' 张'+(galleryHasMore?'（仅已加载部分）':''):''}
 document.getElementById('gallery').addEventListener('change',e=>{
 if(!e.target.classList.contains('pick'))return;
 const fig=e.target.closest('figure');if(fig)togglePick(fig.dataset.rel,e.target)});
@@ -1811,30 +1945,113 @@ function selectAllFiles(all){selectedFiles=all?new Set(galleryFiles.map(f=>f.rel
 document.querySelectorAll('#gallery figure').forEach(fig=>{
 const rel=fig.dataset.rel;const on=selectedFiles.has(rel);
 fig.classList.toggle('sel',on);fig.querySelector('.pick').checked=on});
-updateSelHint()}
-async function uploadSelected(){if(!selectedFiles.size){toast('先勾选图片');return}
+updateSelHint();
+if(all&&galleryHasMore)toast('仅选中已加载的 '+galleryFiles.length+' 张，还有更多未加载；上传全部请点「上传全部」')}
+let galleryActionBusy=false;
+async function uploadSelected(){
+if(galleryActionBusy)return;
+if(!selectedFiles.size){toast('先勾选图片');return}
+galleryActionBusy=true;
+const btn=document.getElementById('uploadSelBtn');if(btn)btn.disabled=true;
+try{
 const r=await api('/api/upload',{files:[...selectedFiles],retry_count:+document.getElementById('retryCount').value||0});
-toast(r.ok?'上传任务已开始':'失败：'+(r.error||''));loadTasks()}
-async function deleteSelected(){if(!selectedFiles.size){toast('先勾选图片');return}
+toast(r.ok?'上传任务已开始':'失败：'+(r.error||''));loadTasks();
+}finally{galleryActionBusy=false;if(btn)btn.disabled=false}}
+// 上传全部：显式 all:true（空 files 不再默认全传）；选中任务时带 task_id
+// 表示只传该任务全部，后端应据此限定范围；无任务=全部本地图片。
+async function uploadAllFiles(){
+if(galleryActionBusy)return;
+const tid=selectedTaskId;
+if(!confirm(tid?'上传该任务的全部图片到 OpenList？（含未加载到画廊的）':'上传全部本地图片到 OpenList？（含未加载到画廊的）'))return;
+galleryActionBusy=true;
+const btn=document.getElementById('uploadAllBtn');if(btn)btn.disabled=true;
+try{
+const body={all:true,retry_count:+document.getElementById('retryCount').value||0};
+if(tid)body.task_id=tid;
+const r=await api('/api/upload',body);
+toast(r.ok?'上传全部任务已开始':'失败：'+(r.error||''));loadTasks();
+}finally{galleryActionBusy=false;if(btn)btn.disabled=false}}
+async function deleteSelected(){
+if(galleryActionBusy)return;
+if(!selectedFiles.size){toast('先勾选图片');return}
 if(!confirm('确定删除选中的 '+selectedFiles.size+' 张本地图片？'))return;
+galleryActionBusy=true;
+try{
 const r=await api('/api/delete',{files:[...selectedFiles]});
-selectedFiles.clear();updateSelHint();loadFiles();
-toast('已删除 '+(r.deleted||0)+' 张')}
-async function loadFiles(){const tid=selectedTaskId;
-const files=await api('/api/files'+(tid?'?task_id='+tid:''));
-if(!Array.isArray(files))return;galleryFiles=files;
+selectedFiles.clear();updateSelHint();await loadFiles(true);
+toast('已删除 '+(r.deleted||0)+' 张');
+}finally{galleryActionBusy=false}}
+function renderGallery(){
+const tid=selectedTaskId;
 const scope=document.getElementById('galleryScope');
 if(scope){const t=tid?lastTasks.find(x=>x.id===tid):null;
-scope.textContent=tid?('（任务：'+(t?t.title:tid)+' · '+files.length+' 张）'):('（全部 · '+files.length+' 张）')}
-const alive=new Set(files.map(f=>f.rel));
-selectedFiles=new Set([...selectedFiles].filter(r=>alive.has(r)));
-document.getElementById('gallery').innerHTML=files.map(f=>
+const cnt=galleryTotal!==null&&galleryTotal>galleryFiles.length?
+galleryFiles.length+' / '+galleryTotal:galleryFiles.length;
+scope.textContent=tid?('（任务：'+(t?t.title:tid)+' · '+cnt+' 张）'):('（全部 · '+cnt+' 张）')}
+document.getElementById('gallery').innerHTML=galleryFiles.map(f=>
 `<figure data-rel="${esc(f.rel)}" class="${selectedFiles.has(f.rel)?'sel':''}">
 <input type="checkbox" class="pick" ${selectedFiles.has(f.rel)?'checked':''}>
 <a href="/files/${encodeURIComponent(f.rel)}" target="_blank">
 <img loading="lazy" src="/files/${encodeURIComponent(f.rel)}"></a>
 <figcaption title="${esc(f.rel)}">${esc(f.rel)} · ${fmtSize(f.size_kb)}</figcaption></figure>`
-).join('')||('<div class="hint">'+(tid?'该任务还没有已下载图片':'还没有图片')+'</div>');updateSelHint()}
+).join('')||('<div class="hint">'+(tid?'该任务还没有已下载图片':'还没有图片')+'</div>');
+const more=document.getElementById('galleryMoreBtn');
+if(more){more.style.display=galleryHasMore?'':'none';more.disabled=galleryBusy}
+const hint=document.getElementById('galleryHint');
+if(hint)hint.textContent=galleryFiles.length?
+'已显示 '+galleryFiles.length+' 张'+(galleryTotal!==null?' / 共 '+galleryTotal+' 张':'')+(galleryHasMore?'，可加载更多':''):'';
+updateSelHint()}
+// loadFiles() 同范围保留已加载页数刷新；loadFiles(true) 回到第一页；
+// loadMoreFiles() 追加下一页。范围（任务/全部）变化自动重置。
+async function loadFiles(reset){return fetchGalleryPage(!!reset,false)}
+async function loadMoreFiles(){
+if(galleryBusy||!galleryHasMore)return;
+await fetchGalleryPage(false,true)}
+async function fetchGalleryPage(reset,append){
+const tid=selectedTaskId;
+const scopeKey=tid?'task:'+tid:'all';
+if(scopeKey!==galleryScopeKey){reset=true;append=false;selectedFiles.clear()}
+if(galleryBusy&&!reset)return;
+const seq=++gallerySeq;
+galleryBusy=true;renderGalleryMoreState();
+try{
+const offset=append?galleryFiles.length:0;
+const limit=append||reset?GALLERY_PAGE:Math.max(GALLERY_PAGE,galleryFiles.length);
+const page=Math.floor(offset/limit)+1;
+const qs=new URLSearchParams({offset:String(offset),limit:String(limit),
+page:String(page),page_size:String(limit)});
+if(tid)qs.set('task_id',tid);
+const resp=await api('/api/files?'+qs.toString());
+if(seq!==gallerySeq||selectedTaskId!==tid)return; // 已切范围，旧响应丢弃
+let files=null,total=null,hasMore=null;
+if(Array.isArray(resp))files=resp;
+else if(resp&&Array.isArray(resp.files)){files=resp.files;total=resp.total;hasMore=resp.has_more}
+else if(resp&&Array.isArray(resp.items)){files=resp.items;total=resp.total??resp.count;hasMore=resp.has_more??resp.hasMore}
+else if(resp&&Array.isArray(resp.data)){files=resp.data;total=resp.total??resp.count;hasMore=resp.has_more??resp.hasMore}
+if(!files)return;
+if(resp&&!Array.isArray(resp)){
+if(total===undefined||total===null)total=resp.total??resp.count??null;
+if(hasMore===undefined||hasMore===null)hasMore=resp.has_more??resp.hasMore??(resp.next?true:null)}
+files=files.filter(f=>f&&f.rel);
+galleryScopeKey=scopeKey;
+if(append){
+const seen=new Set(galleryFiles.map(f=>f.rel));
+const fresh=files.filter(f=>!seen.has(f.rel));
+galleryFiles=galleryFiles.concat(fresh);
+if(!fresh.length)hasMore=false; // 旧后端忽略分页返回同一页：判定到底
+}else galleryFiles=files;
+galleryTotal=(total===null||total===undefined||isNaN(+total))?null:+total;
+galleryHasMore=hasMore!==null&&hasMore!==undefined?!!hasMore:
+(galleryTotal!==null?galleryFiles.length<galleryTotal:files.length>=limit);
+const alive=new Set(galleryFiles.map(f=>f.rel));
+selectedFiles=new Set([...selectedFiles].filter(r=>alive.has(r)));
+renderGallery();
+}catch(e){/* api 已兜底网络错误，这里不打扰 */}
+finally{if(seq===gallerySeq){galleryBusy=false;renderGalleryMoreState()}}}
+function renderGalleryMoreState(){
+const more=document.getElementById('galleryMoreBtn');
+if(more){more.style.display=galleryHasMore?'':'none';more.disabled=galleryBusy;
+more.textContent=galleryBusy?'加载中…':'加载更多'}}
 function applyThumbSize(v){const sizes={s:[100,72],m:[150,110],l:[220,160],xl:[320,230]};
 const s=sizes[v]||sizes.m;const g=document.getElementById('gallery');
 g.style.setProperty('--thumb-w',s[0]+'px');g.style.setProperty('--thumb-h',s[1]+'px');

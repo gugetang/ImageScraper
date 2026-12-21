@@ -8,11 +8,14 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
+	"image/gif"
 	"image/jpeg"
 	"image/png"
 	"io"
@@ -25,6 +28,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 )
@@ -114,6 +118,180 @@ func parseFilterSettings(m map[string]any) filterSettings {
 	return fs
 }
 
+// 配置不完整时的明确错误：调用方若按“开启但地址为空”跳过检查会静默失效，
+// 因此 filter 层统一返回可识别的错误/警告语义，设置保存与任务启动时应把
+// validateFilterSettings 的结果提示给用户（调用方接线不在本文件内）。
+var (
+	errNSFWNotConfigured = errors.New("鉴黄已开启但 nsfw_api_url 为空，鉴黄不会生效")
+	errAINotConfigured   = errors.New("AI 分类未配置完整（ai_api_url/ai_model 缺失），将归 other")
+)
+
+func validHTTPURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+}
+
+// validateFilterSettings 返回配置警告（空切片表示无警告）：开启了功能但
+// 必填地址/模型缺失或地址非法时不再静默失效。
+func validateFilterSettings(fs filterSettings) []string {
+	var warnings []string
+	if fs.NSFWEnabled {
+		if strings.TrimSpace(fs.NSFWAPIURL) == "" {
+			warnings = append(warnings, errNSFWNotConfigured.Error())
+		} else if !validHTTPURL(fs.NSFWAPIURL) {
+			warnings = append(warnings, "nsfw_api_url 不是有效的 http/https 地址，鉴黄不会生效: "+fs.NSFWAPIURL)
+		}
+		if fs.NSFWThreshold <= 0 || fs.NSFWThreshold > 1 {
+			warnings = append(warnings, "nsfw_threshold 超出 (0,1]，将按默认 0.7 执行")
+		}
+	}
+	if fs.ClassifyEnabled && (strings.TrimSpace(fs.AIAPIURL) == "" || strings.TrimSpace(fs.AIModel) == "") {
+		missing := []string{}
+		if strings.TrimSpace(fs.AIAPIURL) == "" {
+			missing = append(missing, "ai_api_url")
+		}
+		if strings.TrimSpace(fs.AIModel) == "" {
+			missing = append(missing, "ai_model")
+		}
+		warnings = append(warnings, "自动分类已开启但 "+strings.Join(missing, "/")+
+			" 为空，AI 分类将归 other（按标签分类不受影响）")
+	} else if fs.AIAPIURL != "" && !validHTTPURL(fs.AIAPIURL) {
+		warnings = append(warnings, "ai_api_url 不是有效的 http/https 地址，AI 分类将归 other: "+fs.AIAPIURL)
+	}
+	return warnings
+}
+
+// sniffImageMIME 按魔数识别图片 MIME（含标准库 DetectContentType 不认的
+// AVIF/HEIC/SVG/BMP/TIFF/ICO）；认不出返回 ""，不再误标 image/jpeg。
+func sniffImageMIME(data []byte) string {
+	switch {
+	case len(data) >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF:
+		return "image/jpeg"
+	case len(data) >= 8 && string(data[:8]) == "\x89PNG\r\n\x1a\n":
+		return "image/png"
+	case len(data) >= 6 && (string(data[:6]) == "GIF87a" || string(data[:6]) == "GIF89a"):
+		return "image/gif"
+	case len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP":
+		return "image/webp"
+	case len(data) >= 12 && string(data[4:8]) == "ftyp":
+		switch string(data[8:12]) {
+		case "avif", "avis":
+			return "image/avif"
+		case "heic", "heix", "hevc", "mif1", "mif2", "heim", "heis":
+			return "image/heic"
+		}
+		return ""
+	case len(data) >= 2 && string(data[:2]) == "BM":
+		return "image/bmp"
+	case len(data) >= 4 && (string(data[:4]) == "II*\x00" || string(data[:4]) == "MM\x00*"):
+		return "image/tiff"
+	case len(data) >= 4 && data[0] == 0 && data[1] == 0 && data[2] == 1 && data[3] == 0:
+		return "image/x-icon"
+	}
+	// SVG 是文本：去 BOM/空白后以 < 开头且头部含 <svg（排除普通 HTML 页）
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")))
+	if len(trimmed) > 0 && trimmed[0] == '<' {
+		head := trimmed
+		if len(head) > 2048 {
+			head = head[:2048]
+		}
+		lower := strings.ToLower(string(head))
+		if strings.Contains(lower, "<svg") && !strings.Contains(lower, "<html") {
+			return "image/svg+xml"
+		}
+	}
+	return ""
+}
+
+// parseImageHeaderDimensions 从文件头解析尺寸（标准库解不了的 WebP/AVIF
+// 也能拿到），供 OCR 词框定位/边缘水印判定；解析不了返回 ok=false。
+func parseImageHeaderDimensions(data []byte) (int, int, bool) {
+	sane := func(w, h int) (int, int, bool) {
+		if w > 0 && h > 0 && w <= 200000 && h <= 200000 {
+			return w, h, true
+		}
+		return 0, 0, false
+	}
+	switch sniffImageMIME(data) {
+	case "image/png":
+		if len(data) >= 24 {
+			return sane(int(binary.BigEndian.Uint32(data[16:20])), int(binary.BigEndian.Uint32(data[20:24])))
+		}
+	case "image/gif":
+		if len(data) >= 10 {
+			return sane(int(binary.LittleEndian.Uint16(data[6:8])), int(binary.LittleEndian.Uint16(data[8:10])))
+		}
+	case "image/bmp":
+		if len(data) >= 26 {
+			w := int(int32(binary.LittleEndian.Uint32(data[18:22])))
+			h := int(int32(binary.LittleEndian.Uint32(data[22:26])))
+			if w < 0 {
+				w = -w
+			}
+			if h < 0 {
+				h = -h
+			}
+			return sane(w, h)
+		}
+	case "image/webp":
+		if len(data) >= 16 {
+			switch string(data[12:16]) {
+			case "VP8X": // 画布宽高-1 各 24 位小端
+				if len(data) >= 30 {
+					w := int(data[24]) | int(data[25])<<8 | int(data[26])<<16
+					h := int(data[27]) | int(data[28])<<8 | int(data[29])<<16
+					return sane(w+1, h+1)
+				}
+			case "VP8 ": // 有损帧头宽高各 14 位
+				if len(data) >= 30 {
+					return sane(int(binary.LittleEndian.Uint16(data[26:28])&0x3FFF),
+						int(binary.LittleEndian.Uint16(data[28:30])&0x3FFF))
+				}
+			case "VP8L": // 无损帧头宽高-1 各 14 位打包
+				if len(data) >= 25 {
+					bits := binary.LittleEndian.Uint32(data[21:25])
+					return sane(int(bits&0x3FFF)+1, int((bits>>14)&0x3FFF)+1)
+				}
+			}
+		}
+	case "image/avif", "image/heic":
+		// 找 ispe 盒：size(4) "ispe"(4) version/flags(4) width(4) height(4)
+		if at := bytes.Index(data, []byte("ispe")); at >= 0 && at+16 <= len(data) {
+			return sane(int(binary.BigEndian.Uint32(data[at+8:at+12])),
+				int(binary.BigEndian.Uint32(data[at+12:at+16])))
+		}
+	}
+	return 0, 0, false
+}
+
+// scaleImageNearest 最近邻缩放；whiteBG 时透明像素按白底合成（JPEG/OCR 用，
+// 避免透明区变黑）。nw/nh 至少为 1。
+func scaleImageNearest(img image.Image, nw, nh int, whiteBG bool) *image.RGBA {
+	if nw < 1 {
+		nw = 1
+	}
+	if nh < 1 {
+		nh = 1
+	}
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	tmp := image.NewNRGBA(image.Rect(0, 0, nw, nh))
+	for y := 0; y < nh; y++ {
+		sy := b.Min.Y + y*h/nh
+		for x := 0; x < nw; x++ {
+			tmp.SetNRGBA(x, y, color.NRGBAModel.Convert(img.At(b.Min.X+x*w/nw, sy)).(color.NRGBA))
+		}
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, nw, nh))
+	if whiteBG {
+		draw.Draw(dst, dst.Bounds(), image.NewUniform(color.White), image.Point{}, draw.Src)
+		draw.Draw(dst, dst.Bounds(), tmp, image.Point{}, draw.Over)
+	} else {
+		draw.Draw(dst, dst.Bounds(), tmp, image.Point{}, draw.Src)
+	}
+	return dst
+}
+
 // ---------------------------------------------------------------- 鉴黄
 
 // nsfwBlocked porn+hentai >= 阈值判露点；sexy 不计入（泳装/比基尼保留）
@@ -157,8 +335,31 @@ var nsfwSem = make(chan struct{}, 4)
 
 var nsfwHTTPClient = &http.Client{Timeout: 15 * time.Second}
 
-// checkNSFW 把图片以 multipart 字段 image POST 到分类服务，返回分数
+// checkNSFW 把图片以 multipart 字段 image POST 到分类服务，返回分数。
+// 地址为空/非法、图片为空时返回明确错误（不再静默跳过）；调用方仍可按
+// 既有策略放行，但日志里能看出是配置问题而非服务故障。
 func checkNSFW(ctx context.Context, apiURL string, data []byte, filename string) (map[string]float64, error) {
+	apiURL = strings.TrimSpace(apiURL)
+	if apiURL == "" {
+		return nil, errNSFWNotConfigured
+	}
+	if !validHTTPURL(apiURL) {
+		return nil, fmt.Errorf("nsfw_api_url 不是有效的 http/https 地址: %q", apiURL)
+	}
+	if len(data) == 0 {
+		return nil, errors.New("鉴黄图片数据为空")
+	}
+	// 大图先缩放再送（与 AI 分类同口径），避免鉴黄服务因体积拒绝；
+	// AVIF/SVG 等 prepareAIImage 不支持的格式保持原样由服务判定
+	ct := sniffImageMIME(data)
+	if ct == "image/jpeg" || ct == "image/png" || ct == "image/gif" {
+		if prepared, preparedCT, prepErr := prepareAIImage(data); prepErr == nil && len(prepared) < len(data) {
+			data, ct = prepared, preparedCT
+			if ct == "image/jpeg" {
+				filename = strings.TrimSuffix(filename, filepath.Ext(filename)) + ".jpg"
+			}
+		}
+	}
 	select {
 	case nsfwSem <- struct{}{}:
 		defer func() { <-nsfwSem }()
@@ -168,10 +369,21 @@ func checkNSFW(ctx context.Context, apiURL string, data []byte, filename string)
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	hdr := make(textproto.MIMEHeader)
-	hdr.Set("Content-Disposition", fmt.Sprintf(`form-data; name="image"; filename="%s"`, filename))
-	if ct := http.DetectContentType(data); strings.HasPrefix(ct, "image/") {
-		hdr.Set("Content-Type", ct)
+	// 文件名去掉路径与引号/换行，避免破坏 multipart 头
+	safeName := strings.Map(func(r rune) rune {
+		if r == '"' || r == '\r' || r == '\n' || r == '/' || r == '\\' {
+			return -1
+		}
+		return r
+	}, filepath.Base(filename))
+	if safeName == "" || safeName == "." {
+		safeName = "image"
 	}
+	hdr.Set("Content-Disposition", fmt.Sprintf(`form-data; name="image"; filename="%s"`, safeName))
+	if ct == "" {
+		ct = "application/octet-stream"
+	}
+	hdr.Set("Content-Type", ct)
 	part, err := mw.CreatePart(hdr)
 	if err != nil {
 		return nil, err
@@ -236,16 +448,28 @@ func prepareOCRImage(data []byte) []byte {
 }
 
 // prepareOCRImageScaled 同 prepareOCRImage，另返回原图与送识别图尺寸，
-// 供把 tesseract 词框坐标按比例还原到原图；解不了/过大时尺寸为 0（坐标不可用）
+// 供把 tesseract 词框坐标按比例还原到原图。标准库解不了的 WebP/AVIF
+// 从文件头解析尺寸（原图直送 tesseract，坐标即原图坐标），避免尺寸为 0
+// 时边缘小水印无法判定 Keep/裁剪而被直接删除；像素过大不缩放时同样
+// 返回真实尺寸。只有尺寸也解析不了时才返回 0（坐标不可用）。
 func prepareOCRImageScaled(data []byte) (out []byte, origW, origH, prepW, prepH int) {
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
+		if w, h, ok := parseImageHeaderDimensions(data); ok {
+			return data, w, h, w, h
+		}
+		if cfg, _, cfgErr := image.DecodeConfig(bytes.NewReader(data)); cfgErr == nil && cfg.Width > 0 && cfg.Height > 0 {
+			return data, cfg.Width, cfg.Height, cfg.Width, cfg.Height
+		}
 		return data, 0, 0, 0, 0
 	}
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
-	if w <= 0 || h <= 0 || int64(w)*int64(h) > 64<<20 {
+	if w <= 0 || h <= 0 {
 		return data, 0, 0, 0, 0
+	}
+	if int64(w)*int64(h) > 64<<20 {
+		return data, w, h, w, h // 过大不缩放（防内存爆），尺寸仍可用
 	}
 	longest := w
 	if h > longest {
@@ -255,24 +479,12 @@ func prepareOCRImageScaled(data []byte) (out []byte, origW, origH, prepW, prepH 
 		return data, w, h, w, h
 	}
 	nw, nh := w*800/longest, h*800/longest
-	if nw < 1 {
-		nw = 1
-	}
-	if nh < 1 {
-		nh = 1
-	}
-	dst := image.NewRGBA(image.Rect(0, 0, nw, nh))
-	for y := 0; y < nh; y++ {
-		sy := b.Min.Y + y*h/nh
-		for x := 0; x < nw; x++ {
-			dst.Set(x, y, color.RGBAModel.Convert(img.At(b.Min.X+x*w/nw, sy)))
-		}
-	}
+	dst := scaleImageNearest(img, nw, nh, true)
 	var buf bytes.Buffer
 	if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: 80}); err != nil {
 		return data, w, h, w, h
 	}
-	return buf.Bytes(), w, h, nw, nh
+	return buf.Bytes(), w, h, dst.Bounds().Dx(), dst.Bounds().Dy()
 }
 
 // ocrWord tesseract TSV 的一个词框（坐标已还原到原图）
@@ -347,8 +559,26 @@ func ocrRecognize(ctx context.Context, data []byte) ([]ocrWord, int, int, error)
 	return words, origW, origH, nil
 }
 
-// ocrWordsCharCount 词框有效字数合计（与 countOCRChars 同口径）
+// ocrWordReliable 可靠词：置信度 >=60 且有效字符 >=2。低置信/单字多为
+// 纹理误识别，不参与删除触发与裁剪判定。
+func ocrWordReliable(w ocrWord) bool {
+	return w.Conf >= 60 && countOCRChars(w.Text) >= 2
+}
+
+// ocrWordsCharCount 可靠词有效字数合计——删除阈值的触发口径：只有不可靠
+// 词凑够字数时不删，可靠词达到阈值才触发带字删除/水印裁剪判定。
 func ocrWordsCharCount(words []ocrWord) int {
+	n := 0
+	for _, w := range words {
+		if ocrWordReliable(w) {
+			n += countOCRChars(w.Text)
+		}
+	}
+	return n
+}
+
+// ocrWordsTotalCharCount 全部词有效字数合计（仅供日志/诊断，不作删除依据）
+func ocrWordsTotalCharCount(words []ocrWord) int {
 	n := 0
 	for _, w := range words {
 		n += countOCRChars(w.Text)
@@ -379,8 +609,8 @@ const (
 // 裁剪总量（面积）比例 < 下限（minPercent%，默认 0）返回 Keep（原图保留），
 // 下限 ≤ 比例 ≤ 上限（maxPercent%，默认 10）返回 Do（裁剪），
 // 比例 > 上限、字数不足或任一可靠文字在中间区域返回 Delete（带字删除）。
-// 不可靠词（置信度 <60 或有效字符 <2，多为纹理误识别）不参与判定与裁剪范围，
-// 但字数统计（删除阈值）仍按全部词计算，口径不变
+// 不可靠词（置信度 <60 或有效字符 <2，多为纹理误识别）不参与判定、
+// 裁剪范围与删除阈值字数统计（ocrWordsCharCount 只计可靠词）
 func watermarkCropRect(words []ocrWord, w, h, minChars, minPercent, maxPercent int) (image.Rectangle, watermarkCropDecision) {
 	if w <= 0 || h <= 0 || !ocrBlocked(ocrWordsCharCount(words), minChars) {
 		return image.Rectangle{}, watermarkCropDelete
@@ -391,11 +621,28 @@ func watermarkCropRect(words []ocrWord, w, h, minChars, minPercent, maxPercent i
 	for _, word := range words {
 		// 忽略不可靠词：纹理误识别常为低置信度或单字，不应否决边缘裁剪，
 		// 也不应扩大裁剪范围；真水印词通常置信度高且多字
-		if countOCRChars(word.Text) < 2 || word.Conf < 60 {
+		if !ocrWordReliable(word) {
 			continue
 		}
+		// 词框钳制到图内（坐标缩放取整可能越界 1px）；钳制后为空的
+		// 可靠词几何不可信，无法证明在边缘，按中间文字处理不裁
 		left, top := word.Left, word.Top
 		right, bottom := left+word.Width, top+word.Height
+		if left < 0 {
+			left = 0
+		}
+		if top < 0 {
+			top = 0
+		}
+		if right > w {
+			right = w
+		}
+		if bottom > h {
+			bottom = h
+		}
+		if right <= left || bottom <= top {
+			return image.Rectangle{}, watermarkCropDelete
+		}
 		// 候选边：词框整体落在该边边缘带内；选裁剪比例最小的一边
 		type cand struct {
 			side   int // 0上 1下 2左 3右
@@ -472,54 +719,219 @@ func watermarkCropRect(words []ocrWord, w, h, minChars, minPercent, maxPercent i
 	return rect, watermarkCropDo
 }
 
-// cropWatermarkImage 按 rect 裁剪 JPEG/PNG：JPEG 质量 100 重编码，PNG 原样编码；
-// WebP/AVIF/GIF 等标准库解不了的返回 false（调用方走原删除/保留逻辑）
+// watermarkCropLimits 裁剪后复检条件（0/空表示不检该项）。调用方在裁剪前
+// 按大小/尺寸/方向筛过原图，裁剪后必须按同一条件复检，否则裁完可能
+// 跌破最小大小、翻转方向或超出最大大小仍被保存。
+type watermarkCropLimits struct {
+	MinBytes, MaxBytes  int
+	MinWidth, MinHeight int
+	Orientation         string // landscape/portrait/square，空表示不检
+	RequireSameOrient   bool   // true 时裁剪后方向必须与原图一致
+}
+
+// imageOrientationName 方向名（与任务筛选口径一致）
+func imageOrientationName(w, h int) string {
+	switch {
+	case w > h:
+		return "landscape"
+	case h > w:
+		return "portrait"
+	default:
+		return "square"
+	}
+}
+
+// cropWatermarkImage 按 rect 裁剪 JPEG/PNG/GIF 并复检结果（尺寸与 rect
+// 一致、格式不变、非细条）；WebP/AVIF 等标准库解不了的返回 false
+// （调用方走原删除/保留逻辑）。JPEG 优先质量 100，但重编码体积超过
+// 原图时逐级降质，尽量不让裁剪把文件撑大到突破大小上限。
 func cropWatermarkImage(data []byte, rect image.Rectangle) ([]byte, bool) {
-	img, format, err := image.Decode(bytes.NewReader(data))
-	if err != nil || (format != "jpeg" && format != "png") {
+	return cropWatermarkImageWithLimits(data, rect, watermarkCropLimits{})
+}
+
+// cropWatermarkImageWithLimits 同 cropWatermarkImage，另按 limits 复检
+// 裁剪后大小/尺寸/方向，任一不满足返回 false（不保存不合格裁剪结果）。
+func cropWatermarkImageWithLimits(data []byte, rect image.Rectangle, limits watermarkCropLimits) ([]byte, bool) {
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || (format != "jpeg" && format != "png" && format != "gif") {
 		return nil, false
 	}
-	b := img.Bounds()
-	if int64(b.Dx())*int64(b.Dy()) > 64<<20 {
+	if cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > 64<<20 {
 		return nil, false
 	}
-	rect = rect.Add(b.Min).Intersect(b)
-	if rect.Dx() <= 0 || rect.Dy() <= 0 {
+	// rect 必须完整落在图内且剩余尺寸不是细条，不再静默 Intersect 缩小
+	if rect.Min.X < 0 || rect.Min.Y < 0 || rect.Max.X > cfg.Width || rect.Max.Y > cfg.Height ||
+		rect.Dx() < 8 || rect.Dy() < 8 {
 		return nil, false
 	}
-	dst := image.NewRGBA(image.Rect(0, 0, rect.Dx(), rect.Dy()))
-	draw.Draw(dst, dst.Bounds(), img, rect.Min, draw.Src)
-	var buf bytes.Buffer
-	if format == "jpeg" {
-		if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: 100}); err != nil {
+	if limits.MinWidth > 0 && rect.Dx() < limits.MinWidth {
+		return nil, false
+	}
+	if limits.MinHeight > 0 && rect.Dy() < limits.MinHeight {
+		return nil, false
+	}
+	orient := imageOrientationName(rect.Dx(), rect.Dy())
+	if limits.Orientation != "" && orient != limits.Orientation {
+		return nil, false
+	}
+	if limits.RequireSameOrient && orient != imageOrientationName(cfg.Width, cfg.Height) {
+		return nil, false
+	}
+
+	var out []byte
+	if format == "gif" {
+		out, err = cropGIFImage(data, rect)
+		if err != nil {
 			return nil, false
 		}
 	} else {
-		if err := png.Encode(&buf, dst); err != nil {
+		img, _, decErr := image.Decode(bytes.NewReader(data))
+		if decErr != nil {
 			return nil, false
 		}
+		dst := image.NewRGBA(image.Rect(0, 0, rect.Dx(), rect.Dy()))
+		draw.Draw(dst, dst.Bounds(), img, rect.Min.Add(img.Bounds().Min), draw.Src)
+		if format == "jpeg" {
+			var best []byte
+			for _, q := range []int{100, 95, 90, 85, 80} {
+				var buf bytes.Buffer
+				if encErr := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: q}); encErr != nil {
+					return nil, false
+				}
+				if best == nil || buf.Len() < len(best) {
+					best = buf.Bytes()
+				}
+				if buf.Len() <= len(data) {
+					best = buf.Bytes()
+					break
+				}
+			}
+			out = best
+		} else {
+			var buf bytes.Buffer
+			enc := png.Encoder{CompressionLevel: png.BestCompression}
+			if encErr := enc.Encode(&buf, dst); encErr != nil {
+				return nil, false
+			}
+			out = buf.Bytes()
+		}
 	}
-	return buf.Bytes(), true
+	if len(out) == 0 {
+		return nil, false
+	}
+	// 复检：编码结果尺寸/格式必须与预期一致，大小满足 limits
+	outCfg, outFormat, err := image.DecodeConfig(bytes.NewReader(out))
+	if err != nil || outFormat != format || outCfg.Width != rect.Dx() || outCfg.Height != rect.Dy() {
+		return nil, false
+	}
+	if limits.MinBytes > 0 && len(out) < limits.MinBytes {
+		return nil, false
+	}
+	if limits.MaxBytes > 0 && len(out) > limits.MaxBytes {
+		return nil, false
+	}
+	return out, true
+}
+
+// cropGIFImage 裁剪 GIF：单帧按静态图裁剪重编码；多帧要求每帧都是整幅
+// 画布（子矩形帧/处置方式复杂，拒绝裁剪避免损坏动画），逐帧裁剪保留
+// 帧延迟与循环次数。
+func cropGIFImage(data []byte, rect image.Rectangle) ([]byte, error) {
+	g, err := gif.DecodeAll(bytes.NewReader(data))
+	if err != nil || len(g.Image) == 0 {
+		return nil, fmt.Errorf("GIF 解码失败: %v", err)
+	}
+	if len(g.Image) == 1 {
+		img, _, decErr := image.Decode(bytes.NewReader(data))
+		if decErr != nil {
+			return nil, decErr
+		}
+		dst := image.NewRGBA(image.Rect(0, 0, rect.Dx(), rect.Dy()))
+		draw.Draw(dst, dst.Bounds(), img, rect.Min.Add(img.Bounds().Min), draw.Src)
+		var buf bytes.Buffer
+		if encErr := gif.Encode(&buf, dst, &gif.Options{NumColors: 256}); encErr != nil {
+			return nil, encErr
+		}
+		return buf.Bytes(), nil
+	}
+	full := image.Rect(0, 0, g.Config.Width, g.Config.Height)
+	frames := make([]*image.Paletted, len(g.Image))
+	for i, frame := range g.Image {
+		if frame.Bounds() != full {
+			return nil, fmt.Errorf("GIF 第 %d 帧不是整幅画布，不裁剪", i)
+		}
+		dst := image.NewPaletted(image.Rect(0, 0, rect.Dx(), rect.Dy()), frame.Palette)
+		draw.Draw(dst, dst.Bounds(), frame, rect.Min, draw.Src)
+		frames[i] = dst
+	}
+	out := &gif.GIF{
+		Image:           frames,
+		Delay:           g.Delay,
+		LoopCount:       g.LoopCount,
+		Disposal:        g.Disposal,
+		Config:          image.Config{Width: rect.Dx(), Height: rect.Dy()},
+		BackgroundIndex: g.BackgroundIndex,
+	}
+	var buf bytes.Buffer
+	if err := gif.EncodeAll(&buf, out); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 // ---------------------------------------------------------------- 分类
 
-// parseAICategory 从模型回复里提取固定分类词，提不到返回 ""
+// parseAICategory 从模型回复里提取固定分类词，提不到返回 ""。
+// 按词边界（字母/数字 token）匹配，不做子串匹配：randomly/otherworldly/
+// portraits 等含分类词子串的普通词不会误分类；"not anime, scenery" 里
+// 被否定的分类词跳过；{"category":"anime"}、"category: anime" 这类
+// 结构化回复优先取 category/label/result 后面的分类词。
 func parseAICategory(text string) string {
-	text = strings.ToLower(strings.TrimSpace(text))
-	for _, c := range classifyCategories {
-		if text == c {
-			return c
+	tokens := strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+	isCategory := func(tok string) bool {
+		for _, c := range classifyCategories {
+			if tok == c {
+				return true
+			}
+		}
+		return false
+	}
+	negated := func(i int) bool {
+		if i == 0 {
+			return false
+		}
+		switch tokens[i-1] {
+		case "not", "no", "never", "non":
+			return true
+		case "t": // isn't / aren't / doesn't 被拆成 isn/aren/doesn + t
+			if i >= 2 {
+				switch tokens[i-2] {
+				case "isn", "aren", "doesn", "don":
+					return true
+				}
+			}
+		}
+		return false
+	}
+	// 结构化优先：category/label/result/class 后 3 个 token 内的分类词
+	for i, tok := range tokens {
+		if tok != "category" && tok != "label" && tok != "result" && tok != "class" {
+			continue
+		}
+		for j := i + 1; j < len(tokens) && j <= i+3; j++ {
+			if isCategory(tokens[j]) && !negated(j) {
+				return tokens[j]
+			}
 		}
 	}
-	// 回复带多余文字时找第一个出现的分类词
-	best, bestAt := "", -1
-	for _, c := range classifyCategories {
-		if at := strings.Index(text, c); at >= 0 && (bestAt < 0 || at < bestAt) {
-			best, bestAt = c, at
+	for i, tok := range tokens {
+		if isCategory(tok) && !negated(i) {
+			return tok
 		}
 	}
-	return best
+	return ""
 }
 
 var aiHTTPClient = &http.Client{Timeout: 30 * time.Second}
@@ -534,19 +946,99 @@ func aiChatURL(apiURL string) string {
 	return u + "/chat/completions"
 }
 
+// AI 分类送图上限：最长边 1280、体积 4MB（base64 后约 5.3MB），大图先
+// 本地缩放重编码，避免请求体过大被服务拒绝/超时与无谓 token 消耗。
+const (
+	aiMaxImageDimension = 1280
+	aiMaxImageBytes     = 4 << 20
+	aiMaxImagePixels    = 64 << 20
+)
+
+// prepareAIImage 为 AI 分类准备图片：识别真实 MIME（AVIF/SVG/HEIC/BMP/
+// TIFF/ICO 等多数视觉服务不支持，明确报错归 other，不再误标 jpeg 发送）；
+// JPEG/PNG/GIF 超尺寸/超体积时缩放重编码为 JPEG；WebP 无法本地解码，
+// 体积合规原样发送、超限明确报错。解码失败但体积合规的 JPEG/PNG/GIF
+// 原样发送，由服务端判定（保持既有行为）。
+func prepareAIImage(data []byte) ([]byte, string, error) {
+	if len(data) == 0 {
+		return nil, "", errors.New("AI 分类图片数据为空")
+	}
+	mime := sniffImageMIME(data)
+	switch mime {
+	case "image/jpeg", "image/png", "image/gif", "image/webp":
+		// 支持
+	case "":
+		return nil, "", errors.New("AI 分类不支持：无法识别图片格式")
+	default:
+		return nil, "", fmt.Errorf("AI 分类不支持 %s 图片", mime)
+	}
+	if mime == "image/webp" {
+		if len(data) > aiMaxImageBytes {
+			return nil, "", fmt.Errorf("WebP 图片 %dKB 超过 AI 分类上限 %dKB 且无法本地缩放",
+				len(data)/1024, aiMaxImageBytes/1024)
+		}
+		return data, mime, nil
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		if len(data) <= aiMaxImageBytes {
+			return data, mime, nil
+		}
+		return nil, "", fmt.Errorf("图片 %dKB 超过 AI 分类上限 %dKB 且无法解码缩放",
+			len(data)/1024, aiMaxImageBytes/1024)
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > aiMaxImagePixels {
+		return nil, "", fmt.Errorf("图片尺寸 %dx%d 过大，AI 分类跳过", cfg.Width, cfg.Height)
+	}
+	if cfg.Width <= aiMaxImageDimension && cfg.Height <= aiMaxImageDimension && len(data) <= aiMaxImageBytes {
+		return data, mime, nil
+	}
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, "", fmt.Errorf("图片解码失败，无法缩放后送 AI 分类: %v", err)
+	}
+	nw, nh := cfg.Width, cfg.Height
+	if longest := max(nw, nh); longest > aiMaxImageDimension {
+		nw = max(1, nw*aiMaxImageDimension/longest)
+		nh = max(1, nh*aiMaxImageDimension/longest)
+	}
+	for {
+		scaled := scaleImageNearest(img, nw, nh, true)
+		for _, q := range []int{85, 75, 65, 55} {
+			var buf bytes.Buffer
+			if encErr := jpeg.Encode(&buf, scaled, &jpeg.Options{Quality: q}); encErr != nil {
+				return nil, "", encErr
+			}
+			if buf.Len() <= aiMaxImageBytes {
+				return buf.Bytes(), "image/jpeg", nil
+			}
+		}
+		if nw <= 160 && nh <= 160 {
+			return nil, "", errors.New("图片缩放后仍超过 AI 分类体积上限")
+		}
+		nw, nh = max(1, nw/2), max(1, nh/2)
+	}
+}
+
 // aiClassify OpenAI 兼容 chat completions，图片 base64 data URL，只回一个分类词
 func aiClassify(ctx context.Context, fs filterSettings, data []byte) (string, error) {
+	if strings.TrimSpace(fs.AIAPIURL) == "" || strings.TrimSpace(fs.AIModel) == "" {
+		return "", errAINotConfigured
+	}
+	if !validHTTPURL(fs.AIAPIURL) {
+		return "", fmt.Errorf("ai_api_url 不是有效的 http/https 地址: %q", fs.AIAPIURL)
+	}
+	prepared, ct, err := prepareAIImage(data)
+	if err != nil {
+		return "", err
+	}
 	select {
 	case aiSem <- struct{}{}:
 		defer func() { <-aiSem }()
 	case <-ctx.Done():
 		return "", ctx.Err()
 	}
-	ct := http.DetectContentType(data)
-	if !strings.HasPrefix(ct, "image/") {
-		ct = "image/jpeg"
-	}
-	dataURL := "data:" + ct + ";base64," + base64.StdEncoding.EncodeToString(data)
+	dataURL := "data:" + ct + ";base64," + base64.StdEncoding.EncodeToString(prepared)
 	payload := map[string]any{
 		"model":       fs.AIModel,
 		"temperature": 0,
@@ -627,16 +1119,21 @@ func parseAIResponse(body []byte) (string, error) {
 	return "", fmt.Errorf("AI 回复不是固定分类: %q", strings.TrimSpace(text))
 }
 
-// classifyImage 只用 AI 识别；未配 AI 或失败归 other；返回分类与来源(ai/none)
+// classifyImage 只用 AI 识别；未配 AI 或失败归 other 并明确日志（不静默）；
+// 返回分类与来源(ai/none)
 func classifyImage(ctx context.Context, fs filterSettings, data []byte, w, h int, known bool, log func(string)) (string, string) {
-	if fs.AIAPIURL != "" && fs.AIModel != "" {
-		cat, err := aiClassify(ctx, fs, data)
-		if err == nil {
-			return cat, "ai"
-		}
+	if strings.TrimSpace(fs.AIAPIURL) == "" || strings.TrimSpace(fs.AIModel) == "" {
 		if log != nil {
-			log(fmt.Sprintf("AI 分类失败 (%v)，归 other", err))
+			log(errAINotConfigured.Error() + "，归 other")
 		}
+		return "other", "none"
+	}
+	cat, err := aiClassify(ctx, fs, data)
+	if err == nil {
+		return cat, "ai"
+	}
+	if log != nil {
+		log(fmt.Sprintf("AI 分类失败 (%v)，归 other", err))
 	}
 	return "other", "none"
 }
@@ -714,26 +1211,62 @@ func classifyRemoteDir(fs filterSettings, remoteBase, category, tag, host string
 
 const randomIDChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 
-// randomIDGen 生成一个 6 位字母数字混合 ID（测试可替换验证冲突重试）
+var randomIDCounter atomic.Uint64
+
+// randomIDGen 生成一个 6 位字母数字混合 ID（测试可替换验证冲突重试）。
+// 用拒绝采样消除取模偏差（256 不是 62 的倍数，直接 %62 会让前 8 个
+// 字符概率偏高）；crypto/rand 失败极罕见，退化为时间+计数器 xorshift，
+// 保证仍输出合法字符且同纳秒内不重复同一序列。
 var randomIDGen = func() string {
-	var b [6]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		// crypto/rand 失败极罕见，退化为时间种子
-		n := time.Now().UnixNano()
-		for i := range b {
-			b[i] = randomIDChars[int(n)%len(randomIDChars)]
-			n /= int64(len(randomIDChars))
+	const acceptBelow = 256 - 256%len(randomIDChars) // 248
+	out := make([]byte, 0, 6)
+	var buf [16]byte
+	for len(out) < 6 {
+		if _, err := rand.Read(buf[:]); err != nil {
+			seed := uint64(time.Now().UnixNano()) ^ randomIDCounter.Add(1)*0x9E3779B97F4A7C15
+			for len(out) < 6 {
+				seed ^= seed << 13
+				seed ^= seed >> 7
+				seed ^= seed << 17
+				if v := byte(seed); int(v) < acceptBelow {
+					out = append(out, randomIDChars[int(v)%len(randomIDChars)])
+				}
+			}
+			break
 		}
-		return string(b[:])
+		for _, v := range buf {
+			if int(v) < acceptBelow && len(out) < 6 {
+				out = append(out, randomIDChars[int(v)%len(randomIDChars)])
+			}
+		}
 	}
-	for i, v := range b {
-		b[i] = randomIDChars[int(v)%len(randomIDChars)]
+	return string(out)
+}
+
+// normalizeRandomIDExt 规范扩展名：补点、去路径与非法字符（"jpg"->".jpg"，
+// "../x.jpg"->".jpg"，""->""），避免生成带路径分隔符的文件名。
+func normalizeRandomIDExt(ext string) string {
+	ext = filepath.Base(strings.TrimSpace(ext))
+	var b strings.Builder
+	for _, r := range ext {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '.' {
+			b.WriteRune(r)
+		}
 	}
-	return string(b[:])
+	ext = strings.Trim(b.String(), ".")
+	if ext == "" {
+		return ""
+	}
+	// 只保留最后一段扩展名
+	if at := strings.LastIndex(ext, "."); at >= 0 {
+		ext = ext[at+1:]
+	}
+	return "." + ext
 }
 
 // randomIDName 随机 ID + 原扩展名；exists 判定冲突则换一个重试
 func randomIDName(ext string, exists func(string) bool) (string, bool) {
+	ext = normalizeRandomIDExt(ext)
 	for attempt := 0; attempt < 100; attempt++ {
 		name := randomIDGen() + ext
 		if exists == nil || !exists(name) {
