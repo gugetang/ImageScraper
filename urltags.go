@@ -6,6 +6,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	htmlpkg "html"
@@ -670,6 +672,81 @@ func pageLinkCandidates(htmlText string) [][3]string {
 		}
 		out = append(out, [3]string{href, attrsRaw, htmlText[loc[1]:innerEnd]})
 	}
+	// iframe 内嵌列表页也是子链入口。
+	for _, m := range iframeSrcRe.FindAllStringSubmatch(htmlText, -1) {
+		if href := strings.TrimSpace(parseAttrs(m[1])["src"]); href != "" {
+			out = append(out, [3]string{href, m[1], ""})
+		}
+	}
+	// JS 渲染/接口型站点：图集链接不在 <a> 里，而在 <script> 的
+	// JSON 状态（__NEXT_DATA__/INITIAL_STATE/接口返回内嵌）中，
+	// 形态为 "/album/123" 或转义 "\/album\/123"，旁带 title/name。
+	// 只扫 <a>/data-* 时子页真实 HTML（63KB、标题为站名壳）却
+	// 无新标签，样本链接全是导航已访——这类链接必须一并记录再调用。
+	out = append(out, scriptLinkCandidates(htmlText)...)
+	return out
+}
+
+var (
+	iframeSrcRe    = regexp.MustCompile(`(?is)<iframe\b([^>]*)>`)
+	scriptBlockRe  = regexp.MustCompile(`(?is)<script\b[^>]*>(.*?)</script>`)
+	scriptURLRe    = regexp.MustCompile(`["']((?:https?:)?//[^"'\s<>]+|/[^"'\s<>]+)["']`)
+	scriptNameRe   = regexp.MustCompile(`(?i)"(?:title|name|alt)"\s*:\s*"([^"]{1,120})"`)
+	scriptAssetExt = map[string]bool{".js": true, ".css": true, ".json": true, ".map": true, ".ico": true, ".xml": true, ".txt": true, ".woff": true, ".woff2": true, ".ttf": true}
+)
+
+// scriptLinkCandidates 扫描 script 内嵌 JSON/状态里的站内链接，
+// 名称取链接附近的 title/name/alt 字段。接口/静态资源/模板占位不记录。
+func scriptLinkCandidates(htmlText string) [][3]string {
+	var out [][3]string
+	seen := map[string]bool{}
+	for _, blk := range scriptBlockRe.FindAllStringSubmatch(htmlText, -1) {
+		body := strings.ReplaceAll(blk[1], `\/`, "/")
+		for _, loc := range scriptURLRe.FindAllStringSubmatchIndex(body, -1) {
+			href := strings.TrimSpace(body[loc[2]:loc[3]])
+			if href == "" || href == "/" || len(href) > 300 ||
+				strings.ContainsAny(href, "${}*") {
+				continue
+			}
+			u, err := url.Parse(href)
+			if err != nil {
+				continue
+			}
+			lpath := strings.ToLower(u.Path)
+			if lpath == "" || lpath == "/" || strings.Contains(lpath, "/api/") ||
+				scriptAssetExt[strings.ToLower(filepath.Ext(lpath))] ||
+				imageExts[strings.ToLower(filepath.Ext(lpath))] {
+				continue
+			}
+			if seen[href] {
+				continue
+			}
+			seen[href] = true
+			// 名称：链接前后 300 字内最近的 title/name/alt JSON 字段
+			lo, hi := loc[0]-300, loc[1]+300
+			if lo < 0 {
+				lo = 0
+			}
+			if hi > len(body) {
+				hi = len(body)
+			}
+			// JSON 对象里 title 在 url 前：取链接前最近的，防串到
+			// 下一个对象的标题（图集甲串成图集乙）；前无才取后。
+			name := ""
+			for _, nm := range scriptNameRe.FindAllStringSubmatchIndex(body[lo:hi], -1) {
+				if lo+nm[1] <= loc[0] {
+					name = body[lo+nm[2] : lo+nm[3]]
+				} else if name == "" {
+					name = body[lo+nm[2] : lo+nm[3]]
+					break
+				} else {
+					break
+				}
+			}
+			name = strings.ReplaceAll(name, `"`, "")
+			out = append(out, [3]string{href, `title="` + name + `"`, name})
+		}
+	}
 	return out
 }
 
@@ -849,6 +926,11 @@ type probeFetchedPage struct {
 	htmlText  string
 	htmlBytes int    // 原始响应字节数：子页空壳时明显小于真实分类页
 	title     string // 页面 <title>：空壳/挑战页标题与真实分类页不同
+	imageCount int   // 本页图片数（去重）：子页与首页对比判空壳/JS 壳
+	linkCount  int   // 本页链接候选数（含 script 内嵌）
+	scriptCount int  // 本页 <script> 数：JS 渲染壳脚本多、图集链接在接口里
+	embeddedLinks int // script 内嵌链接数
+	contentHash string // HTML 指纹：子页与首页完全相同=被回首页内容
 	isImage   bool
 	jsonImgs  int // >=0 表示 JSON API 页的图片数，-1 表示普通 HTML 页
 	err       error
@@ -905,6 +987,23 @@ func fetchProbePage(ctx context.Context, proxyStr, rawURL, referer string) probe
 	pg.htmlText = decodeHTML(data, ctype)
 	pg.htmlBytes = len(data)
 	pg.title = probePageTitle(pg.htmlText)
+	sum := sha256.Sum256([]byte(pg.htmlText))
+	pg.contentHash = hex.EncodeToString(sum[:8])
+	pg.scriptCount = len(scriptBlockRe.FindAllString(pg.htmlText, -1))
+	pg.embeddedLinks = len(scriptLinkCandidates(pg.htmlText))
+	pg.linkCount = len(pageLinkCandidates(pg.htmlText))
+	imgs, _ := parsePageImages(pg.htmlText)
+	seenImg := map[string]bool{}
+	for _, raw := range imgs {
+		raw = strings.TrimSpace(raw)
+		if raw == "" || strings.HasPrefix(raw, "data:") || strings.HasPrefix(raw, "blob:") {
+			continue
+		}
+		if abs := resolveURL(pg.finalURL, raw); !seenImg[abs] {
+			seenImg[abs] = true
+			pg.imageCount++
+		}
+	}
 	return pg
 }
 
@@ -1202,6 +1301,11 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 		}
 	}
 	startHost := ""
+	// 首页参照（标题/内容指纹/图片数）：子页样本全是导航已访时，
+	// 对比判子页是被回首页内容（软重定向/空壳，标题相同）还是
+	// JS 壳（标题相同但脚本多、图片少，图集在接口里）。
+	homeTitle, homeHash := "", ""
+	homeImageCount := 0
 	pagesFetched, pageErrors, rounds := 0, 0, 0
 	lastCurrentURL := u
 	// 进度回报串行化：抓取工人并发回报当前网址，回调（job 状态/测试）不需自带锁。
@@ -1330,6 +1434,16 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 			if level > 0 && !samePagePath(item.url, pg.finalURL) {
 				diag["redirected"]++ // 子页被重定向到别的页（常见回首页）：内容不是本页
 			}
+			if level == 0 {
+				homeTitle, homeHash, homeImageCount = pg.title, pg.contentHash, pg.imageCount
+			} else {
+				if homeTitle != "" && pg.title == homeTitle {
+					diag["same_title_as_home_pages"]++ // 子页标题与首页相同：软回首页/JS 壳
+				}
+				if homeHash != "" && pg.contentHash == homeHash {
+					diag["same_content_as_home_pages"]++ // 子页内容与首页逐字相同：确被回首页
+				}
+			}
 			visited[visitedKey(pg.finalURL)] = true
 			if level == 0 {
 				out["final_url"] = pg.finalURL
@@ -1442,6 +1556,9 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 			if newTags := mergeTags(pageTags, pageTotal, pageTruncated); newTags == 0 && level > 0 {
 				diag["zero_new_tag_pages"]++ // 抓到了但没带来新网址：空壳/导航页/内容与已见相同
 				diag["zero_new_html_bytes"] += pg.htmlBytes
+				if homeTitle != "" && pg.title == homeTitle {
+					diag["zero_new_same_title_pages"]++
+				}
 				if len(diagSamples) < 5 {
 					// 前 10 个链接原文+判定：子页真实 HTML 却无新标签时，
 					// 一眼看清链接形态与全被已访/分页跳过的原因，不再靠猜。
@@ -1472,7 +1589,13 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 						})
 					}
 					diagSamples = append(diagSamples, map[string]any{
-						"url": safeURLForLog(item.url), "html_bytes": pg.htmlBytes, "title": pg.title,
+						"url": safeURLForLog(item.url), "final_url": safeURLForLog(pg.finalURL),
+						"html_bytes": pg.htmlBytes, "title": pg.title,
+						"home_title": homeTitle, "title_same_as_home": homeTitle != "" && pg.title == homeTitle,
+						"content_same_as_home": homeHash != "" && pg.contentHash == homeHash,
+						"image_count": pg.imageCount, "home_image_count": homeImageCount,
+						"link_count": pg.linkCount, "script_count": pg.scriptCount,
+						"embedded_links": pg.embeddedLinks,
 						"links": sampleLinks,
 					})
 				}
@@ -1737,10 +1860,11 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 	out["diag"] = diag
 	out["diag_rounds"] = diagRounds
 	out["diag_samples"] = diagSamples
-	log.Printf("标签提取完成: url=%s rounds=%d pages=%d errors=%d tags=%d enqueued=%d visited_skip=%d pagination_skip=%d home_album_skip=%d redirected=%d zero_new_tag_pages=%d html_bytes=%d zero_new_html_bytes=%d samples=%v",
+	log.Printf("标签提取完成: url=%s rounds=%d pages=%d errors=%d tags=%d enqueued=%d visited_skip=%d pagination_skip=%d home_album_skip=%d redirected=%d zero_new_tag_pages=%d same_title_as_home=%d same_content_as_home=%d zero_new_same_title=%d html_bytes=%d zero_new_html_bytes=%d samples=%v",
 		safeURLForLog(u), rounds, pagesFetched, pageErrors, tagTotal,
 		diag["enqueued"], diag["visited_skip"], diag["pagination_skip"],
 		diag["home_album_skip"], diag["redirected"], diag["zero_new_tag_pages"],
+		diag["same_title_as_home_pages"], diag["same_content_as_home_pages"], diag["zero_new_same_title_pages"],
 		diag["html_bytes"], diag["zero_new_html_bytes"], diagSamples)
 	return out
 }

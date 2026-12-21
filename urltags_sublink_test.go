@@ -1355,3 +1355,74 @@ func TestProbeURLTagsCurrentURLAndDiagLinks(t *testing.T) {
 		t.Fatalf("样本链接判定应区分分页/已访，实际 %v", links)
 	}
 }
+
+// 线上样本链接全是导航已访（/ /girl/ /album/ /album/t108/）：
+// 子页标题为站名通用标题、HTML 63KB。两种形态都要能判/能提：
+// 1) JS 壳：图集链接在 script 内嵌 JSON 里（转义 \/ 形态），
+//    记录再调用提取，台湾下图集进树带张数；
+// 2) 软回首页：子页标题/内容与首页相同，诊断计数与样本明示。
+func TestProbeURLTagsScriptEmbeddedAlbumsAndHomeShellDiag(t *testing.T) {
+	nav := `<a href="/">首页</a><a href="/girl/">女神</a><a href="/album/">图集</a><a href="/album/t165/">台湾</a>`
+	home := `<title>性感美女图片_站名</title>` + nav + `<img src="/i/h1.jpg"><img src="/i/h2.jpg">`
+	pages := map[string]string{
+		"https://www.example.com/": home,
+		// 台湾分类页是 JS 壳：导航 + script 内嵌 JSON 图集（转义形态）
+		"https://www.example.com/album/t165/": `<title>性感美女图片_站名</title>` + nav +
+			`<script id="__NEXT_DATA__" type="application/json">{"albums":[` +
+			`{"title":"台湾图集甲 50张","url":"\/album\/9001"},` +
+			`{"title":"台湾图集乙 28张","url":"/album/9002"},` +
+			`{"title":"接口","url":"/api/albums?page=1"}]}</script>` +
+			`<img src="/i/t1.jpg">`,
+		"https://www.example.com/girl/":  home, // 软回首页：内容逐字相同
+		"https://www.example.com/album/": home,
+		"https://www.example.com/album/9001": `<title>台湾图集甲</title><h1>台湾图集甲</h1><img src="/i/a1.jpg"><img src="/i/a2.jpg">`,
+		"https://www.example.com/album/9002": `<title>台湾图集乙</title><h1>台湾图集乙</h1><img src="/i/b1.jpg"><img src="/i/b2.jpg">`,
+	}
+	old := urlTagsFetchFn
+	t.Cleanup(func() { urlTagsFetchFn = old })
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+		if htmlText, ok := pages[rawURL]; ok {
+			return []byte(htmlText), "text/html", rawURL, nil
+		}
+		return []byte("<html></html>"), "text/html", rawURL, nil
+	}
+	out := probeURLTagsDepth("", "https://www.example.com/", -1)
+	tags, _ := out["tags"].([]urlTag)
+	byURL := map[string]urlTag{}
+	for _, tg := range tags {
+		byURL[tg.URL] = tg
+	}
+	for url, want := range map[string]int{
+		"https://www.example.com/album/9001": 50,
+		"https://www.example.com/album/9002": 28,
+	} {
+		tg, ok := byURL[url]
+		if !ok || tg.DeclaredImageCount != want {
+			t.Fatalf("script 内嵌图集应记录带张数 %s=%d，实际 %+v tags=%v", url, want, tg, tags)
+		}
+	}
+	if _, ok := byURL["https://www.example.com/api/albums?page=1"]; ok {
+		t.Fatalf("接口链接不应记录为标签: %v", tags)
+	}
+	diag := out["diag"].(map[string]int)
+	if diag["same_title_as_home_pages"] < 3 || diag["same_content_as_home_pages"] < 2 ||
+		diag["zero_new_same_title_pages"] < 1 {
+		t.Fatalf("同首页标题/内容诊断计数应明示，实际 diag=%v", diag)
+	}
+	samples, _ := out["diag_samples"].([]map[string]any)
+	found := false
+	for _, sm := range samples {
+		if sm["title_same_as_home"] == true && sm["home_title"] == "性感美女图片_站名" {
+			found = true
+			if _, ok := sm["image_count"].(int); !ok {
+				t.Fatalf("样本应带图片数，实际 %v", sm)
+			}
+			if sm["home_image_count"] != 2 {
+				t.Fatalf("样本应带首页图片数=2，实际 %v", sm)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("无新标签样本应标标题同首页，实际 %v", samples)
+	}
+}
