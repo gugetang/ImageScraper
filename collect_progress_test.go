@@ -160,7 +160,7 @@ func TestPipelineDownloadWhileCollecting(t *testing.T) {
 func TestURLTagsOverTenURLs(t *testing.T) {
 	old := probeURLTagsFn
 	defer func() { probeURLTagsFn = old }()
-	probeURLTagsFn = func(proxyStr, rawURL string) map[string]any {
+	probeURLTagsFn = func(proxyStr, rawURL string, depth int) map[string]any {
 		out := map[string]any{"url": rawURL, "final_url": rawURL, "image_count": 1,
 			"tags": []urlTag{}, "tag_total": 0, "truncated": false, "error": ""}
 		if strings.Contains(rawURL, "bad") {

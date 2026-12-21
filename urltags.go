@@ -1,7 +1,8 @@
 package main
 
-// 网址一级标签：只抓当前页，提取同站子链接（链接文字作标签名），供前端勾选后添加任务。
-// 未选中的标签不进任务 urls，采集时不访问。
+// 网址标签提取：按采集模式抓页面，提取同站子链接（链接文字作标签名），供前端勾选后添加任务。
+// 当前页面只抓本页；子链1/2/3 跟进对应层数；所有页面递归跟进同域名子链（去重防环），
+// 各页标签合并去重返回。未选中的标签不进任务 urls，采集时不访问。
 
 import (
 	"context"
@@ -25,9 +26,17 @@ type urlTag struct {
 }
 
 const (
-	urlTagsMaxTags = 1000        // 每页最多返回一级标签数(超过返回总数+截断标记, 不静默丢失信息)
-	urlTagsWorkers = 8           // 提取标签并发工人数(实际抓取再受全局信号量限制)
+	urlTagsMaxTags     = 1000             // 最多返回标签数(超过返回总数+截断标记, 不静默丢失信息)
+	urlTagsWorkers     = 8                // 提取标签并发工人数(实际抓取再受全局信号量限制)
+	urlTagsPageTimeout = 20 * time.Second // 单页抓取超时
 )
+
+// urlTagsTimeout 单个网址提取总超时：所有页面递归可能很久，超时返回已提取部分+截断标记。
+// var 便于测试注入短超时。
+var urlTagsTimeout = 120 * time.Second
+
+// urlTagsFetchFn 可替换的页面抓取入口（测试注入假站点，避免真实网络）
+var urlTagsFetchFn = fetchCtx
 
 var (
 	anchorRe   = regexp.MustCompile(`(?is)<a\b([^>]*)>(.*?)</a\s*>`)
@@ -108,9 +117,16 @@ func samePageURL(a, b string) bool {
 	return norm(a) == norm(b)
 }
 
-// extractURLTags 从当前页 HTML 提取一级标签：同站子链接、去重合并、过滤导航。
+// extractURLTags 从单页 HTML 提取标签：同站子链接、去重合并、过滤导航、同名加路径区分。
 // 返回标签列表(上限1000)、有效标签总数、是否因超过上限被截断。
 func extractURLTags(htmlText, pageURL string) ([]urlTag, int, bool) {
+	tags, total, truncated := extractURLTagsRaw(htmlText, pageURL)
+	disambiguateTagNames(tags)
+	return tags, total, truncated
+}
+
+// extractURLTagsRaw 同 extractURLTags 但不做同名区分（多页合并后统一区分，避免跨页同名冲突）。
+func extractURLTagsRaw(htmlText, pageURL string) ([]urlTag, int, bool) {
 	page, err := url.Parse(pageURL)
 	if err != nil || page.Host == "" {
 		return nil, 0, false
@@ -187,7 +203,11 @@ func extractURLTags(htmlText, pageURL string) ([]urlTag, int, bool) {
 		indexByURL[clean] = len(tags)
 		tags = append(tags, urlTag{Name: name, URL: clean, Count: 1})
 	}
-	// 同名不同 URL：名字后加路径区分，避免勾选时分不清
+	return tags, total, truncated
+}
+
+// disambiguateTagNames 同名不同 URL：名字后加路径区分，避免勾选时分不清
+func disambiguateTagNames(tags []urlTag) {
 	nameCount := map[string]int{}
 	for _, t := range tags {
 		nameCount[t.Name]++
@@ -203,15 +223,112 @@ func extractURLTags(htmlText, pageURL string) ([]urlTag, int, bool) {
 			}
 		}
 	}
-	return tags, total, truncated
 }
 
-// probeURLTags 只抓当前页：数图片 + 提取一级标签，不下载图片、不跟随子链接。
-// 走现有 fetch 通道（SSRF 校验、代理、重定向逐跳校验都不绕过）。
+// probeURLTags 只抓当前页（depth=0）：数图片 + 提取本页标签，不下载图片、不跟随子链接。
 func probeURLTags(proxyStr, rawURL string) map[string]any {
+	return probeURLTagsDepth(proxyStr, rawURL, 0)
+}
+
+type probeFetchedPage struct {
+	reqURL   string
+	finalURL string
+	htmlText string
+	isImage  bool
+	jsonImgs int // >=0 表示 JSON API 页的图片数，-1 表示普通 HTML 页
+	err      error
+}
+
+// fetchProbePage 抓一页（走现有 fetch 通道：SSRF 校验、代理、重定向逐跳校验都不绕过，
+// 并受全局抓取信号量限制）。ctx 为提取总超时，单页再封顶 urlTagsPageTimeout。
+func fetchProbePage(ctx context.Context, proxyStr, rawURL string) probeFetchedPage {
+	pg := probeFetchedPage{reqURL: rawURL, jsonImgs: -1}
+	release, semErr := globalFetchSem.acquire(ctx)
+	if semErr != nil {
+		pg.err = semErr
+		return pg
+	}
+	data, ctype, finalURL, err := urlTagsFetchFn(ctx, proxyStr, rawURL, "", urlTagsPageTimeout, 0)
+	release()
+	if finalURL == "" {
+		finalURL = rawURL
+	}
+	pg.finalURL = finalURL
+	if err != nil {
+		pg.err = err
+		return pg
+	}
+	if strings.HasPrefix(ctype, "image/") {
+		pg.isImage = true
+		return pg
+	}
+	trimmed := strings.TrimSpace(string(data))
+	if strings.Contains(ctype, "json") || strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
+		var payload any
+		if json.Unmarshal(data, &payload) == nil {
+			urls, _ := extractJSONImages(payload)
+			pg.jsonImgs = len(urls)
+			return pg
+		}
+	}
+	pg.htmlText = decodeHTML(data, ctype)
+	return pg
+}
+
+// probeFollowLinks 从页面链接里挑可跟进的子链：同域名（与起始页 final host 一致）、
+// http/https、非图片、非账号功能页。分页/导航链接也跟（为到达更深层页面），
+// 它们本身不进标签清单（extractURLTagsRaw 已过滤导航词）。
+func probeFollowLinks(htmlText, pageURL, startHost string) []string {
+	_, links := parsePageImages(htmlText)
+	var out []string
+	for _, href := range links {
+		href = strings.TrimSpace(href)
+		if href == "" || strings.HasPrefix(href, "#") {
+			continue
+		}
+		lower := strings.ToLower(href)
+		if strings.HasPrefix(lower, "javascript:") || strings.HasPrefix(lower, "mailto:") ||
+			strings.HasPrefix(lower, "tel:") || strings.HasPrefix(lower, "data:") {
+			continue
+		}
+		abs := resolveURL(pageURL, href)
+		u, err := url.Parse(abs)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+			continue
+		}
+		if !strings.EqualFold(u.Host, startHost) {
+			continue // 跨域不跟
+		}
+		if imageExts[strings.ToLower(filepath.Ext(u.Path))] {
+			continue
+		}
+		lpath := strings.ToLower(u.Path)
+		navPath := false
+		for _, hint := range navPathHints {
+			if strings.Contains(lpath, hint) {
+				navPath = true
+				break
+			}
+		}
+		if navPath {
+			continue
+		}
+		u.Fragment = ""
+		out = append(out, u.String())
+	}
+	return out
+}
+
+// probeURLTagsDepth 按采集模式提取标签：depth=0 只当前页，1/2/3 跟进对应层数子链，
+// depth<0 所有页面递归跟进同域名子链到叶子（visited 去重防环）。
+// 各页标签按 URL 合并去重（同 URL 计数累加），同名不同 URL 统一加路径区分；
+// 返回上限 urlTagsMaxTags，超限或总超时都置 truncated（超时另置 timeout），
+// 返回已提取部分，不静默。image_count 只数起始页（与旧口径一致）。
+func probeURLTagsDepth(proxyStr, rawURL string, depth int) map[string]any {
 	out := map[string]any{
 		"url": rawURL, "final_url": "", "image_count": 0,
-		"tags": []urlTag{}, "tag_total": 0, "truncated": false, "error": "",
+		"tags": []urlTag{}, "tag_total": 0, "truncated": false, "timeout": false,
+		"pages_fetched": 0, "page_errors": 0, "depth": depth, "error": "",
 	}
 	u := strings.TrimSpace(rawURL)
 	if parsed, err := url.Parse(u); err != nil || parsed.Scheme == "" {
@@ -220,64 +337,160 @@ func probeURLTags(proxyStr, rawURL string) map[string]any {
 		out["error"] = "网址只支持 http/https"
 		return out
 	}
-	release, semErr := globalFetchSem.acquire(context.Background())
-	if semErr != nil {
-		out["error"] = semErr.Error()
-		return out
-	}
-	data, ctype, finalURL, err := fetch(proxyStr, u, "", 20*time.Second, 0)
-	release()
-	if finalURL == "" {
-		finalURL = u
-	}
-	out["final_url"] = finalURL
-	if err != nil {
-		out["error"] = err.Error()
-		return out
-	}
-	if strings.HasPrefix(ctype, "image/") {
-		out["image_count"] = 1
-		return out
-	}
-	trimmed := strings.TrimSpace(string(data))
-	if strings.Contains(ctype, "json") || strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
-		var payload any
-		if json.Unmarshal(data, &payload) == nil {
-			urls, _ := extractJSONImages(payload)
-			out["image_count"] = len(urls)
-			return out
+	ctx, cancel := context.WithTimeout(context.Background(), urlTagsTimeout)
+	defer cancel()
+
+	var merged []urlTag
+	indexByURL := map[string]int{}
+	seenTagURL := map[string]bool{} // 含超上限未收录的，保证 tag_total 按唯一 URL 计
+	tagTotal := 0
+	truncated := false
+	mergeTags := func(pageTags []urlTag, pageTotal int, pageTruncated bool) {
+		if pageTruncated {
+			truncated = true
+		}
+		// pageTotal 含本页超上限部分；唯一计数以 seenTagURL 为准，
+		// 本页被截掉的 URL 无法逐个登记，用差额补进总数（可能与其它页重复，属上限估计）
+		if extra := pageTotal - len(pageTags); extra > 0 {
+			tagTotal += extra
+		}
+		for _, tg := range pageTags {
+			if i, ok := indexByURL[tg.URL]; ok {
+				merged[i].Count += tg.Count
+				continue
+			}
+			if seenTagURL[tg.URL] {
+				continue
+			}
+			seenTagURL[tg.URL] = true
+			tagTotal++
+			if len(merged) >= urlTagsMaxTags {
+				truncated = true
+				continue
+			}
+			indexByURL[tg.URL] = len(merged)
+			merged = append(merged, tg)
 		}
 	}
-	htmlText := decodeHTML(data, ctype)
-	imgs, _ := parsePageImages(htmlText)
-	seen := map[string]bool{}
-	count := 0
-	for _, raw := range imgs {
-		raw = strings.TrimSpace(raw)
-		if raw == "" || strings.HasPrefix(raw, "data:") || strings.HasPrefix(raw, "blob:") {
-			continue
+
+	visitedKey := func(s string) string { return strings.TrimSuffix(s, "/") }
+	visited := map[string]bool{visitedKey(u): true}
+	queue := []string{u}
+	startHost := ""
+	pagesFetched, pageErrors := 0, 0
+	timedOut := false
+	for level := 0; len(queue) > 0; level++ {
+		if depth >= 0 && level > depth {
+			break
 		}
-		abs := resolveURL(finalURL, raw)
-		if !seen[abs] {
-			seen[abs] = true
-			count++
+		if ctx.Err() != nil {
+			timedOut = true
+			break
+		}
+		batch := queue
+		queue = nil
+		// 同层并发抓取，结果按队列顺序合并，保证标签顺序稳定
+		results := make([]probeFetchedPage, len(batch))
+		sem := make(chan struct{}, urlTagsWorkers)
+		var wg sync.WaitGroup
+		for i, pageURL := range batch {
+			wg.Add(1)
+			go func(i int, pageURL string) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				results[i] = fetchProbePage(ctx, proxyStr, pageURL)
+			}(i, pageURL)
+		}
+		wg.Wait()
+		for _, pg := range results {
+			if pg.err != nil {
+				if level == 0 {
+					out["final_url"] = pg.finalURL
+					out["error"] = pg.err.Error()
+					return out
+				}
+				pageErrors++
+				if ctx.Err() != nil {
+					timedOut = true // 子页因总超时被取消：已提取部分照常返回
+				}
+				continue
+			}
+			pagesFetched++
+			visited[visitedKey(pg.finalURL)] = true
+			if level == 0 {
+				out["final_url"] = pg.finalURL
+				if pu, err := url.Parse(pg.finalURL); err == nil {
+					startHost = pu.Host
+				}
+				if pg.isImage {
+					out["image_count"] = 1
+					out["pages_fetched"] = pagesFetched
+					return out
+				}
+				if pg.jsonImgs >= 0 {
+					out["image_count"] = pg.jsonImgs
+					out["pages_fetched"] = pagesFetched
+					return out
+				}
+				imgs, _ := parsePageImages(pg.htmlText)
+				seen := map[string]bool{}
+				count := 0
+				for _, raw := range imgs {
+					raw = strings.TrimSpace(raw)
+					if raw == "" || strings.HasPrefix(raw, "data:") || strings.HasPrefix(raw, "blob:") {
+						continue
+					}
+					abs := resolveURL(pg.finalURL, raw)
+					if !seen[abs] {
+						seen[abs] = true
+						count++
+					}
+				}
+				out["image_count"] = count
+			}
+			if pg.isImage || pg.jsonImgs >= 0 {
+				continue // 子链是图片/JSON 页：无标签可提取，也不继续跟
+			}
+			pageTags, pageTotal, pageTruncated := extractURLTagsRaw(pg.htmlText, pg.finalURL)
+			mergeTags(pageTags, pageTotal, pageTruncated)
+			if depth < 0 || level < depth {
+				for _, link := range probeFollowLinks(pg.htmlText, pg.finalURL, startHost) {
+					if !visited[visitedKey(link)] {
+						visited[visitedKey(link)] = true
+						queue = append(queue, link)
+					}
+				}
+			}
+		}
+		if ctx.Err() != nil && len(queue) > 0 {
+			timedOut = true
+			break
 		}
 	}
-	out["image_count"] = count
-	tags, tagTotal, truncated := extractURLTags(htmlText, finalURL)
-	if tags == nil {
-		tags = []urlTag{}
+	if timedOut {
+		truncated = true
 	}
-	out["tags"] = tags
+	disambiguateTagNames(merged)
+	if merged == nil {
+		merged = []urlTag{}
+	}
+	out["tags"] = merged
 	out["tag_total"] = tagTotal
 	out["truncated"] = truncated
+	out["timeout"] = timedOut
+	out["pages_fetched"] = pagesFetched
+	out["page_errors"] = pageErrors
 	return out
 }
 
 // probeURLTagsFn 可替换的抓取入口（测试注入，避免真实网络）
-var probeURLTagsFn = probeURLTags
+var probeURLTagsFn = probeURLTagsDepth
 
-// handleURLTags POST /api/url-tags {urls:[...], proxy:"__config__"|""}
+// handleURLTags POST /api/url-tags {urls:[...], proxy:"__config__"|"", depth:-1|0|1|2|3, crawl_all:bool}
+// depth 按采集模式：-1/ crawl_all=所有页面递归子链，0=当前页面，1~3=子链层数；
+// 未传 depth 的旧前端保持只抓当前页。
+
 // 鉴权/CSRF/JSON 校验由 handle/handlePOST 统一处理（与其它 api 一致）。
 func handleURLTags(w http.ResponseWriter, body map[string]any) {
 	var rawLines []string
@@ -302,6 +515,12 @@ func handleURLTags(w http.ResponseWriter, body map[string]any) {
 	if len(urls) == 0 {
 		sendJSON(w, map[string]any{"error": "请先填网址"}, 400)
 		return
+	}
+	depth := 0
+	if boolOf(body["crawl_all"]) {
+		depth = -1
+	} else if rawDepth, ok := body["depth"]; ok {
+		depth = normalizeDepth(rawDepth, true)
 	}
 	proxyStr := str(body["proxy"])
 	if proxyStr == "__config__" {
@@ -332,7 +551,7 @@ func handleURLTags(w http.ResponseWriter, body map[string]any) {
 							}
 						}
 					}()
-					results[i] = probeURLTagsFn(proxyStr, u) // 单个超时/失败只记该条 error
+					results[i] = probeURLTagsFn(proxyStr, u, depth) // 单个超时/失败只记该条 error
 				}()
 			}
 		}()

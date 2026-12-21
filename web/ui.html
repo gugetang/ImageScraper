@@ -542,7 +542,7 @@ max-width:380px;width:100%;padding:22px">
 <div id="tagModal">
 <div class="tagModalBox">
 <div class="tagModalHead">
-<h3>全部一级标签</h3>
+<h3>全部标签</h3>
 <span class="tagHint" id="tagModalHint" style="font-size:12px;color:#9aa3ad"></span>
 <button type="button" id="tagModalAllBtn" onclick="selectAllUrlTags(true)">✓ 全选</button>
 <button type="button" class="ghost" id="tagModalNoneBtn" onclick="selectAllUrlTags(false)">全不选</button>
@@ -904,7 +904,7 @@ let tagMode='default'; // 'default' | 'url'
 let urlTagState=null; // {source:[网址],items:[{name,url,isPage,imgCount,linkCount,on}],errors:[],stale:bool}
 function renderTagArea(){
 const isUrlTagMode=tagMode==='url'&&!!urlTagState;
-document.getElementById('tagAreaTitle').textContent=isUrlTagMode?'网址一级标签':'默认关键词';
+document.getElementById('tagAreaTitle').textContent=isUrlTagMode?'网址标签':'默认关键词';
 document.getElementById('defaultTags').style.display=isUrlTagMode?'none':'';
 document.getElementById('urlTags').style.display=isUrlTagMode?'':'none';
 const eb=document.getElementById('extractBtn');
@@ -916,7 +916,7 @@ if(crawlLocked)return;
 if(isAutoUrlBox()){toast('网址框是自动填入的搜索网址，采集直接按关键词+数据源进行；填自己的网址后可提取标签');return}
 const urls=typedUrls();
 if(!urls.length){toast('请先填网址，再提取标签');return}
-if(urlTagState&&!urlTagState.stale&&sameUrlList(urls,urlTagState.source)){
+if(urlTagState&&!urlTagState.stale&&sameUrlList(urls,urlTagState.source)&&urlTagState.mode===document.getElementById('crawlMode').value){
 tagMode='url';setClassifyMode('tag');renderUrlTags();return} // 已提取且网址未改，直接切回标签态不重抓
 await probeUrlTags(urls)}
 const TAG_INLINE=24; // 内联固定显示24个, 超过弹窗展开全部
@@ -945,7 +945,8 @@ function sameUrlList(a,b){return a.length===b.length&&a.every((v,i)=>v===b[i])}
 async function probeUrlTags(urls){
 const btn=document.getElementById('extractBtn');const old=btn.textContent;
 btn.disabled=true;btn.textContent='提取中…';
-const r=await api('/api/url-tags',{urls:urls,
+const mode=document.getElementById('crawlMode').value;
+const r=await api('/api/url-tags',{urls:urls,depth:mode==='all'?-1:+mode,crawl_all:mode==='all',
 proxy:document.getElementById('proxyOn').checked?'__config__':''});
 btn.disabled=false;btn.textContent=old;
 if(!r||r.error||!Array.isArray(r.results)){toast('标签抓取失败：'+((r&&r.error)||'未知错误'));return}
@@ -958,13 +959,14 @@ items.push({name:(multi?mainHostName(host)+' · ':'')+'当前页面',url:res.fin
 isPage:true,imgCount:res.image_count||0,linkCount:1,on:true});
 (res.tags||[]).forEach(t=>items.push({name:(multi?mainHostName(host)+' · ':'')+t.name,url:t.url,
 isPage:false,imgCount:0,linkCount:t.count||1,on:false}));
-if(res.truncated)errors.push(res.url+'：一级标签共 '+(res.tag_total||0)+' 个，超过 1000 只显示前 1000 个');
+if(res.timeout)errors.push(res.url+'：提取超时，已采 '+(res.pages_fetched||0)+' 页、标签共 '+(res.tag_total||0)+' 个，只显示已提取部分');
+else if(res.truncated)errors.push(res.url+'：标签共 '+(res.tag_total||0)+' 个，超过 1000 只显示前 1000 个');
 });
-urlTagState={source:urls.slice(),items:items,errors:errors,stale:false,tagTotal:r.results.reduce((a,x)=>a+(x.tag_total||0),0)};urlTagQuery='';document.getElementById('tagSearch').value='';if(tagModalOpen)closeTagModal();
+urlTagState={source:urls.slice(),mode:mode,items:items,errors:errors,stale:false,tagTotal:r.results.reduce((a,x)=>a+(x.tag_total||0),0)};urlTagQuery='';document.getElementById('tagSearch').value='';if(tagModalOpen)closeTagModal();
 tagMode='url';setClassifyMode('tag');renderUrlTags();
 const tagN=urlTagState.tagTotal||items.filter(i=>!i.isPage).length;
 toast(errors.length&&!items.length?'标签提取失败，看标签区提示':
-'提取完成：发现一级标签 '+tagN+' 个，勾选后点「开始采集」只采选中的')}
+'提取完成：发现标签 '+tagN+' 个，勾选后点「开始采集」只采选中的')}
 function renderUrlTags(){
 const box=document.getElementById('urlTags');if(!box)return;
 if(!urlTagState){if(tagModalOpen)closeTagModal();renderTagArea();return}
@@ -972,7 +974,7 @@ box.classList.toggle('stale',!!urlTagState.stale);
 const sel=urlTagState.items.filter(i=>i.on).length;
 document.getElementById('tagHint').textContent=urlTagState.stale
 ?'网址已改，标签已失效，请重新点「提取标签」'
-:'一级标签 已选 '+sel+' / '+urlTagState.items.length+(urlTagState.tagTotal&&urlTagState.tagTotal>urlTagState.items.length?'（共'+urlTagState.tagTotal+'个）':'');
+:'标签 已选 '+sel+' / '+urlTagState.items.length+(urlTagState.tagTotal&&urlTagState.tagTotal>urlTagState.items.length?'（共'+urlTagState.tagTotal+'个）':'');
 document.getElementById('tagHint').title='当前页面默认选，标签勾选后才采集；一个都不选=只采当前页面';
 document.getElementById('tagChips').innerHTML=urlTagState.items.slice(0,TAG_INLINE)
 .map((it,i)=>tagChipHTML(it,i)).join('')||'<span class="hint">没有标签</span>';
