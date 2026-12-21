@@ -48,9 +48,11 @@ font-size:13px;background:#14161a}
 #tagArea{border:1px dashed #3a3f47;border-radius:10px;padding:8px 10px}
 #tagArea .chips{margin-bottom:2px}
 #urlTags.stale{opacity:.55}
-.urlRow{display:flex;flex-direction:column;gap:8px}
-.urlRow textarea{width:100%;box-sizing:border-box}
-#extractBtn{margin:0;width:100%;white-space:nowrap;padding:9px 16px;font-weight:700;transition:background .15s}
+/* 按钮在网址框后面（右侧原位置），框体 flex 占满剩余宽不被挤压变形；
+   提取进度/当前网址在框体外底部，不进按钮、不拉长按钮 */
+.urlRow{display:flex;flex-direction:row;gap:8px;align-items:stretch}
+.urlRow textarea{flex:1 1 auto;min-width:0;width:auto;box-sizing:border-box}
+#extractBtn{margin:0;flex:0 0 auto;width:auto;white-space:nowrap;padding:9px 16px;font-weight:700;transition:background .15s}
 #extractBtn.extracting{background:#e67e22}
 #extractBtn.paused{background:#2ecc71}
 #extractProgress{display:none;margin:4px 0 0;word-break:break-all}
@@ -373,10 +375,10 @@ label{margin:6px 0 2px}
     </div>
     <div class="urlRow">
       <textarea id="url" rows="2" placeholder="https://example.com/gallery（每行一个，可多个）"></textarea>
-      <div id="extractProgress" class="hint"></div>
-      <div id="extractCurrent" class="hint" style="display:none;margin:4px 0 0;word-break:break-all"></div>
       <button type="button" id="extractBtn" onclick="extractTags()">提取标签</button>
     </div>
+    <div id="extractProgress" class="hint"></div>
+    <div id="extractCurrent" class="hint" style="display:none;margin:4px 0 0;word-break:break-all"></div>
     <div class="hint" style="margin:4px 0 0">勾选关键词/数据源自动填入搜索网址（采集仍按关键词+数据源）；手填网址后不再自动覆盖，点「提取标签」可按标签采集</div>
     <div id="urlStatus"></div>
     <div class="sec">图片设置</div>
@@ -939,22 +941,46 @@ proxy:document.getElementById('proxyOn').checked?'__config__':'',
 // ---- 标签区双态：默认关键词(内置预设) / 网址一级标签(提取后切换显示同一区域) ----
 // 路径1 添加网址→提取标签→采集: 只采选中标签链接; 路径2 不提取: 网址+默认关键词照常采集
 let tagMode='default'; // 'default' | 'url'
-let extractJob=null; // {id,paused} 提取中点按钮=暂停/继续
+// 提取状态按任务标签隔离：每个默认页/任务页各一份 job（进度/当前网址/暂停态），
+// 切到别的标签只显示那个标签自己的提取状态，互不串扰；多标签可同时提取。
+const extractJobs=new Map(); // tabKey -> {id,paused,starting,progress,current,urls}
+const extractResults=new Map(); // 任务页提取结果（默认页结果存各自快照，任务页无快照存这里）
+function extractTabKey(){return selectedTaskId?'task:'+selectedTaskId:'page:'+activePageId}
+function currentExtractJob(){return extractJobs.get(extractTabKey())||null}
+function extractOriginExists(tabKey){
+if(tabKey===extractTabKey())return true;
+if(tabKey.startsWith('page:'))return defaultPages.some(pg=>'page:'+pg.id===tabKey);
+return lastTasks.some(t=>'task:'+t.id===tabKey)}
+// 只把当前标签的提取状态画到按钮/进度行；别的标签的进度不写进当前 DOM
+function syncExtractUI(){
+const job=currentExtractJob();
+const progEl=document.getElementById('extractProgress');
+if(progEl){progEl.style.display=job&&job.progress?'':'none';progEl.textContent=job?(job.progress||''):''}
+const curEl=document.getElementById('extractCurrent');
+if(curEl){curEl.style.display=job&&job.current?'':'none';curEl.textContent=job&&job.current?'正在提取：'+job.current:''}
+const btn=document.getElementById('extractBtn');if(!btn)return;
+btn.classList.toggle('extracting',!!job&&!job.paused);
+btn.classList.toggle('paused',!!job&&job.paused);
+if(job){btn.disabled=!!job.starting;btn.textContent=job.starting?'提取标签':(job.paused?'继续提取':'暂停提取')}
+else{btn.disabled=!!crawlLocked;
+btn.textContent=tagMode==='url'&&urlTagState&&urlTagState.stale?'重新提取':'提取标签'}}
 let urlTagState=null; // {source:[网址],items:[{name,url,isPage,imgCount,linkCount,on}],errors:[],stale:bool}
 function renderTagArea(){
 const isUrlTagMode=tagMode==='url'&&!!urlTagState;
 document.getElementById('tagAreaTitle').textContent=isUrlTagMode?'网址标签':'默认关键词';
 document.getElementById('defaultTags').style.display=isUrlTagMode?'none':'';
 document.getElementById('urlTags').style.display=isUrlTagMode?'':'none';
-const eb=document.getElementById('extractBtn');
-if(eb&&!eb.disabled&&!extractJob)eb.textContent=isUrlTagMode?(urlTagState.stale?'重新提取':'提取标签'):'提取标签'}
-function backToDefaultTags(){tagMode='default';syncCrawlModeLock();if(tagModalOpen)closeTagModal();setClassifyMode('keyword');renderTagArea();
+syncExtractUI()}
+function backToDefaultTags(){tagMode='default';extractResults.delete(extractTabKey());
+syncCrawlModeLock();if(tagModalOpen)closeTagModal();setClassifyMode('keyword');renderTagArea();
 toast('已切回默认关键词，采集按默认关键词+网址进行')}
 async function extractTags(){
-if(extractJob){ // 提取中：点击变色暂停，再点继续
-const wantPaused=!extractJob.paused;
-const r=await api('/api/url-tags/pause',{job_id:extractJob.id,paused:wantPaused});
-if(r&&!r.error){extractJob.paused=!!r.paused;syncExtractBtn()}
+const job=currentExtractJob();
+if(job){ // 本标签提取中：点击变色暂停，再点继续（只作用于本标签的 job）
+if(job.starting||!job.id)return;
+const wantPaused=!job.paused;
+const r=await api('/api/url-tags/pause',{job_id:job.id,paused:wantPaused});
+if(r&&!r.error){job.paused=!!r.paused;syncExtractUI()}
 else toast('暂停/继续失败：'+((r&&r.error)||'未知错误'));
 return}
 if(crawlLocked)return;
@@ -1138,25 +1164,39 @@ return '<div class="treeLayout"><div class="treeLeft">'
 +'</div><div class="treeRight">'+treeRightHTML(q)+'</div></div>'}
 function typedUrls(){return document.getElementById('url').value.split('\n').map(x=>x.trim()).filter(Boolean)}
 function sameUrlList(a,b){return a.length===b.length&&a.every((v,i)=>v===b[i])}
-function syncExtractBtn(){
-const btn=document.getElementById('extractBtn');if(!btn)return;
-btn.classList.toggle('extracting',!!extractJob&&!extractJob.paused);
-btn.classList.toggle('paused',!!extractJob&&extractJob.paused);
-if(extractJob){btn.disabled=false;btn.textContent=extractJob.paused?'继续提取':'暂停提取'}}
+// 提取结果只写回发起它的标签：还在该标签就直接显示，已切走就存进原标签
+// 快照/结果表，切回去才显示；原标签已关闭则丢弃，绝不覆盖当前标签。
+function applyExtractResult(tabKey,state){
+if(tabKey===extractTabKey()){
+urlTagState=state;tagMode='url';
+if(tabKey.startsWith('task:'))extractResults.set(tabKey,state);
+if(!state.stale)setClassifyMode('tag');
+urlTagQuery='';document.getElementById('tagSearch').value='';
+if(tagModalOpen)closeTagModal();
+renderUrlTags();saveActivePage();return true}
+if(tabKey.startsWith('page:')){
+const pg=defaultPages.find(x=>'page:'+x.id===tabKey);
+if(!pg||!pg.snap)return false;
+pg.snap.urlTagState=JSON.parse(JSON.stringify(state));
+pg.snap.tagMode='url';
+if(!state.stale)pg.snap.classifyMode='tag';
+persistPages();return true}
+if(!extractOriginExists(tabKey))return false;
+extractResults.set(tabKey,state);return true}
 async function probeUrlTags(urls){
-const btn=document.getElementById('extractBtn');const old=btn.textContent;
-const progEl=document.getElementById('extractProgress');
-const showProgress=t=>{if(progEl){progEl.style.display=t?'':'none';progEl.textContent=t||''}};
-btn.disabled=true;showProgress('提取中…');
-const curEl=document.getElementById('extractCurrent');
-const showCurrent=u=>{if(curEl){curEl.style.display=u?'':'none';curEl.textContent=u?'正在提取：'+u:''}};
-showCurrent(urls[0]||'');
+const tabKey=extractTabKey(); // 记住发起提取的标签，后续进度/结果都归它
+const isCurrent=()=>extractTabKey()===tabKey;
+let originHost='';try{originHost=mainHostName(new URL(urls[0]).host)}catch(e){}
+const awayPrefix=()=>isCurrent()?'':(originHost?originHost+' ':'');
+saveActivePage(); // 先存本页快照，提取中切走后结果能写回原标签
+const job={id:null,paused:false,starting:true,progress:'提取中…',current:urls[0]||'',urls:urls.slice()};
+extractJobs.set(tabKey,job);syncExtractUI();
 const mode=normalizeCrawlModeValue(document.getElementById('crawlMode').value);
 // 异步提取+轮询进度：子链不限深度递归提取是长任务，同步请求会被反向代理超时 504 掐断
 let r=await api('/api/url-tags',{urls:urls,depth:mode==='0'?0:-1,crawl_all:mode==='sublink',async:true,
 proxy:'__auto__'}); // 默认直连，限流自动切设置代理
 if(r&&r.job_id&&!Array.isArray(r.results)){
-extractJob={id:r.job_id,paused:false};syncExtractBtn();
+job.id=r.job_id;job.starting=false;if(isCurrent())syncExtractUI();
 let fails=0;
 while(true){
 await new Promise(res=>setTimeout(res,500));
@@ -1164,10 +1204,14 @@ const s=await api('/api/url-tags/status',{job_id:r.job_id});
 if(!s||s.error){if(++fails>=5){r=s;break}continue}
 fails=0;
 if(s.status==='done'){r=s;break}
-if(extractJob&&typeof s.paused==='boolean'&&extractJob.paused!==s.paused){extractJob.paused=s.paused;syncExtractBtn()}
-showProgress((s.paused?'已暂停 · ':'提取中… ')+'第'+(s.round||1)+'轮 · 已采 '+(s.pages_fetched||0)+' 页 · 标签 '+(s.tag_total||0)+' 个');if(s.current_url)showCurrent(s.current_url)}}
-extractJob=null;syncExtractBtn();btn.disabled=false;btn.textContent=old;showCurrent('');showProgress('');
-if(!r||r.error||!Array.isArray(r.results)){toast('标签抓取失败：'+((r&&r.error)||'未知错误'));return}
+if(typeof s.paused==='boolean')job.paused=s.paused;
+job.progress=(s.paused?'已暂停 · ':'提取中… ')+'第'+(s.round||1)+'轮 · 已采 '+(s.pages_fetched||0)+' 页 · 标签 '+(s.tag_total||0)+' 个';
+if(s.current_url)job.current=s.current_url;
+if(isCurrent())syncExtractUI()}} // 不在原标签时只更新它自己的 job，不动当前页面
+if(extractJobs.get(tabKey)===job)extractJobs.delete(tabKey);
+if(isCurrent())syncExtractUI();
+if(!extractOriginExists(tabKey))return; // 原标签已关闭，结果丢弃不串到别的标签
+if(!r||r.error||!Array.isArray(r.results)){toast(awayPrefix()+'标签抓取失败：'+((r&&r.error)||'未知错误'));return}
 const items=[],errors=[],trees=[];
 r.results.forEach(res=>{
 if(res.error){errors.push(res.url+'：'+res.error);return}
@@ -1182,17 +1226,23 @@ if(res.timeout)errors.push(res.url+'：提取超时，已采 '+(res.pages_fetche
 else if(res.truncated)errors.push(res.url+'：标签共 '+(res.tag_total||0)+' 个，提取被截断，只显示已提取部分');
 if(res.page_errors)errors.push(res.url+'：已采 '+(res.pages_fetched||0)+' 页，'+res.page_errors+' 页抓取失败（失败页下的标签未提取到，原因见服务端日志）');
 });
-urlTagState={source:urls.slice(),mode:mode,items:items,tree:initTreeNodes(trees,0),focusId:trees.length?trees[0]._id:null,errors:errors,stale:false,tagTotal:r.results.reduce((a,x)=>a+(x.tag_total||0),0)};urlTagQuery='';document.getElementById('tagSearch').value='';if(tagModalOpen)closeTagModal();
-tagMode='url';setClassifyMode('tag');renderUrlTags();
-const tagN=urlTagState.tagTotal||items.filter(i=>!i.isPage).length;
+// 提取期间原标签网址被改过，结果标失效，不冒充当前网址的标签
+let stale=false;
+if(isCurrent())stale=!sameUrlList(typedUrls(),urls);
+else if(tabKey.startsWith('page:')){const pg=defaultPages.find(x=>'page:'+x.id===tabKey);
+const savedUrls=pg&&pg.snap&&pg.snap.fields?String(pg.snap.fields.url||'').split('\n').map(x=>x.trim()).filter(Boolean):[];
+stale=!sameUrlList(savedUrls,urls)}
+const state={source:urls.slice(),mode:mode,items:items,tree:initTreeNodes(trees,0),focusId:trees.length?trees[0]._id:null,errors:errors,stale:stale,tagTotal:r.results.reduce((a,x)=>a+(x.tag_total||0),0)};
+if(!applyExtractResult(tabKey,state))return;
+const tagN=state.tagTotal||items.filter(i=>!i.isPage).length;
 const pagesN=r.results.reduce((a,x)=>a+(x.pages_fetched||0),0);
 const pageErrN=r.results.reduce((a,x)=>a+(x.page_errors||0),0);
 const diagN=k=>r.results.reduce((a,x)=>a+((x.diag||{})[k]||0),0);
 const diagSample=(r.results.find(x=>(x.diag_samples||[]).length)||{diag_samples:[]}).diag_samples[0];
 const diagLinks=((diagSample&&diagSample.links)||[]).slice(0,10).map(l=>l.href+'['+l.reason+']').join(' ');
 const diagTxt='（入队'+diagN('enqueued')+'，跳过已访'+diagN('visited_skip')+'/分页'+diagN('pagination_skip')+'/首页图集'+diagN('home_album_skip')+'，重定向'+diagN('redirected')+'，无新标签页'+diagN('zero_new_tag_pages')+'，同首页标题'+diagN('same_title_as_home_pages')+'页/同首页内容'+diagN('same_content_as_home_pages')+'页'+(diagN('bypass_attempts')?'，限流'+diagN('rate_limited_pages')+'页，换出口重试'+diagN('bypass_attempts')+'次（换代理/直连'+diagN('exit_rotations')+'次）/成功'+diagN('bypass_success')+'次'+((r.results.find(x=>x.fetch_strategy)||{}).fetch_strategy?'（现用'+(r.results.find(x=>x.fetch_strategy)||{}).fetch_strategy+'）':''):'')+'，子页HTML共'+Math.round(diagN('html_bytes')/1024)+'KB'+(diagSample?'，无新标签样本 '+diagSample.html_bytes+'B《'+(diagSample.title||'无标题')+'》'+(diagSample.title_same_as_home?'标题同首页':'标题不同于首页')+'，图片'+(diagSample.image_count||0)+'张/首页'+(diagSample.home_image_count||0)+'张，链接'+(diagSample.link_count||0)+'个，脚本'+(diagSample.script_count||0)+'个/内嵌链接'+(diagSample.embedded_links||0)+'个':'')+(diagLinks?'，样本链接 '+diagLinks:'')+'）';
-toast(errors.length&&!items.length?'标签提取失败，看标签区提示':
-'提取完成：共 '+Math.max(...r.results.map(x=>x.rounds||1))+' 轮，已采 '+pagesN+' 页'+(pageErrN?'，失败 '+pageErrN+' 页':'')+'，发现标签 '+tagN+' 个'+diagTxt+'，勾选后点「开始采集」只采选中的')}
+toast(awayPrefix()+(errors.length&&!items.length?'标签提取失败，看标签区提示':
+'提取完成：共 '+Math.max(...r.results.map(x=>x.rounds||1))+' 轮，已采 '+pagesN+' 页'+(pageErrN?'，失败 '+pageErrN+' 页':'')+'，发现标签 '+tagN+' 个'+diagTxt+(isCurrent()?'，勾选后点「开始采集」只采选中的':'，切回该标签查看')))}
 function renderUrlTags(){
 syncCrawlModeLock();
 const box=document.getElementById('urlTags');if(!box)return;
@@ -1385,6 +1435,7 @@ if(!confirm(closeTabConfirmText(t)))return;
 const r=await api('/api/task-control',{id,action:'delete'});
 if(!r.ok){toast('关闭失败：'+(r.error||''));return}
 closedTabs.add(id);saveClosedTabs();
+extractJobs.delete('task:'+id);extractResults.delete('task:'+id);
 lastTasks=lastTasks.filter(x=>x.id!==id);
 if(selectedTaskId===id){selectedTaskId=null;editingTaskId=null;
 ensureDefaultPage();const pg=defaultPages.find(x=>x.id===activePageId);if(pg&&pg.snap)applySnapshot(pg.snap);else clearDefaultForm()}
@@ -1432,6 +1483,7 @@ function ensureDefaultPage(){if(!defaultPages.length){
 defaultPages=[{id:++pageSeq,snap:null}];activePageId=defaultPages[0].id;persistPages()}
 if(!defaultPages.find(x=>x.id===activePageId))activePageId=defaultPages[0].id}
 function removeActiveDefaultPage(){if(!activePageId)return;
+extractJobs.delete('page:'+activePageId);
 defaultPages=defaultPages.filter(x=>x.id!==activePageId);
 activePageId=defaultPages.length?defaultPages[0].id:null;persistPages()}
 async function selectDefaultPage(id){saveActivePage();
@@ -1443,6 +1495,7 @@ loadTasks();loadFiles()}
 async function closeDefaultPage(id,ev){ev.stopPropagation();
 const idx=defaultPages.findIndex(x=>x.id===id);if(idx<0)return;
 const wasActive=!selectedTaskId&&activePageId===id;
+extractJobs.delete('page:'+id);
 defaultPages.splice(idx,1);
 if(!defaultPages.length){defaultPages=[{id:++pageSeq,snap:null}]}
 if(activePageId===id)activePageId=defaultPages[Math.min(idx,defaultPages.length-1)].id;
@@ -1493,6 +1546,7 @@ await selectDefaultPage(activePageId);return}
 saveActivePage();selectedTaskId=id;editingTaskId=null;
 const t=lastTasks.find(x=>x.id===id);
 if(t)fillFormFromBody(t.body||{});
+syncExtractUI(); // 切标签只显示该标签自己的提取状态
 loadTasks();loadFiles()}
 async function modifySelected(){if(!selectedTaskId)return;
 await editTask(selectedTaskId,false)}
@@ -1510,7 +1564,8 @@ deleteTask(selectedTaskId)}
 async function deleteTask(id){
 const r=await api('/api/task-control',{id,action:'delete'});
 toast(r.ok?'任务已删除':'失败：'+(r.error||''));
-if(selectedTaskId===id)selectedTaskId=null;loadTasks();loadFiles()}
+if(r.ok){extractJobs.delete('task:'+id);extractResults.delete('task:'+id)}
+if(selectedTaskId===id)selectedTaskId=null;syncExtractUI();loadTasks();loadFiles()}
 async function loadTasks(){const all=await api('/api/tasks');
 if(!Array.isArray(all))return;lastTasks=all;
 const tasks=all.filter(t=>!(t.body&&t.body.test_only));
@@ -1609,6 +1664,12 @@ tagMode='url';
 urlTagQuery='';document.getElementById('tagSearch').value='';if(tagModalOpen)closeTagModal();renderUrlTags();
 document.getElementById('tagHint').textContent='该任务已选标签（网址框为实际采集清单，可取消勾选）；改网址后重新点「提取标签」可重选';
 }else{urlTagState=null;tagMode='default';renderUrlTags()}
+// 本任务标签自己提取的结果切回时恢复，不串到别的标签
+const savedExtract=selectedTaskId?extractResults.get('task:'+selectedTaskId):null;
+if(savedExtract){urlTagState=savedExtract;tagMode='url';
+savedExtract.stale=!sameUrlList(typedUrls(),savedExtract.source||[]);
+if(!savedExtract.stale){classifyMode='tag';renderClassifyMode()}
+urlTagQuery='';document.getElementById('tagSearch').value='';renderUrlTags()}
 restoreAutoUrlMarker()}
 async function editTask(id,scroll=true){
 const t=lastTasks.find(x=>x.id===id);if(!t)return;
@@ -1638,7 +1699,8 @@ const restartBody=Object.assign({},t.body||{});
 if(t.status!=='cleared'&&await confirmClearHashes(restartBody.urls||[]))restartBody.clear_hashes=true;
 const r=await api('/api/crawl',restartBody);
 if(r.ok){await api('/api/task-control',{id:t.id,action:'delete'});
-selectedTaskId=r.task_id||null;editingTaskId=null;unhideTab(selectedTaskId)}
+extractJobs.delete('task:'+t.id);extractResults.delete('task:'+t.id);
+selectedTaskId=r.task_id||null;editingTaskId=null;unhideTab(selectedTaskId);syncExtractUI()}
 toast(r.ok?'已开始采集':'失败：'+(r.error||''));loadTasks();loadFiles()}
 const togglePauseLatest=toggleStartPause;
 async function taskControl(id,action){

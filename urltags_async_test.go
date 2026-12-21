@@ -235,3 +235,42 @@ func TestURLTagsAsyncPauseResume(t *testing.T) {
 		t.Fatalf("不存在的 job 暂停应 404，实际 %d", prec.Code)
 	}
 }
+
+// 提取状态按任务标签隔离：xiutaku 提取中切到 magnific 标签，不能显示
+// xiutaku 的进度/暂停按钮；进度只归发起标签，结果写回原标签快照。
+// 布局：按钮在网址框后面（右侧），提取进度在框体外底部。
+func TestExtractStatePerTabIsolationUI(t *testing.T) {
+	for _, want := range []string{
+		"const extractJobs=new Map()", // 每标签一份 job，非全局单例
+		"function extractTabKey()",    // 默认页 page:id / 任务页 task:id
+		"selectedTaskId?'task:'+selectedTaskId:'page:'+activePageId",
+		"const job=currentExtractJob()", // 暂停/继续只作用于当前标签
+		"const tabKey=extractTabKey()",  // 发起时记住原标签
+		"extractJobs.set(tabKey,job)",
+		"if(isCurrent())syncExtractUI()",                        // 轮询进度不在原标签时不写当前 DOM
+		"pg.snap.urlTagState=JSON.parse(JSON.stringify(state))", // 结果写回原标签快照
+		"if(!extractOriginExists(tabKey))return",                // 原标签已关闭结果丢弃不串扰
+		"extractJobs.delete('page:'+id)",                        // 关默认页清理其提取状态
+		"extractJobs.delete('task:'+id)",                        // 关任务标签清理其提取状态
+		".urlRow{display:flex;flex-direction:row",               // 按钮回框体后面
+		"#extractBtn{margin:0;flex:0 0 auto;width:auto",
+	} {
+		if !strings.Contains(uiHTML, want) {
+			t.Fatalf("ui.html 缺少提取隔离逻辑: %s", want)
+		}
+	}
+	if strings.Contains(uiHTML, "let extractJob=null") || strings.Contains(uiHTML, "syncExtractBtn") {
+		t.Fatal("不应再有全局单例 extractJob（会串到别的标签）")
+	}
+	// 顺序：网址框 -> 提取按钮（框后）-> 框体外底部进度/当前网址
+	urlAt := strings.Index(uiHTML, `id="url"`)
+	btnAt := strings.Index(uiHTML, `id="extractBtn"`)
+	progAt := strings.Index(uiHTML, `id="extractProgress"`)
+	curAt := strings.Index(uiHTML, `id="extractCurrent"`)
+	if !(urlAt >= 0 && urlAt < btnAt && btnAt < progAt && progAt < curAt) {
+		t.Fatalf("布局顺序应为网址框/按钮/进度/当前网址: %d %d %d %d", urlAt, btnAt, progAt, curAt)
+	}
+	if strings.Contains(uiHTML, "#extractBtn{margin:0;width:100%") {
+		t.Fatal("提取按钮不应再整行宽（应在框体后面）")
+	}
+}
