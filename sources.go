@@ -51,6 +51,71 @@ func sourceEnabled(sources []string, key string) bool {
 	return false
 }
 
+// normalizeDepth 解析采集模式 depth：-1=所有页面，0=当前页面，N=当前页面+子链N（最多 N+1 页）。
+// 缺失/非法默认 -1（所有页面）；旧值 0/1/2/3 直接对应；上限封顶 10。
+func normalizeDepth(v any, present bool) int {
+	if !present || v == nil {
+		return -1
+	}
+	var f float64
+	switch n := v.(type) {
+	case float64:
+		f = n
+	case int:
+		f = float64(n)
+	case int64:
+		f = float64(n)
+	case json.Number:
+		parsed, err := n.Float64()
+		if err != nil {
+			return -1
+		}
+		f = parsed
+	case string:
+		parsed, err := strconv.ParseFloat(strings.TrimSpace(n), 64)
+		if err != nil {
+			return -1
+		}
+		f = parsed
+	default:
+		return -1
+	}
+	if f != float64(int(f)) {
+		return -1
+	}
+	d := int(f)
+	if d < -1 {
+		return -1
+	}
+	if d > 10 {
+		return 10
+	}
+	return d
+}
+
+// depthPageLimit 采集模式对应的翻页上限：所有页面用数据源自身上限，
+// 当前页面只采第 1 页，当前页面+子链N 最多采 N+1 页。
+func depthPageLimit(depth, def int) int {
+	if depth < 0 {
+		return def
+	}
+	if limit := depth + 1; limit < def {
+		return limit
+	}
+	return def
+}
+
+func depthModeName(depth int) string {
+	switch {
+	case depth < 0:
+		return "所有页面"
+	case depth == 0:
+		return "当前页面"
+	default:
+		return fmt.Sprintf("当前页面+子链%d", depth)
+	}
+}
+
 // presetQuery 预设分类给通用搜索引擎用的搜索词：优先 Query，其次 Q
 func presetQuery(preset *Category, keyword string) string {
 	if keyword != "" {
@@ -134,7 +199,7 @@ func bingBlocked(htmlText string) bool {
 	return false
 }
 
-func bingImages(task *Task, preset *Category, keyword string, count, minSizeKB int, log func(string), tiers map[int]bool, onFound foundFunc) ([]imgItem, error) {
+func bingImages(task *Task, preset *Category, keyword string, count, minSizeKB, depth int, log func(string), tiers map[int]bool, onFound foundFunc) ([]imgItem, error) {
 	q := presetQuery(preset, keyword)
 	if q == "" {
 		return nil, fmt.Errorf("无搜索词")
@@ -145,6 +210,7 @@ func bingImages(task *Task, preset *Category, keyword string, count, minSizeKB i
 	if count > 500 {
 		maxPage = 200
 	}
+	maxPage = depthPageLimit(depth, maxPage)
 	const pageSize = 35
 	for page := 0; len(results) < count && page < maxPage; page++ {
 		if task != nil && task.isCancelled() {
@@ -279,7 +345,7 @@ func googleBlocked(htmlText string) bool {
 	return false
 }
 
-func googleImages(task *Task, preset *Category, keyword string, count, minSizeKB int, log func(string), tiers map[int]bool, onFound foundFunc) ([]imgItem, error) {
+func googleImages(task *Task, preset *Category, keyword string, count, minSizeKB, depth int, log func(string), tiers map[int]bool, onFound foundFunc) ([]imgItem, error) {
 	q := presetQuery(preset, keyword)
 	if q == "" {
 		return nil, fmt.Errorf("无搜索词")
@@ -290,6 +356,7 @@ func googleImages(task *Task, preset *Category, keyword string, count, minSizeKB
 	if count > 500 {
 		maxPage = 50
 	}
+	maxPage = depthPageLimit(depth, maxPage)
 	for page := 0; len(results) < count && page < maxPage; page++ {
 		if task != nil && task.isCancelled() {
 			return results, nil

@@ -108,7 +108,7 @@ func TestCollectFromCategorySourceFilter(t *testing.T) {
 		return []byte(`{"query":{"pages":{}}}`), "application/json", rawURL, nil
 	}
 	log := func(string) {}
-	collectFromCategory(nil, nil, "cat", "", 5, 0, log, nil, nil, []string{"wikimedia"})
+	collectFromCategory(nil, nil, "cat", "", 5, 0, -1, log, nil, nil, []string{"wikimedia"})
 	if len(requested) != 1 || !strings.Contains(requested[0], "commons.wikimedia.org") {
 		t.Errorf("只选 wikimedia 应只请求它, got %v", requested)
 	}
@@ -122,7 +122,7 @@ func TestCollectFromCategorySourceFilter(t *testing.T) {
 		}
 		return []byte(`{}`), "application/json", rawURL, nil
 	}
-	results := collectFromCategory(nil, nil, "cat", "", 2, 0, log, nil, nil, nil)
+	results := collectFromCategory(nil, nil, "cat", "", 2, 0, -1, log, nil, nil, nil)
 	if len(results) != 2 || len(requested) != 1 || !strings.Contains(requested[0], "bing.com") {
 		t.Errorf("全部源应 Bing 先行且够数即停, results=%d requested=%v", len(results), requested)
 	}
@@ -143,5 +143,63 @@ func TestBuildCrawlOptsSources(t *testing.T) {
 	opts2, _, _ := buildCrawlOpts(map[string]any{"keyword": "cat"})
 	if opts2.Sources != nil {
 		t.Errorf("旧任务无 sources 应为 nil=全部, got %v", opts2.Sources)
+	}
+}
+
+// 采集模式 depth：解析、翻页上限、模式名；重试次数缺失默认 0
+func TestDepthMode(t *testing.T) {
+	cases := []struct {
+		body map[string]any
+		want int
+	}{
+		{map[string]any{"categories": []any{"scenery"}}, -1}, // 缺失=所有页面
+		{map[string]any{"categories": []any{"scenery"}, "depth": float64(-1)}, -1},
+		{map[string]any{"categories": []any{"scenery"}, "depth": float64(0)}, 0},
+		{map[string]any{"categories": []any{"scenery"}, "depth": float64(3)}, 3},
+		{map[string]any{"categories": []any{"scenery"}, "depth": float64(99)}, 10}, // 封顶
+		{map[string]any{"categories": []any{"scenery"}, "depth": "bogus"}, -1},     // 非法=所有页面
+		{map[string]any{"categories": []any{"scenery"}, "depth": float64(-5)}, -1},
+	}
+	for i, c := range cases {
+		opts, _, errStr := buildCrawlOpts(c.body)
+		if errStr != "" {
+			t.Fatalf("case %d: %s", i, errStr)
+		}
+		if opts.Depth != c.want {
+			t.Errorf("case %d depth=%d want %d", i, opts.Depth, c.want)
+		}
+		if opts.RetryCount != 0 {
+			t.Errorf("case %d retry_count 缺失应默认 0, got %d", i, opts.RetryCount)
+		}
+	}
+	if depthPageLimit(-1, 20) != 20 || depthPageLimit(0, 20) != 1 ||
+		depthPageLimit(1, 20) != 2 || depthPageLimit(3, 20) != 4 ||
+		depthPageLimit(10, 5) != 5 {
+		t.Error("depthPageLimit 逻辑错误")
+	}
+	if depthModeName(-1) != "所有页面" || depthModeName(0) != "当前页面" ||
+		depthModeName(2) != "当前页面+子链2" {
+		t.Error("depthModeName 错误")
+	}
+}
+
+// 当前页面模式只翻 1 页；+子链1 最多 2 页（每词数量未凑够也停）
+func TestCollectDepthPageLimit(t *testing.T) {
+	old := taskFetchFn
+	defer func() { taskFetchFn = old }()
+	var requested []string
+	taskFetchFn = func(task *Task, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+		requested = append(requested, rawURL)
+		return []byte(bingFixture), "text/html", rawURL, nil
+	}
+	log := func(string) {}
+	collectFromCategory(nil, nil, "cat", "", 100, 0, 0, log, nil, nil, []string{"bing"})
+	if len(requested) != 1 {
+		t.Errorf("当前页面应只请求 1 页, got %d %v", len(requested), requested)
+	}
+	requested = nil
+	collectFromCategory(nil, nil, "cat", "", 100, 0, 1, log, nil, nil, []string{"bing"})
+	if len(requested) != 2 {
+		t.Errorf("当前页面+子链1 应最多请求 2 页, got %d %v", len(requested), requested)
 	}
 }

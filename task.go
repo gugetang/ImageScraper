@@ -1825,7 +1825,7 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 			task.log(fmt.Sprintf("新增分类「%s」搜索中…", preset.Name))
 			p := preset
 			sub := cleanTagRe.ReplaceAllString(preset.Name, "_")
-			for _, it := range collectFromCategory(task, &p, "", newOpts.Sorting, count, newOpts.MinSizeKB, task.log, newOpts.Tiers, task.foundCallback(false, nil, sub), newOpts.Sources) {
+			for _, it := range collectFromCategory(task, &p, "", newOpts.Sorting, count, newOpts.MinSizeKB, newOpts.Depth, task.log, newOpts.Tiers, task.foundCallback(false, nil, sub), newOpts.Sources) {
 				seenMu.Lock()
 				if !seenURLs[it.URL] {
 					seenURLs[it.URL] = true
@@ -1840,7 +1840,7 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 			setCurrent(fmt.Sprintf("关键词「%s」正在采集中", newOpts.Keyword))
 			task.log(fmt.Sprintf("新增关键词「%s」搜索中…", newOpts.Keyword))
 			kwSub := cleanTagRe.ReplaceAllString(newOpts.Keyword, "_")
-			for _, it := range collectFromCategory(task, nil, newOpts.Keyword, newOpts.Sorting, count, newOpts.MinSizeKB, task.log, newOpts.Tiers, task.foundCallback(false, nil, kwSub), newOpts.Sources) {
+			for _, it := range collectFromCategory(task, nil, newOpts.Keyword, newOpts.Sorting, count, newOpts.MinSizeKB, newOpts.Depth, task.log, newOpts.Tiers, task.foundCallback(false, nil, kwSub), newOpts.Sources) {
 				seenMu.Lock()
 				if !seenURLs[it.URL] {
 					seenURLs[it.URL] = true
@@ -1874,7 +1874,7 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 			} else {
 				maxPages := 50
 				depth := newOpts.Depth
-				if newOpts.CrawlAll {
+				if newOpts.CrawlAll || depth < 0 {
 					depth, maxPages = 999, 2000
 				}
 				found = collectFromURL(pageURL, depth, maxPages, task.log, task, forcedSub, onFound)
@@ -1939,7 +1939,7 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 			first = &presets[0]
 		}
 		kwSub := cleanTagRe.ReplaceAllString(opts.Keyword, "_")
-		addFound(collectFromCategory(task, first, opts.Keyword, opts.Sorting, count, opts.MinSizeKB, task.log, opts.Tiers, task.foundCallback(false, nil, kwSub), opts.Sources), kwSub, true)
+		addFound(collectFromCategory(task, first, opts.Keyword, opts.Sorting, count, opts.MinSizeKB, opts.Depth, task.log, opts.Tiers, task.foundCallback(false, nil, kwSub), opts.Sources), kwSub, true)
 		if !task.isCancelled() {
 			task.markSourceDone("keyword")
 			saveTasks()
@@ -1961,7 +1961,7 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 			task.waitIfPaused()
 			setCurrent(fmt.Sprintf("分类「%s」正在采集中", preset.Name))
 			task.log(fmt.Sprintf("分类「%s」搜索中…", preset.Name))
-			addFound(collectFromCategory(task, &preset, "", opts.Sorting, count, opts.MinSizeKB, task.log, opts.Tiers, task.foundCallback(false, nil, cleanTagRe.ReplaceAllString(preset.Name, "_")), opts.Sources), cleanTagRe.ReplaceAllString(preset.Name, "_"), true)
+			addFound(collectFromCategory(task, &preset, "", opts.Sorting, count, opts.MinSizeKB, opts.Depth, task.log, opts.Tiers, task.foundCallback(false, nil, cleanTagRe.ReplaceAllString(preset.Name, "_")), opts.Sources), cleanTagRe.ReplaceAllString(preset.Name, "_"), true)
 			if !task.isCancelled() {
 				task.markSourceDone("cat:" + preset.Key)
 				saveTasks()
@@ -2013,9 +2013,11 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 				task.log(fmt.Sprintf("veil API 采集 %s（抽 %d 套）", pageURL, n))
 			}
 			found = collectVeilAPI(pageURL, n, task.log, task, onFound)
-		} else if opts.CrawlAll {
+		} else if opts.CrawlAll || opts.Depth < 0 {
 			task.log(fmt.Sprintf("整站采集 %s（递归所有同站页面，最多 2000 页）", pageURL))
-			found = collectGenericAPI(pageURL, opts.Count, task.log, task, onFound)
+			if opts.CrawlAll {
+				found = collectGenericAPI(pageURL, opts.Count, task.log, task, onFound)
+			}
 			if len(found) == 0 {
 				found = collectFromURL(pageURL, 999, 2000, task.log, task, forcedSub, onFound)
 			}

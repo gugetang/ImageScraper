@@ -1181,7 +1181,7 @@ func num(v any) float64 {
 	return 0
 }
 
-func wallhaven(task *Task, preset *Category, keyword, sorting string, count, minSizeKB int, log func(string), tiers map[int]bool, onFound foundFunc) ([]imgItem, error) {
+func wallhaven(task *Task, preset *Category, keyword, sorting string, count, minSizeKB, depth int, log func(string), tiers map[int]bool, onFound foundFunc) ([]imgItem, error) {
 	q, cats := keyword, "111"
 	if preset != nil {
 		if q == "" {
@@ -1200,6 +1200,7 @@ func wallhaven(task *Task, preset *Category, keyword, sorting string, count, min
 	if count > 500 {
 		maxPage = 200
 	}
+	maxPage = depthPageLimit(depth, maxPage)
 	for page := 1; len(results) < count && page <= maxPage; page++ {
 		if task != nil && task.isCancelled() {
 			return results, nil
@@ -1243,7 +1244,7 @@ func wallhaven(task *Task, preset *Category, keyword, sorting string, count, min
 	return results, nil
 }
 
-func openverse(task *Task, preset *Category, keyword string, count, minSizeKB int, log func(string), tiers map[int]bool, onFound foundFunc) ([]imgItem, error) {
+func openverse(task *Task, preset *Category, keyword string, count, minSizeKB, depth int, log func(string), tiers map[int]bool, onFound foundFunc) ([]imgItem, error) {
 	q := keyword
 	if q == "" && preset != nil {
 		q = preset.Query
@@ -1253,6 +1254,7 @@ func openverse(task *Task, preset *Category, keyword string, count, minSizeKB in
 	if count > 500 {
 		maxPage = 100
 	}
+	maxPage = depthPageLimit(depth, maxPage)
 	for page := 1; len(results) < count && page <= maxPage; page++ {
 		if task != nil && task.isCancelled() {
 			return results, nil
@@ -1297,7 +1299,7 @@ func openverse(task *Task, preset *Category, keyword string, count, minSizeKB in
 	return results, nil
 }
 
-func commons(task *Task, preset *Category, keyword string, count, minSizeKB int, log func(string), tiers map[int]bool, onFound foundFunc) ([]imgItem, error) {
+func commons(task *Task, preset *Category, keyword string, count, minSizeKB, depth int, log func(string), tiers map[int]bool, onFound foundFunc) ([]imgItem, error) {
 	q := keyword
 	if q == "" && preset != nil {
 		q = preset.Query
@@ -1307,7 +1309,9 @@ func commons(task *Task, preset *Category, keyword string, count, minSizeKB int,
 	if count > 500 {
 		maxOffset = 5000
 	}
-	for offset := 0; len(results) < count && offset < maxOffset; {
+	// Wikimedia 每批 50 条：采集模式按批数（页数）封顶
+	maxBatch := depthPageLimit(depth, maxOffset/50)
+	for offset, batch := 0, 0; len(results) < count && offset < maxOffset && batch < maxBatch; batch++ {
 		if task != nil && task.isCancelled() {
 			return results, nil
 		}
@@ -1378,7 +1382,8 @@ func commons(task *Task, preset *Category, keyword string, count, minSizeKB int,
 	return results, nil
 }
 
-func collectFromCategory(task *Task, preset *Category, keyword, sorting string, count, minSizeKB int, log func(string), tiers map[int]bool, onFound foundFunc, sources []string) []imgItem {
+func collectFromCategory(task *Task, preset *Category, keyword, sorting string, count, minSizeKB, depth int, log func(string), tiers map[int]bool, onFound foundFunc, sources []string) []imgItem {
+	log("采集模式：" + depthModeName(depth))
 	newTotal := 0
 	counting := func(items []imgItem) int {
 		n := notifyFound(onFound, items)
@@ -1392,19 +1397,19 @@ func collectFromCategory(task *Task, preset *Category, keyword, sorting string, 
 		fn        func() ([]imgItem, error)
 	}{
 		{"bing", "Bing", func() ([]imgItem, error) {
-			return bingImages(task, preset, keyword, count, minSizeKB, log, tiers, counting)
+			return bingImages(task, preset, keyword, count, minSizeKB, depth, log, tiers, counting)
 		}},
 		{"google", "Google", func() ([]imgItem, error) {
-			return googleImages(task, preset, keyword, count, minSizeKB, log, tiers, counting)
+			return googleImages(task, preset, keyword, count, minSizeKB, depth, log, tiers, counting)
 		}},
 		{"wallhaven", "Wallhaven", func() ([]imgItem, error) {
-			return wallhaven(task, preset, keyword, sorting, count, minSizeKB, log, tiers, counting)
+			return wallhaven(task, preset, keyword, sorting, count, minSizeKB, depth, log, tiers, counting)
 		}},
 		{"openverse", "Openverse", func() ([]imgItem, error) {
-			return openverse(task, preset, keyword, count, minSizeKB, log, tiers, counting)
+			return openverse(task, preset, keyword, count, minSizeKB, depth, log, tiers, counting)
 		}},
 		{"wikimedia", "Wikimedia Commons", func() ([]imgItem, error) {
-			return commons(task, preset, keyword, count, minSizeKB, log, tiers, counting)
+			return commons(task, preset, keyword, count, minSizeKB, depth, log, tiers, counting)
 		}},
 	}
 	for _, s := range chain {

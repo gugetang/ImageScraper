@@ -170,13 +170,8 @@ func buildCrawlOpts(body map[string]any) (*crawlOpts, string, string) {
 		opts.Sorting = "" // 旧「相关」并入综合
 	}
 	opts.ClassifyMode = normalizeClassifyMode(str(body["classify_mode"]))
-	opts.Depth = int(num(body["depth"]))
-	if opts.Depth < 0 {
-		opts.Depth = 0
-	}
-	if opts.Depth > 3 {
-		opts.Depth = 3
-	}
+	depthRaw, depthPresent := body["depth"]
+	opts.Depth = normalizeDepth(depthRaw, depthPresent)
 	opts.RetryCount = int(num(body["retry_count"]))
 	if opts.RetryCount < 0 {
 		opts.RetryCount = 0
