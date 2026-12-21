@@ -1054,11 +1054,73 @@ func linkPriority(rawURL string) int {
 	return 1
 }
 
+// sharedVisitedPages 同一任务内跨网址共享的已采页面集：同站多网址
+// （如选中 216 个一级标签）各自整站 BFS 时，同一页面全任务只抓一次，
+// 先认领到的网址负责抓取、图片归其标签目录，后续网址直接跳过，
+// 避免 216 份重复爬同一站、详情页被海量重复标签页淹没。
+// 认领在出队抓取前原子完成（并发安全）；条目保留子链接，深度受限模式下
+// 页面先被深层路径认领、后被浅层路径遇到时，浅层一方用保留的子链接
+// 继续展开，不重抓页面也不丢子链。
+type sharedVisitedPages struct {
+	mu      sync.Mutex
+	entries map[string]*sharedPageEntry
+}
+
+type sharedPageEntry struct {
+	level int           // 已认领/已展开的最小层级
+	done  chan struct{} // 抓取完成（成功或失败）后关闭
+	links []string      // 同站子链接（done 关闭前写入）
+}
+
+func newSharedVisitedPages() *sharedVisitedPages {
+	return &sharedVisitedPages{entries: map[string]*sharedPageEntry{}}
+}
+
+// encounter 出队时认领页面：fetch=true 表示调用方负责抓取（须调 finish）；
+// fetch=false 表示已被其他网址认领，entry 供浅层展开时等子链接。
+// expand=true 表示本次层级比已认领层级浅，需要用 entry 的子链接展开一层。
+func (s *sharedVisitedPages) encounter(rawURL string, level int) (entry *sharedPageEntry, fetch, expand bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e, ok := s.entries[rawURL]
+	if !ok {
+		e = &sharedPageEntry{level: level, done: make(chan struct{})}
+		s.entries[rawURL] = e
+		return e, true, false
+	}
+	if level < e.level {
+		e.level = level
+		return e, false, true
+	}
+	return e, false, false
+}
+
+// finish 抓取结束登记子链接并唤醒等待展开的一方；只调一次。
+func (s *sharedVisitedPages) finish(e *sharedPageEntry, links []string) {
+	e.links = links
+	close(e.done)
+}
+
+// waitLinks 等认领方抓完取子链接；任务取消返回 ok=false。
+func (s *sharedVisitedPages) waitLinks(e *sharedPageEntry, task *Task) ([]string, bool) {
+	if task != nil && task.cancelCh != nil {
+		select {
+		case <-e.done:
+		case <-task.cancelCh:
+			return nil, false
+		}
+	} else {
+		<-e.done
+	}
+	return e.links, true
+}
+
 // collectFromURL forcedSub 非 nil 时为选中一级标签的强制子目录（host/标签名，
 // 当前页面为 host）：该页及 depth 内所有子页面图片统一归入，不被页面自身标签覆盖。
 // forcedSub 为 nil 时保持旧行为（每页用自身第一个标签命名）。
-func collectFromURL(startURL string, depth, maxPages int, log func(string), task *Task, forcedSub *string, onFound foundFunc) []imgItem {
-	return collectFromURLFetchFound(startURL, depth, maxPages, log, task, forcedSub, taskFetchFn, onFound)
+// shared 为同一任务跨网址共享的已采页面集，nil 时本次调用独占一份。
+func collectFromURL(startURL string, depth, maxPages int, log func(string), task *Task, forcedSub *string, onFound foundFunc, shared *sharedVisitedPages) []imgItem {
+	return collectFromURLFetchFoundShared(startURL, depth, maxPages, log, task, forcedSub, taskFetchFn, onFound, shared)
 }
 
 func collectFromURLFetch(startURL string, depth, maxPages int, log func(string), task *Task, forcedSub *string,
@@ -1069,6 +1131,15 @@ func collectFromURLFetch(startURL string, depth, maxPages int, log func(string),
 func collectFromURLFetchFound(startURL string, depth, maxPages int, log func(string), task *Task, forcedSub *string,
 	fetchFn func(task *Task, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error),
 	onFound foundFunc) []imgItem {
+	return collectFromURLFetchFoundShared(startURL, depth, maxPages, log, task, forcedSub, fetchFn, onFound, nil)
+}
+
+func collectFromURLFetchFoundShared(startURL string, depth, maxPages int, log func(string), task *Task, forcedSub *string,
+	fetchFn func(task *Task, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error),
+	onFound foundFunc, shared *sharedVisitedPages) []imgItem {
+	if shared == nil {
+		shared = newSharedVisitedPages()
+	}
 	startHost := ""
 	if u, err := url.Parse(startURL); err == nil {
 		startHost = u.Host
@@ -1092,6 +1163,16 @@ func collectFromURLFetchFound(startURL string, depth, maxPages int, log func(str
 		}
 		return n
 	}
+	enqueueLinks := func(links []string, level int) {
+		for _, clean := range links {
+			if !seenPages[clean] && !queuedPages[clean] {
+				queuedPages[clean] = true
+				pr := linkPriority(clean)
+				queues[pr] = append(queues[pr], page{clean, level})
+			}
+		}
+	}
+	sharedSkipped := 0 // 本次调用因同站共享去重跳过的页面数
 	var out []imgItem
 	for remaining() > 0 && (maxPages <= 0 || len(seenPages) < maxPages) { // maxPages<=0 页数不限（全部模式不兜底）
 		if task != nil {
@@ -1121,9 +1202,23 @@ func collectFromURLFetchFound(startURL string, depth, maxPages int, log func(str
 		if seenPages[p.url] {
 			continue
 		}
+		// 跨网址共享认领：已被同任务其他网址认领的页面不重抓（图片归先采
+		// 到的网址目录）；本次层级更浅时用认领方保留的子链接展开一层，
+		// 深度受限模式不丢子链。
+		entry, fetch, expand := shared.encounter(p.url, p.level)
+		if !fetch {
+			sharedSkipped++
+			if expand && (depth < 0 || p.level < depth) { // depth<0 所有页面：无限递归到叶子页
+				if links, ok := shared.waitLinks(entry, task); ok {
+					enqueueLinks(links, p.level+1)
+				}
+			}
+			continue
+		}
 		seenPages[p.url] = true
 		data, ctype, finalURL, err := fetchFn(task, p.url, "", 20*time.Second, 0)
 		if err != nil {
+			shared.finish(entry, nil)
 			log(fmt.Sprintf("页面打开失败 %s (%v)", p.url, err))
 			continue
 		}
@@ -1150,6 +1245,7 @@ func collectFromURLFetchFound(startURL string, depth, maxPages int, log func(str
 				}
 				found := notifyFound(onFound, pageItems) // 逐页实时计入采集进度
 				out = append(out, pageItems...)
+				shared.finish(entry, nil)
 				log(fmt.Sprintf("JSON API 自动识别 %s 找到 %d 张新图片", finalURL, found))
 				continue
 			}
@@ -1166,6 +1262,7 @@ func collectFromURLFetchFound(startURL string, depth, maxPages int, log func(str
 				}
 				out = append(out, it)
 			}
+			shared.finish(entry, nil)
 			continue
 		}
 		htmlText := decodeHTML(data, ctype)
@@ -1198,24 +1295,27 @@ func collectFromURLFetchFound(startURL string, depth, maxPages int, log func(str
 		found := notifyFound(onFound, pageItems) // 逐页实时计入采集进度，日志与进度同口径
 		out = append(out, pageItems...)
 		log(fmt.Sprintf("页面 %s 找到 %d 张新图片", finalURL, found))
-		if p.level < depth {
-			for _, href := range links {
-				abs := resolveURL(finalURL, strings.TrimSpace(href))
-				u, err := url.Parse(abs)
-				if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host != startHost {
-					continue
-				}
-				if imageExts[strings.ToLower(filepath.Ext(u.Path))] {
-					continue
-				}
-				clean := strings.Split(abs, "#")[0]
-				if !seenPages[clean] && !queuedPages[clean] {
-					queuedPages[clean] = true
-					pr := linkPriority(clean)
-					queues[pr] = append(queues[pr], page{clean, p.level + 1})
-				}
+		// 同站子链接无条件整理保留到共享条目（深度受限时浅层一方展开用），
+		// 本次层级未达深度上限才入本队列。
+		var childLinks []string
+		for _, href := range links {
+			abs := resolveURL(finalURL, strings.TrimSpace(href))
+			u, err := url.Parse(abs)
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host != startHost {
+				continue
 			}
+			if imageExts[strings.ToLower(filepath.Ext(u.Path))] {
+				continue
+			}
+			childLinks = append(childLinks, strings.Split(abs, "#")[0])
 		}
+		shared.finish(entry, childLinks)
+		if depth < 0 || p.level < depth { // depth<0 无限递归子链的子链，同站共享去重防环
+			enqueueLinks(childLinks, p.level+1)
+		}
+	}
+	if sharedSkipped > 0 {
+		log(fmt.Sprintf("同站共享去重跳过 %d 页（%s 已被同任务其他网址采过，不重复抓）", sharedSkipped, startURL))
 	}
 	if rem := remaining(); rem > 0 && maxPages > 0 && len(seenPages) >= maxPages {
 		log(fmt.Sprintf("已达页面上限 %d 页，队列还剩 %d 页未采（%s 未采完，可缩小范围或分批采）", maxPages, rem, startURL))

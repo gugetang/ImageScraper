@@ -1085,6 +1085,9 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 	}
 	seenURLs := map[string]bool{}
 	var seenMu sync.Mutex
+	// 同任务跨网址共享已采页面集：同站多网址（选中标签）整站采集时
+	// 同一页面只抓一次，不再 216 份重复爬同一站。
+	sharedPages := newSharedVisitedPages()
 	if !resuming && len(task.resumeCollected) > 0 {
 		// 采集阶段断点：已发现图片带回，已采网址/来源跳过，只采剩余部分
 		for _, ci := range task.resumeCollected {
@@ -1937,10 +1940,10 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 			} else {
 				depth := newOpts.Depth
 				if newOpts.CrawlAll || depth < 0 {
-					depth = 999
+					depth = -1 // 所有页面：无限递归到叶子页
 				}
 				// 全部模式页数不兜底（0=不限），深度语义保留
-				found = collectFromURL(pageURL, depth, 0, task.log, task, forcedSub, onFound)
+				found = collectFromURL(pageURL, depth, 0, task.log, task, forcedSub, onFound, sharedPages)
 			}
 			found = applyForcedURLSub(found, forcedSub)
 			task.mu.Lock()
@@ -2051,6 +2054,35 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 	}
 	task.mu.Unlock()
 
+	// 自适应 API 探测同站只做一次：216 个标签网址不再各自探测
+	// /post.json 等候选（无 API 的站每网址白发 4 个请求），
+	// 有 API 时也只由首个网址采一遍，后续网址直接采子链接。
+	var genericMu sync.Mutex
+	genericOnce := map[string]*sync.Once{}
+	collectGenericOnce := func(pageURL, host string, onFound foundFunc) []imgItem {
+		key := host
+		if u, err := url.Parse(pageURL); err == nil {
+			if strings.Contains(u.Path, "/api/") || strings.HasSuffix(u.Path, ".json") {
+				key += u.Path
+			}
+			if u.RawQuery != "" {
+				key += "?" + u.RawQuery
+			}
+		}
+		genericMu.Lock()
+		once, ok := genericOnce[key]
+		if !ok {
+			once = &sync.Once{}
+			genericOnce[key] = once
+		}
+		genericMu.Unlock()
+		var found []imgItem
+		once.Do(func() {
+			found = collectGenericAPI(pageURL, opts.Count, task.log, task, onFound)
+		})
+		return found
+	}
+
 	crawlOneURL := func(idx int, pageURL string) {
 		task.mu.Lock()
 		if idx < len(task.urls) {
@@ -2079,14 +2111,15 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 		} else if opts.CrawlAll || opts.Depth < 0 {
 			task.log(fmt.Sprintf("整站采集 %s（递归该域名下所有后缀链接页面，详情页优先，页数不限、总量不兜底）", pageURL))
 			if opts.CrawlAll {
-				found = collectGenericAPI(pageURL, opts.Count, task.log, task, onFound)
+				found = collectGenericOnce(pageURL, host, onFound)
 			}
-			if len(found) == 0 {
-				found = collectFromURL(pageURL, 999, 0, task.log, task, forcedSub, onFound)
-			}
+			// 所有页面必须采该网址下所有后缀子链接：自适应 API 有结果
+			// 也不能短路子链接采集（详情页整套图只在子链接里），
+			// 同站共享去重保证全站页面只抓一遍，重复图片全局去重。
+			found = append(found, collectFromURL(pageURL, -1, 0, task.log, task, forcedSub, onFound, sharedPages)...)
 		} else {
 			task.log("采集 " + pageURL)
-			found = collectFromURL(pageURL, opts.Depth, 0, task.log, task, forcedSub, onFound) // 页数不兜底，深度语义保留
+			found = collectFromURL(pageURL, opts.Depth, 0, task.log, task, forcedSub, onFound, sharedPages) // 页数不兜底，深度语义保留
 		}
 		found = applyForcedURLSub(found, forcedSub)
 		// 每个网址采完立即合并计数并落盘断点（已采网址+已发现清单），
