@@ -42,6 +42,7 @@ type filterSettings struct {
 	OCREnabled              bool
 	OCRMinChars             int
 	WatermarkCrop           bool // 边缘水印自动裁剪（跟随 OCR，默认开）
+	WatermarkCropMinPercent int  // 裁剪总量下限（占原图面积 %，默认 0，0-50；低于下限原图保留不删）
 	WatermarkCropMaxPercent int  // 裁剪总量上限（占原图面积 %，默认 10，1-50）
 	ClassifyEnabled         bool
 	UploadPathTemplate      string
@@ -59,6 +60,7 @@ func defaultFilterMap() map[string]any {
 		"ocr_enabled":                false,
 		"ocr_min_chars":              8,
 		"watermark_crop_enabled":     true,
+		"watermark_crop_min_percent": 0,
 		"watermark_crop_max_percent": 10,
 		"classify_enabled":           false,
 		"upload_path_template":       "",
@@ -94,6 +96,14 @@ func parseFilterSettings(m map[string]any) filterSettings {
 		if n := int(num(v)); n >= 1 && n <= 50 {
 			fs.WatermarkCropMaxPercent = n
 		}
+	}
+	if v, ok := m["watermark_crop_min_percent"]; ok {
+		if n := int(num(v)); n >= 0 && n <= 50 {
+			fs.WatermarkCropMinPercent = n
+		}
+	}
+	if fs.WatermarkCropMinPercent > fs.WatermarkCropMaxPercent {
+		fs.WatermarkCropMinPercent = fs.WatermarkCropMaxPercent
 	}
 	fs.ClassifyEnabled = boolOf(m["classify_enabled"])
 	fs.UploadPathTemplate = strings.TrimSpace(str(m["upload_path_template"]))
@@ -355,14 +365,25 @@ func ocrCharCount(ctx context.Context, data []byte) (int, error) {
 	return ocrWordsCharCount(words), nil
 }
 
+// watermarkCropDecision 边缘水印判定结果
+type watermarkCropDecision int
+
+const (
+	watermarkCropDelete watermarkCropDecision = iota // 不裁，走带字删除
+	watermarkCropKeep                                // 裁剪比例低于下限，水印太小，原图保留不删
+	watermarkCropDo                                  // 裁掉边缘保留图片
+)
+
 // watermarkCropRect 边缘水印判定：可靠文字全部落在边缘带（上/下各 8% 高、
 // 左/右各 8% 宽）内时返回应保留的裁剪矩形（裁到文字框外留 2px 余量）；
-// 字数不足、任一可靠文字在中间区域、或裁剪总量超原图面积上限（maxPercent%，默认 10）返回 false。
+// 裁剪总量（面积）比例 < 下限（minPercent%，默认 0）返回 Keep（原图保留），
+// 下限 ≤ 比例 ≤ 上限（maxPercent%，默认 10）返回 Do（裁剪），
+// 比例 > 上限、字数不足或任一可靠文字在中间区域返回 Delete（带字删除）。
 // 不可靠词（置信度 <60 或有效字符 <2，多为纹理误识别）不参与判定与裁剪范围，
 // 但字数统计（删除阈值）仍按全部词计算，口径不变
-func watermarkCropRect(words []ocrWord, w, h, minChars, maxPercent int) (image.Rectangle, bool) {
+func watermarkCropRect(words []ocrWord, w, h, minChars, minPercent, maxPercent int) (image.Rectangle, watermarkCropDecision) {
 	if w <= 0 || h <= 0 || !ocrBlocked(ocrWordsCharCount(words), minChars) {
-		return image.Rectangle{}, false
+		return image.Rectangle{}, watermarkCropDelete
 	}
 	bandX := float64(w) * 0.08
 	bandY := float64(h) * 0.08
@@ -395,7 +416,7 @@ func watermarkCropRect(words []ocrWord, w, h, minChars, maxPercent int) (image.R
 			cands = append(cands, cand{3, w - left + 2, float64(w-left) / float64(w)})
 		}
 		if len(cands) == 0 {
-			return image.Rectangle{}, false // 中间区域有文字，不裁
+			return image.Rectangle{}, watermarkCropDelete // 中间区域有文字，不裁
 		}
 		best := cands[0]
 		for _, c := range cands[1:] {
@@ -423,21 +444,32 @@ func watermarkCropRect(words []ocrWord, w, h, minChars, maxPercent int) (image.R
 		}
 	}
 	if cropTop == 0 && cropBottom == 0 && cropLeft == 0 && cropRight == 0 {
-		return image.Rectangle{}, false
+		return image.Rectangle{}, watermarkCropDelete
 	}
 	rect := image.Rect(cropLeft, cropTop, w-cropRight, h-cropBottom)
 	if rect.Dx() <= 0 || rect.Dy() <= 0 {
-		return image.Rectangle{}, false
+		return image.Rectangle{}, watermarkCropDelete
 	}
-	// 安全边界：裁剪总量（面积）超过上限不裁，避免误裁主体
+	// 安全边界：裁剪总量（面积）低于下限原图保留（水印太小不值得裁、也不删），
+	// 超过上限不裁走删除，避免误裁主体
 	if maxPercent < 1 || maxPercent > 50 {
 		maxPercent = 10
 	}
-	origArea := float64(w) * float64(h)
-	if (origArea-float64(rect.Dx())*float64(rect.Dy()))/origArea > float64(maxPercent)/100 {
-		return image.Rectangle{}, false
+	if minPercent < 0 {
+		minPercent = 0
 	}
-	return rect, true
+	if minPercent > maxPercent {
+		minPercent = maxPercent
+	}
+	origArea := float64(w) * float64(h)
+	ratio := (origArea - float64(rect.Dx())*float64(rect.Dy())) / origArea
+	if ratio < float64(minPercent)/100 {
+		return rect, watermarkCropKeep
+	}
+	if ratio > float64(maxPercent)/100 {
+		return image.Rectangle{}, watermarkCropDelete
+	}
+	return rect, watermarkCropDo
 }
 
 // cropWatermarkImage 按 rect 裁剪 JPEG/PNG：JPEG 质量 100 重编码，PNG 原样编码；

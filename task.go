@@ -1397,19 +1397,27 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 				task.log(fmt.Sprintf("OCR 检查失败，放行 %s (%v)", item.URL, err))
 			} else if count := ocrWordsCharCount(words); ocrBlocked(count, filterCfg.OCRMinChars) {
 				// 边缘水印自动裁剪：文字全在边缘带就裁掉边缘保留图片（裁剪后内容走去重/保存）
-				cropped := false
+				handled := false // 裁剪成功或低于下限原图保留，都不走带字删除
 				if filterCfg.WatermarkCrop {
-					if rect, ok := watermarkCropRect(words, ow, oh, filterCfg.OCRMinChars, filterCfg.WatermarkCropMaxPercent); ok {
+					rect, decision := watermarkCropRect(words, ow, oh, filterCfg.OCRMinChars,
+						filterCfg.WatermarkCropMinPercent, filterCfg.WatermarkCropMaxPercent)
+					switch decision {
+					case watermarkCropKeep:
+						// 裁剪比例低于下限：水印太小，原图保留，不删不裁
+						handled = true
+						task.log(fmt.Sprintf("边缘水印比例低于下限 %d%%，原图保留 %s",
+							filterCfg.WatermarkCropMinPercent, item.URL))
+					case watermarkCropDo:
 						if out, ok := cropWatermarkImage(data, rect); ok {
 							data = out
-							cropped = true
+							handled = true
 							bump(func() { task.watermarkCropped++ })
 							task.log(fmt.Sprintf("水印裁剪（边缘文字 %d 字，裁剪后 %dx%d %dKB）%s",
 								count, rect.Dx(), rect.Dy(), len(data)/1024, item.URL))
 						}
 					}
 				}
-				if !cropped {
+				if !handled {
 					bump(func() { task.ocrDeleted++ })
 					return fmt.Sprintf("带字删除（OCR 识别 %d 字 >= %d）%s",
 						count, filterCfg.OCRMinChars, item.URL), false

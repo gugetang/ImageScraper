@@ -418,6 +418,18 @@ func watermarkCropMaxPercentOf(flt map[string]any) int {
 	return 10
 }
 
+// watermarkCropMinPercentOf 裁剪下限默认 0，范围 0-50，非法回 0，且不超过上限
+func watermarkCropMinPercentOf(flt map[string]any) int {
+	n := int(num(flt["watermark_crop_min_percent"]))
+	if n < 0 || n > 50 {
+		return 0
+	}
+	if max := watermarkCropMaxPercentOf(flt); n > max {
+		return max
+	}
+	return n
+}
+
 // ---------------------------------------------------------------- Telegram
 
 var tgKeyboard = map[string]any{"inline_keyboard": []any{[]any{
@@ -1406,6 +1418,7 @@ func handleGET(w http.ResponseWriter, r *http.Request, path string) {
 				"ocr_enabled":                flt["ocr_enabled"],
 				"ocr_min_chars":              ocrMinCharsOf(flt),
 				"watermark_crop_enabled":     watermarkCropEnabledOf(flt),
+				"watermark_crop_min_percent": watermarkCropMinPercentOf(flt),
 				"watermark_crop_max_percent": watermarkCropMaxPercentOf(flt),
 				"classify_enabled":           flt["classify_enabled"],
 				"upload_path_template":       str(flt["upload_path_template"]),
@@ -1986,6 +1999,20 @@ func updateConfig(body map[string]any) (string, bool) {
 				n = 50
 			}
 			cfg.Filter["watermark_crop_max_percent"] = n
+		}
+		if v, has := flt["watermark_crop_min_percent"]; has {
+			n := int(num(v))
+			if n < 0 {
+				n = 0
+			}
+			if n > 50 {
+				n = 50
+			}
+			cfg.Filter["watermark_crop_min_percent"] = n
+		}
+		// 下限不超过上限（只改上限调低时也钳制已存下限）
+		if _, has := cfg.Filter["watermark_crop_min_percent"]; has {
+			cfg.Filter["watermark_crop_min_percent"] = watermarkCropMinPercentOf(cfg.Filter)
 		}
 		if boolOf(flt["ai_api_key_clear"]) {
 			cfg.Filter["ai_api_key"] = ""
