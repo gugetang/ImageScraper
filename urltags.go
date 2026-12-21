@@ -38,6 +38,10 @@ type urlTag struct {
 	// 分类全平铺成 1 级（线上实测 209 标签平铺）。
 	NavTop    bool   `json:"-"`
 	NavParent string `json:"-"`
+	// Chrome 链接只出现在全站共用区（推荐/相关/侧栏/页脚/导航）：
+	// 这类图集不是当前分类的内容，记发现关系会让每个分类右侧
+	// 都挂同一批推荐图集（线上各地域同 62 个）。
+	Chrome bool `json:"-"`
 }
 
 // urlTagNode 标签树节点：按页面层级任意深度递归建树（分类→子标签→…→图集名）。
@@ -588,24 +592,106 @@ func parseNavAnchors(htmlText, pageURL string) map[string]navAnchorInfo {
 	return out
 }
 
+
+// chromeClassHintRe 全站共用区 class/id 提示：推荐/相关/侧栏/页脚/排行。
+var chromeClassHintRe = regexp.MustCompile(`(?i)(^|[-_\s])(recommend\w*|related|sidebar|side-bar|footer|widget|rank\w*|guess|also)([-_\s]|$)|(?i)(^|[-_\s])rec([-_\s]|$)`)
+
+// parseChromeAnchors 返回只在全站共用区（aside/footer/nav/header 或
+// class/id 含 recommend/related/sidebar 等）出现的链接 URL 集合。
+// 同一 URL 在正文列表也出现时不算 chrome（本分类图集照常挂分类）。
+func parseChromeAnchors(htmlText, pageURL string) map[string]bool {
+	page, err := url.Parse(pageURL)
+	if err != nil {
+		return nil
+	}
+	chromeOnly := map[string]bool{}
+	seenMain := map[string]bool{}
+	var stack []bool // 每层元素是否 chrome 容器
+	var tags []string
+	for _, m := range navTagTokenRe.FindAllStringSubmatch(htmlText, -1) {
+		closing, tag, attrsRaw, selfClose := m[1] == "/", strings.ToLower(m[2]), m[3], m[4] == "/"
+		if closing {
+			for i := len(tags) - 1; i >= 0; i-- {
+				if tags[i] == tag {
+					tags, stack = tags[:i], stack[:i]
+					break
+				}
+			}
+			continue
+		}
+		if tag == "a" {
+			href := strings.TrimSpace(parseAttrs(attrsRaw)["href"])
+			if href != "" && !strings.HasPrefix(href, "#") &&
+				!strings.HasPrefix(strings.ToLower(href), "javascript:") {
+				if u, err := url.Parse(resolveURL(pageURL, href)); err == nil &&
+					(u.Scheme == "http" || u.Scheme == "https") && sameSiteHost(u.Host, page.Host) {
+					u.Host = page.Host
+					u.Fragment = ""
+					key := canonicalTagURLKey(u.String())
+					inChrome := false
+					for _, c := range stack {
+						if c {
+							inChrome = true
+							break
+						}
+					}
+					if inChrome {
+						if !seenMain[key] {
+							chromeOnly[key] = true
+						}
+					} else {
+						seenMain[key] = true
+						delete(chromeOnly, key)
+					}
+				}
+			}
+		}
+		if selfClose || navVoidTags[tag] {
+			continue
+		}
+		attrs := parseAttrs(attrsRaw)
+		isChrome := tag == "aside" || tag == "footer" || tag == "nav" || tag == "header" ||
+			chromeClassHintRe.MatchString(attrs["class"]) || chromeClassHintRe.MatchString(attrs["id"])
+		tags = append(tags, tag)
+		stack = append(stack, isChrome)
+	}
+	return chromeOnly
+}
+
 // scanAnchors 逐个扫描锚点：返回 [属性串, 内文] 列表。
 // 内文到下一个 <a 开标签或 </a> 为止——真实站下拉 dd/列表锚点可能
 // 省略 </a>，旧非贪婪正则 <a>(.*?)</a> 会把后续同级锚点的开标签
 // 吞进第一个锚点内文，2 级内只提第一个网址、其余同级整批丢失
 // （Lang 实测美女大全只提内地，香港/台湾没提）。
-func scanAnchors(htmlText string) [][2]string {
+func scanAnchors(htmlText string) [][3]string {
 	locs := anchorOpenRe.FindAllStringSubmatchIndex(htmlText, -1)
-	var out [][2]string
+	var out [][3]string
 	for i, loc := range locs {
 		innerStart := loc[1]
 		innerEnd := len(htmlText)
+		nextStart := len(htmlText)
 		if i+1 < len(locs) {
 			innerEnd = locs[i+1][0]
+			nextStart = locs[i+1][0]
 		}
+		after := ""
 		if c := anchorCloseRe.FindStringIndex(htmlText[innerStart:innerEnd]); c != nil {
+			// 锚外卡片文本（封面锚后紧跟的图集名/张数 div）：封面锚
+			// title 常是站名、alt 为空，名字数量只在这里，不取就
+			// 整批无名字无数量（线上 47 个）。只取到下一个锚点前。
+			afterEnd := nextStart
+			if afterEnd > innerStart+c[1]+600 {
+				afterEnd = innerStart + c[1] + 600
+			}
+			after = strings.Join(strings.Fields(
+				htmlpkg.UnescapeString(stripTagRe.ReplaceAllString(
+					htmlText[innerStart+c[1]:afterEnd], " "))), " ")
+			if r := []rune(after); len(r) > 200 {
+				after = string(r[:200])
+			}
 			innerEnd = innerStart + c[0]
 		}
-		out = append(out, [2]string{htmlText[loc[2]:loc[3]], htmlText[innerStart:innerEnd]})
+		out = append(out, [3]string{htmlText[loc[2]:loc[3]], htmlText[innerStart:innerEnd], after})
 	}
 	return out
 }
@@ -634,12 +720,12 @@ func isAccountPath(rawURL string) bool {
 // pageLinkCandidates 页面全部链接候选：<a href> 之外，真实站图集卡片
 // 常用 div/span 的 data-href/data-url 或 onclick 跳转，<area href> 也是链接。
 // 只扫 <a> 会把这类图集整批丢掉（子页真实 HTML 却无新标签）。
-// 返回 [href, 属性串, 内文片段]。
-func pageLinkCandidates(htmlText string) [][3]string {
-	var out [][3]string
+// 返回 [href, 属性串, 内文片段, 锚外卡片文本]。
+func pageLinkCandidates(htmlText string) [][4]string {
+	var out [][4]string
 	for _, m := range scanAnchors(htmlText) {
 		href := strings.TrimSpace(parseAttrs(m[0])["href"])
-		out = append(out, [3]string{href, m[0], m[1]})
+		out = append(out, [4]string{href, m[0], m[1], m[2]})
 	}
 	locs := genericTagRe.FindAllStringSubmatchIndex(htmlText, -1)
 	for i, loc := range locs {
@@ -688,12 +774,12 @@ func pageLinkCandidates(htmlText string) [][3]string {
 		if innerEnd > loc[1]+2000 {
 			innerEnd = loc[1] + 2000
 		}
-		out = append(out, [3]string{href, attrsRaw, htmlText[loc[1]:innerEnd]})
+		out = append(out, [4]string{href, attrsRaw, htmlText[loc[1]:innerEnd], ""})
 	}
 	// iframe 内嵌列表页也是子链入口。
 	for _, m := range iframeSrcRe.FindAllStringSubmatch(htmlText, -1) {
 		if href := strings.TrimSpace(parseAttrs(m[1])["src"]); href != "" {
-			out = append(out, [3]string{href, m[1], ""})
+			out = append(out, [4]string{href, m[1], "", ""})
 		}
 	}
 	// JS 渲染/接口型站点：图集链接不在 <a> 里，而在 <script> 的
@@ -715,8 +801,8 @@ var (
 
 // scriptLinkCandidates 扫描 script 内嵌 JSON/状态里的站内链接，
 // 名称取链接附近的 title/name/alt 字段。接口/静态资源/模板占位不记录。
-func scriptLinkCandidates(htmlText string) [][3]string {
-	var out [][3]string
+func scriptLinkCandidates(htmlText string) [][4]string {
+	var out [][4]string
 	seen := map[string]bool{}
 	for _, blk := range scriptBlockRe.FindAllStringSubmatch(htmlText, -1) {
 		body := strings.ReplaceAll(blk[1], `\/`, "/")
@@ -762,7 +848,7 @@ func scriptLinkCandidates(htmlText string) [][3]string {
 				}
 			}
 			name = strings.ReplaceAll(name, `"`, "")
-			out = append(out, [3]string{href, `title="` + name + `"`, name})
+			out = append(out, [4]string{href, `title="` + name + `"`, name, ""})
 		}
 	}
 	return out
@@ -778,6 +864,7 @@ func extractURLTagsRaw(htmlText, pageURL string) ([]urlTag, int, bool) {
 	for u, info := range parseNavAnchors(htmlText, pageURL) {
 		navInfo[canonicalTagURLKey(u)] = info
 	}
+	chromeOnly := parseChromeAnchors(htmlText, pageURL)
 	var tags []urlTag
 	indexByURL := map[string]int{}
 	seenValid := map[string]bool{}
@@ -829,6 +916,11 @@ func extractURLTagsRaw(htmlText, pageURL string) ([]urlTag, int, bool) {
 				break
 			}
 		}
+		// 锚外卡片文本里的张数（封面锚无张数、卡片 div 写「65张」）
+		contextDeclared := declaredAlbumImageCount(m[3])
+		if declared == 0 {
+			declared = contextDeclared
+		}
 		// 名称取第一个非导航词候选；全是导航词时用路径名，
 		// 但链接本身照样记录（锚文本「更多/下一页」的图集不能丢）。
 		name := ""
@@ -850,6 +942,14 @@ func extractURLTagsRaw(htmlText, pageURL string) ([]urlTag, int, bool) {
 		}
 		if name == "" {
 			name = u.Host
+		}
+		// 封面锚（锚文本空、title 是站名）名字取锚外卡片文本：
+		// 去掉张数后即图集名；锚文本本身有名字时不覆盖。
+		if strings.TrimSpace(candidates[0]) == "" && m[3] != "" {
+			ctxName := normalizeTagName(declaredCountRe.ReplaceAllString(m[3], " "))
+			if ctxName != "" && !isNavTagName(ctxName) && !pageNumRe.MatchString(ctxName) {
+				name = ctxName
+			}
 		}
 		// 详情页（图集）链接不按导航词过滤：封面链接名回退为数字 ID 时
 		// 会被分页数字规则误杀，图集节点根本不建；先以 ID 占位，
@@ -874,7 +974,7 @@ func extractURLTagsRaw(htmlText, pageURL string) ([]urlTag, int, bool) {
 			// 重复链接（封面+标题）用更好的名称升级数字 ID/纯张数占位名
 			// （真实站封面锚文本只有「65 张」，标题锚才是图集名）
 			countOnly := regexp.MustCompile(`^\d+\s*(张|幅)$`).MatchString(tags[i].Name)
-			if (pageNumRe.MatchString(tags[i].Name) || countOnly) &&
+			if (pageNumRe.MatchString(tags[i].Name) || countOnly || tags[i].Name == u.Host) &&
 				!pageNumRe.MatchString(name) && declaredAlbumImageCount(name) == 0 {
 				tags[i].Name = name
 			}
@@ -902,7 +1002,8 @@ func extractURLTagsRaw(htmlText, pageURL string) ([]urlTag, int, bool) {
 			continue
 		}
 		indexByURL[canonicalTagURLKey(clean)] = len(tags)
-		tg := urlTag{Name: name, URL: clean, Count: 1, DeclaredImageCount: declared}
+		tg := urlTag{Name: name, URL: clean, Count: 1, DeclaredImageCount: declared,
+			Chrome: chromeOnly[canonicalTagURLKey(clean)]}
 		if ni, ok := navInfo[canonicalTagURLKey(clean)]; ok {
 			tg.NavTop = ni.top
 			if !ni.top {
@@ -1316,10 +1417,16 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 			if child.declaredImageCount == 0 && tg.DeclaredImageCount > 0 {
 				child.declaredImageCount = tg.DeclaredImageCount
 			}
-			recordDiscovery(child, node, fp.level)
+			if (pageNumRe.MatchString(child.Name) || siteNames[child.Name]) &&
+				!pageNumRe.MatchString(tg.Name) && !siteNames[tg.Name] {
+				child.Name = tg.Name // 站名/占位名被卡片名回填升级
+			}
+			if !(tg.Chrome && child.Kind == "album") {
+				recordDiscovery(child, node, fp.level)
+			}
 			// 回放时图集若曾被首页推荐批次跳过抓取，分类节点已建，
 			// 重新入队抓详情回填名/数量（与 exist 分支同口径）。
-			if _, skipped := skippedHomeAlbums[ck]; skipped &&
+			if _, skipped := skippedHomeAlbums[ck]; skipped && !tg.Chrome &&
 				len(roots) > 0 && node != roots[0] && modeDepth != depthCurrent {
 				delete(skippedHomeAlbums, ck)
 				delete(visited, ck)
@@ -1722,7 +1829,9 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 				// 图集/文章永远记录实际发现页：分类页链到的图集挂该分类，
 				// 不能只记导航归属（误判顶行时父级=根，rebuild 会按
 				// 「只被首页链到」剔除，台湾下图集整批消失）。
-				if node.Kind == "album" {
+				if node.Kind == "album" && !tg.Chrome {
+					// 推荐/侧栏/页脚里的图集不是当前分类内容，不记
+					// 发现关系，否则每个分类右侧同批推荐图集。
 					recordDiscovery(node, attach, level)
 				}
 				switch {
@@ -1742,7 +1851,9 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 						recordDiscovery(node, attach, level)
 					}
 				default:
-					recordDiscovery(node, attach, level)
+					if !(node.Kind == "album" && tg.Chrome) {
+						recordDiscovery(node, attach, level)
+					}
 				}
 			}
 			// 子标签建子节点（任意深度）；已存在的节点只累加引用计数，不重复挂载
@@ -1767,7 +1878,7 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 							exist.Name = tg.Name // 顶导航名优先于下拉名（岛国美女 vs 日本）
 						}
 						recordTagDiscovery(tg, exist)
-						if _, skipped := skippedHomeAlbums[key]; skipped &&
+						if _, skipped := skippedHomeAlbums[key]; skipped && !tg.Chrome &&
 							len(roots) > 0 && attach != roots[0] && depth != depthCurrent {
 							delete(skippedHomeAlbums, key)
 							delete(visited, key)
@@ -2122,6 +2233,25 @@ func isHomePageURL(rawURL string) bool {
 	return u.Path == "" || u.Path == "/"
 }
 
+// sharedAlbumCategories 图集在最深发现层级被多少个深分类（路径深度>=2）
+// 同时链到。地域/分类互斥，4+ 个同层分类同链一图集是全站共用
+// 推荐/列表，不是该图集属于每个分类。
+func sharedAlbumCategories(cands []discoveryParent, rootSet map[*urlTagNode]bool, segsOf map[*urlTagNode][]string) int {
+	maxLevel := -1
+	for _, c := range cands {
+		if !rootSet[c.node] && c.level > maxLevel {
+			maxLevel = c.level
+		}
+	}
+	n := 0
+	for _, c := range cands {
+		if !rootSet[c.node] && c.level == maxLevel && len(segsOf[c.node]) >= 2 {
+			n++
+		}
+	}
+	return n
+}
+
 // rebuildTagTree 按 URL 路径层级重挂标签树父级，像电脑文件夹 A级→B级→xx图集。
 //
 // 抓取时首次发现父级不可靠：真实站点首页导航/页脚直链 B 级、图集、文章页，
@@ -2170,6 +2300,11 @@ func rebuildTagTree(roots, order []*urlTagNode, discovery map[*urlTagNode][]disc
 	// 高清套图/女神情报），下拉分类=2 级，逐级下钻，最后套图叶子。
 	// 首页推荐图集（只被首页链到、无分类发现）不挂 1 级、不进树；
 	// 被分类页链到的图集挂最深分类作叶子。
+	for _, n := range order {
+		if !rootSet[n] && n.Kind == "album" && len(discovery[n]) == 0 {
+			excluded[n] = true // 只在推荐/共用区出现：不属于任何分类，不进树
+		}
+	}
 	if len(roots) > 0 && isHomePageURL(roots[0].URL) {
 		for _, n := range order {
 			if rootSet[n] || n.Kind != "album" {
@@ -2262,10 +2397,17 @@ func rebuildTagTree(roots, order []*urlTagNode, discovery map[*urlTagNode][]disc
 		if n.Kind == "album" {
 			// 图集/文章：发现层级最深的分类优先（台湾页发现挂台湾），
 			// 没有非根发现分类时挂路径祖先（只被首页链到的图集挂 A 级）
-			for _, c := range cands {
-				if !rootSet[c.node] {
-					chosen = c.node
-					break
+			if sharedAlbumCategories(cands, rootSet, segsOf) >= 4 {
+				// 同层 4+ 个深分类都链同一图集 = 全站共用列表/推荐
+				// （各地域页同 62 个），不属于任一分类：挂路径祖先
+				// （/album/），不克隆到每个分类右侧。
+				chosen = anc
+			} else {
+				for _, c := range cands {
+					if !rootSet[c.node] {
+						chosen = c.node
+						break
+					}
 				}
 			}
 			if chosen == nil {
@@ -2340,6 +2482,9 @@ func rebuildTagTree(roots, order []*urlTagNode, discovery map[*urlTagNode][]disc
 			continue
 		}
 		cands := discoveryCandidates(n)
+		if sharedAlbumCategories(cands, rootSet, segsOf) >= 4 {
+			continue // 共用列表图集不克隆到每个分类
+		}
 		maxLevel := -1
 		for _, c := range cands {
 			if !rootSet[c.node] && c.level > maxLevel {

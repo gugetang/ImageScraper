@@ -1653,3 +1653,78 @@ func TestProbeURLTagsTaiwanNavDirectLinkAlbums(t *testing.T) {
 		t.Fatalf("台湾下应有图集，实际 0")
 	}
 }
+
+// 线上形态（2026-12-21 18:09）：xsnvshen 每个地域分类右侧同 62 个
+// 图集、47 个无名字无数量。分类页共用推荐区图集被逐页记成各分类
+// 发现，再多父级克隆到每个分类；封面锚 title 是站名、图集名/张数
+// 在锚外卡片文本里，没回填。
+func TestProbeURLTagsAlbumsFilteredByDiscoveryCategory(t *testing.T) {
+	regions := []string{"taiwan", "hongkong", "neidi", "japan", "korea"}
+	home := `<title>秀色女神</title><h1>秀色女神</h1><a href="/album/">女神图集</a>`
+	pages := map[string]string{}
+	for i, r := range regions {
+		home += fmt.Sprintf(`<a href="/album/t%d/">地域%d</a>`, 100+i, i)
+		own := 20000 + i
+		pages[fmt.Sprintf("https://www.example.com/album/t%d/", 100+i)] =
+			fmt.Sprintf(`<h1>地域%d</h1>`, i) +
+				// 本分类图集：封面锚 title=站名，名字/张数在锚外卡片文本
+				fmt.Sprintf(`<div class="card"><a href="/album/%d" title="秀色女神"><img src="/c/%d.jpg"></a><div class="t">地域图集%d</div><span>%d张</span></div>`, own, own, i, 30+i) +
+				// 全站共用推荐区：每分类页同 2 个图集
+				`<aside class="recommend"><a href="/album/30001" title="秀色女神"><img src="/c/30001.jpg"></a>` +
+				`<a href="/album/30002" title="秀色女神"><img src="/c/30002.jpg"></a></aside>` +
+				// 无推荐标记的共享图集：5 个分类主列表都链（共用列表形态）
+				`<a href="/album/30003"><img src="/c/30003.jpg" alt="共享图集 44张"></a>`
+		pages[fmt.Sprintf("https://www.example.com/album/%d", own)] =
+			fmt.Sprintf(`<title>秀色女神</title><h1>秀色女神</h1>`)
+		_ = r
+	}
+	pages["https://www.example.com/"] = home
+	pages["https://www.example.com/album/"] = `<h1>女神图集</h1>`
+	for _, id := range []int{30001, 30002, 30003} {
+		pages[fmt.Sprintf("https://www.example.com/album/%d", id)] = `<title>秀色女神</title><h1>秀色女神</h1>`
+	}
+	old := urlTagsFetchFn
+	t.Cleanup(func() { urlTagsFetchFn = old })
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64, variant fetchVariant) ([]byte, string, string, error) {
+		if htmlText, ok := pages[rawURL]; ok {
+			return []byte(htmlText), "text/html", rawURL, nil
+		}
+		return []byte("<html></html>"), "text/html", rawURL, nil
+	}
+	out := probeURLTagsDepth("", "https://www.example.com/", depthSublink)
+	byURL := map[string]*urlTagNode{}
+	var walk func(n *urlTagNode)
+	walk = func(n *urlTagNode) {
+		if _, ok := byURL[n.URL]; !ok {
+			byURL[n.URL] = n
+		}
+		for _, c := range n.Children {
+			walk(c)
+		}
+	}
+	walk(out["tree"].([]*urlTagNode)[0])
+	for i := range regions {
+		cat := byURL[fmt.Sprintf("https://www.example.com/album/t%d/", 100+i)]
+		if cat == nil {
+			t.Fatalf("缺地域分类 t%d", 100+i)
+		}
+		var albums []*urlTagNode
+		for _, c := range cat.Children {
+			if c.Kind == "album" {
+				albums = append(albums, c)
+			}
+		}
+		if len(albums) != 1 {
+			names := []string{}
+			for _, a := range albums {
+				names = append(names, a.URL+" "+a.Name)
+			}
+			t.Fatalf("地域%d 右侧应只有本分类 1 个图集，实际 %d: %v", i, len(albums), names)
+		}
+		wantName := fmt.Sprintf("地域图集%d", i)
+		if albums[0].Name != wantName || albums[0].ImageCount != 30+i {
+			t.Fatalf("地域%d 图集名字/数量应回填 %s/%d，实际 %s/%d",
+				i, wantName, 30+i, albums[0].Name, albums[0].ImageCount)
+		}
+	}
+}
