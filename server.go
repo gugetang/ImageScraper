@@ -410,6 +410,14 @@ func watermarkCropEnabledOf(flt map[string]any) bool {
 	return true
 }
 
+// watermarkCropMaxPercentOf 裁剪上限默认 10，范围 1-50，非法回默认
+func watermarkCropMaxPercentOf(flt map[string]any) int {
+	if n := int(num(flt["watermark_crop_max_percent"])); n >= 1 && n <= 50 {
+		return n
+	}
+	return 10
+}
+
 // ---------------------------------------------------------------- Telegram
 
 var tgKeyboard = map[string]any{"inline_keyboard": []any{[]any{
@@ -1392,18 +1400,19 @@ func handleGET(w http.ResponseWriter, r *http.Request, path string) {
 				"allowed_user_ids": str(tg["allowed_user_ids"]),
 			},
 			"filter": map[string]any{
-				"nsfw_enabled":           flt["nsfw_enabled"],
-				"nsfw_api_url":           str(flt["nsfw_api_url"]),
-				"nsfw_threshold":         num(flt["nsfw_threshold"]),
-				"ocr_enabled":            flt["ocr_enabled"],
-				"ocr_min_chars":          ocrMinCharsOf(flt),
-				"watermark_crop_enabled": watermarkCropEnabledOf(flt),
-				"classify_enabled":       flt["classify_enabled"],
-				"upload_path_template":   str(flt["upload_path_template"]),
-				"ai_api_url":             str(flt["ai_api_url"]),
-				"ai_api_key":             map[bool]string{true: "********", false: ""}[str(flt["ai_api_key"]) != ""],
-				"ai_model":               str(flt["ai_model"]),
-				"random_id_enabled":      flt["random_id_enabled"],
+				"nsfw_enabled":               flt["nsfw_enabled"],
+				"nsfw_api_url":               str(flt["nsfw_api_url"]),
+				"nsfw_threshold":             num(flt["nsfw_threshold"]),
+				"ocr_enabled":                flt["ocr_enabled"],
+				"ocr_min_chars":              ocrMinCharsOf(flt),
+				"watermark_crop_enabled":     watermarkCropEnabledOf(flt),
+				"watermark_crop_max_percent": watermarkCropMaxPercentOf(flt),
+				"classify_enabled":           flt["classify_enabled"],
+				"upload_path_template":       str(flt["upload_path_template"]),
+				"ai_api_url":                 str(flt["ai_api_url"]),
+				"ai_api_key":                 map[bool]string{true: "********", false: ""}[str(flt["ai_api_key"]) != ""],
+				"ai_model":                   str(flt["ai_model"]),
+				"random_id_enabled":          flt["random_id_enabled"],
 			},
 			"config_path": configPath,
 		}
@@ -1967,6 +1976,16 @@ func updateConfig(body map[string]any) (string, bool) {
 		}
 		if v, has := flt["ocr_min_chars"]; has {
 			cfg.Filter["ocr_min_chars"] = int(num(v))
+		}
+		if v, has := flt["watermark_crop_max_percent"]; has {
+			n := int(num(v))
+			if n < 1 {
+				n = 1
+			}
+			if n > 50 {
+				n = 50
+			}
+			cfg.Filter["watermark_crop_max_percent"] = n
 		}
 		if boolOf(flt["ai_api_key_clear"]) {
 			cfg.Filter["ai_api_key"] = ""

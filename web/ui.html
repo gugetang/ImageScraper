@@ -446,6 +446,8 @@ label{margin:6px 0 2px}
     <label>最小字数（识别字数 ≥ 该值删除）</label>
     <input id="ocrMinChars" type="number" value="8" min="1" max="1000" step="1">
     <label class="check"><input type="checkbox" id="watermarkCropEnabled" checked> 边缘水印自动裁剪（文字全在边缘就裁掉边缘保留图片，跟随识别字体开关）</label>
+    <label>水印裁剪上限（%，默认10）</label>
+    <input id="watermarkCropMaxPercent" type="number" value="10" min="1" max="50" step="1">
     <label class="check"><input type="checkbox" id="classifyEnabled"> 自动分类上传（关键词优先，其次AI识别；云盘目录/分类/标签/）</label>
     <label>AI 接口地址（OpenAI 兼容，未填或识别失败归 other）</label>
     <input id="aiUrl" placeholder="https://api.example.com/v1">
@@ -614,6 +616,7 @@ document.getElementById('nsfwThreshold').value=c.filter.nsfw_threshold||0.7;
 document.getElementById('ocrEnabled').checked=!!c.filter.ocr_enabled;
 document.getElementById('ocrMinChars').value=c.filter.ocr_min_chars||8;
 document.getElementById('watermarkCropEnabled').checked=c.filter.watermark_crop_enabled!==false;
+document.getElementById('watermarkCropMaxPercent').value=c.filter.watermark_crop_max_percent||10;
 document.getElementById('classifyEnabled').checked=!!c.filter.classify_enabled;
 document.getElementById('aiUrl').value=c.filter.ai_api_url||'';
 document.getElementById('aiKey').value=c.filter.ai_api_key||'';
@@ -711,6 +714,7 @@ nsfw_threshold:+document.getElementById('nsfwThreshold').value||0.7,
 ocr_enabled:document.getElementById('ocrEnabled').checked,
 ocr_min_chars:+document.getElementById('ocrMinChars').value||8,
 watermark_crop_enabled:document.getElementById('watermarkCropEnabled').checked,
+watermark_crop_max_percent:Math.min(50,Math.max(1,+document.getElementById('watermarkCropMaxPercent').value||10)),
 classify_enabled:document.getElementById('classifyEnabled').checked,
 upload_path_template:document.getElementById('uploadTemplate').value,
 ai_api_url:document.getElementById('aiUrl').value,

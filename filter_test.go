@@ -391,31 +391,47 @@ func TestOCRCharCountNoTesseract(t *testing.T) {
 func TestWatermarkCropRect(t *testing.T) {
 	// 底部版权行 -> 裁下边（裁到文字顶 -2）
 	words := []ocrWord{{Text: "Copyright xiuren.com", Left: 50, Top: 1930, Width: 600, Height: 40, Conf: 90}}
-	rect, ok := watermarkCropRect(words, 1000, 2000, 8)
+	rect, ok := watermarkCropRect(words, 1000, 2000, 8, 10)
 	if !ok || rect != image.Rect(0, 0, 1000, 1928) {
 		t.Fatalf("底部版权: rect=%v ok=%v", rect, ok)
 	}
 	// 右上角水印 + 底部版权 -> 同时裁上、裁下
 	words = append(words, ocrWord{Text: "TuQu8.Com", Left: 850, Top: 10, Width: 140, Height: 30, Conf: 90})
-	rect, ok = watermarkCropRect(words, 1000, 2000, 8)
+	rect, ok = watermarkCropRect(words, 1000, 2000, 8, 10)
 	if !ok || rect != image.Rect(0, 42, 1000, 1928) {
 		t.Fatalf("右上+底部: rect=%v ok=%v", rect, ok)
 	}
 	// 中间有文字 -> 不裁
 	words = append(words, ocrWord{Text: "中间水印文字", Left: 400, Top: 900, Width: 200, Height: 40, Conf: 90})
-	if _, ok := watermarkCropRect(words, 1000, 2000, 8); ok {
+	if _, ok := watermarkCropRect(words, 1000, 2000, 8, 10); ok {
 		t.Fatal("中间文字不应裁剪")
 	}
 	// 字数不足 -> 不裁（原样保留）
-	if _, ok := watermarkCropRect([]ocrWord{{Text: "hi", Left: 10, Top: 1960, Width: 30, Height: 20, Conf: 90}}, 1000, 2000, 8); ok {
+	if _, ok := watermarkCropRect([]ocrWord{{Text: "hi", Left: 10, Top: 1960, Width: 30, Height: 20, Conf: 90}}, 1000, 2000, 8, 10); ok {
 		t.Fatal("字数不足不应裁剪")
 	}
-	// 超限：小图顶部文字裁剪量含余量超过 12% -> 不裁
-	if _, ok := watermarkCropRect([]ocrWord{{Text: "watermark", Left: 5, Top: 0, Width: 80, Height: 2, Conf: 90}}, 100, 30, 8); ok {
-		t.Fatal("裁剪超 12% 不应裁剪")
+	// 超限：上下各裁约 6%，面积合计 >10% -> 不裁
+	words = []ocrWord{
+		{Text: "watermark top", Left: 50, Top: 0, Width: 300, Height: 118, Conf: 90},
+		{Text: "Copyright bottom", Left: 50, Top: 1882, Width: 300, Height: 118, Conf: 90},
+	}
+	if _, ok := watermarkCropRect(words, 1000, 2000, 8, 10); ok {
+		t.Fatal("上下合计裁剪面积超 10% 不应裁剪")
+	}
+	// 上限可调：上下合计约 12%，上限设 15 -> 可裁
+	if _, ok := watermarkCropRect(words, 1000, 2000, 8, 15); !ok {
+		t.Fatal("上限 15 时上下合计 12% 应可裁剪")
+	}
+	// 上限可调：底部裁约 3.6%，上限设 3 -> 不裁
+	if _, ok := watermarkCropRect([]ocrWord{{Text: "Copyright xiuren.com", Left: 50, Top: 1930, Width: 600, Height: 40, Conf: 90}}, 1000, 2000, 8, 3); ok {
+		t.Fatal("上限 3 时底部裁 3.6% 不应裁剪")
+	}
+	// 超限：小图单边裁剪含余量面积 >10% -> 不裁
+	if _, ok := watermarkCropRect([]ocrWord{{Text: "watermark", Left: 5, Top: 0, Width: 80, Height: 2, Conf: 90}}, 100, 30, 8, 10); ok {
+		t.Fatal("单边裁剪面积超 10% 不应裁剪")
 	}
 	// 左侧竖排水印 -> 裁左边
-	rect, ok = watermarkCropRect([]ocrWord{{Text: "watermark", Left: 5, Top: 900, Width: 40, Height: 200, Conf: 90}}, 1000, 2000, 8)
+	rect, ok = watermarkCropRect([]ocrWord{{Text: "watermark", Left: 5, Top: 900, Width: 40, Height: 200, Conf: 90}}, 1000, 2000, 8, 10)
 	if !ok || rect != image.Rect(47, 0, 1000, 2000) {
 		t.Fatalf("左侧水印: rect=%v ok=%v", rect, ok)
 	}
@@ -426,13 +442,13 @@ func TestWatermarkCropRect(t *testing.T) {
 		{Text: "吴", Left: 600, Top: 1200, Width: 40, Height: 40, Conf: 89},
 		{Text: "Copyright xiuren.com All Rights Reserved", Left: 50, Top: 1930, Width: 700, Height: 40, Conf: 85},
 	}
-	rect, ok = watermarkCropRect(words, 1000, 2000, 8)
+	rect, ok = watermarkCropRect(words, 1000, 2000, 8, 10)
 	if !ok || rect != image.Rect(0, 0, 1000, 1928) {
 		t.Fatalf("中间误识别+底部版权: rect=%v ok=%v", rect, ok)
 	}
 	// 中间高置信长词 + 底部版权词 -> 不裁（走带字删除）
 	words = append(words, ocrWord{Text: "watermark", Left: 400, Top: 900, Width: 200, Height: 40, Conf: 90})
-	if _, ok := watermarkCropRect(words, 1000, 2000, 8); ok {
+	if _, ok := watermarkCropRect(words, 1000, 2000, 8, 10); ok {
 		t.Fatal("中间高置信长词不应裁剪")
 	}
 }

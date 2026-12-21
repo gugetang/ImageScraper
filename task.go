@@ -1399,7 +1399,7 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 				// 边缘水印自动裁剪：文字全在边缘带就裁掉边缘保留图片（裁剪后内容走去重/保存）
 				cropped := false
 				if filterCfg.WatermarkCrop {
-					if rect, ok := watermarkCropRect(words, ow, oh, filterCfg.OCRMinChars); ok {
+					if rect, ok := watermarkCropRect(words, ow, oh, filterCfg.OCRMinChars, filterCfg.WatermarkCropMaxPercent); ok {
 						if out, ok := cropWatermarkImage(data, rect); ok {
 							data = out
 							cropped = true

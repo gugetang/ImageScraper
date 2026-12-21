@@ -36,39 +36,41 @@ var classifyCategories = []string{
 }
 
 type filterSettings struct {
-	NSFWEnabled        bool
-	NSFWAPIURL         string
-	NSFWThreshold      float64
-	OCREnabled         bool
-	OCRMinChars        int
-	WatermarkCrop      bool // 边缘水印自动裁剪（跟随 OCR，默认开）
-	ClassifyEnabled    bool
-	UploadPathTemplate string
-	AIAPIURL           string
-	AIAPIKey           string
-	AIModel            string
-	RandomIDEnabled    bool
+	NSFWEnabled             bool
+	NSFWAPIURL              string
+	NSFWThreshold           float64
+	OCREnabled              bool
+	OCRMinChars             int
+	WatermarkCrop           bool // 边缘水印自动裁剪（跟随 OCR，默认开）
+	WatermarkCropMaxPercent int  // 裁剪总量上限（占原图面积 %，默认 10，1-50）
+	ClassifyEnabled         bool
+	UploadPathTemplate      string
+	AIAPIURL                string
+	AIAPIKey                string
+	AIModel                 string
+	RandomIDEnabled         bool
 }
 
 func defaultFilterMap() map[string]any {
 	return map[string]any{
-		"nsfw_enabled":           false,
-		"nsfw_api_url":           "",
-		"nsfw_threshold":         0.7,
-		"ocr_enabled":            false,
-		"ocr_min_chars":          8,
-		"watermark_crop_enabled": true,
-		"classify_enabled":       false,
-		"upload_path_template":   "",
-		"ai_api_url":             "",
-		"ai_api_key":             "",
-		"ai_model":               "",
-		"random_id_enabled":      false,
+		"nsfw_enabled":               false,
+		"nsfw_api_url":               "",
+		"nsfw_threshold":             0.7,
+		"ocr_enabled":                false,
+		"ocr_min_chars":              8,
+		"watermark_crop_enabled":     true,
+		"watermark_crop_max_percent": 10,
+		"classify_enabled":           false,
+		"upload_path_template":       "",
+		"ai_api_url":                 "",
+		"ai_api_key":                 "",
+		"ai_model":                   "",
+		"random_id_enabled":          false,
 	}
 }
 
 func parseFilterSettings(m map[string]any) filterSettings {
-	fs := filterSettings{NSFWThreshold: 0.7, OCRMinChars: 8, WatermarkCrop: true}
+	fs := filterSettings{NSFWThreshold: 0.7, OCRMinChars: 8, WatermarkCrop: true, WatermarkCropMaxPercent: 10}
 	if m == nil {
 		return fs
 	}
@@ -87,6 +89,11 @@ func parseFilterSettings(m map[string]any) filterSettings {
 	}
 	if v, ok := m["watermark_crop_enabled"]; ok {
 		fs.WatermarkCrop = boolOf(v)
+	}
+	if v, ok := m["watermark_crop_max_percent"]; ok {
+		if n := int(num(v)); n >= 1 && n <= 50 {
+			fs.WatermarkCropMaxPercent = n
+		}
 	}
 	fs.ClassifyEnabled = boolOf(m["classify_enabled"])
 	fs.UploadPathTemplate = strings.TrimSpace(str(m["upload_path_template"]))
@@ -350,10 +357,10 @@ func ocrCharCount(ctx context.Context, data []byte) (int, error) {
 
 // watermarkCropRect 边缘水印判定：可靠文字全部落在边缘带（上/下各 8% 高、
 // 左/右各 8% 宽）内时返回应保留的裁剪矩形（裁到文字框外留 2px 余量）；
-// 字数不足、任一可靠文字在中间区域、或裁剪超限（任一边 >12% / 结果任一边 <原图 70%）返回 false。
+// 字数不足、任一可靠文字在中间区域、或裁剪总量超原图面积上限（maxPercent%，默认 10）返回 false。
 // 不可靠词（置信度 <60 或有效字符 <2，多为纹理误识别）不参与判定与裁剪范围，
 // 但字数统计（删除阈值）仍按全部词计算，口径不变
-func watermarkCropRect(words []ocrWord, w, h, minChars int) (image.Rectangle, bool) {
+func watermarkCropRect(words []ocrWord, w, h, minChars, maxPercent int) (image.Rectangle, bool) {
 	if w <= 0 || h <= 0 || !ocrBlocked(ocrWordsCharCount(words), minChars) {
 		return image.Rectangle{}, false
 	}
@@ -418,14 +425,16 @@ func watermarkCropRect(words []ocrWord, w, h, minChars int) (image.Rectangle, bo
 	if cropTop == 0 && cropBottom == 0 && cropLeft == 0 && cropRight == 0 {
 		return image.Rectangle{}, false
 	}
-	// 安全边界：任一边裁掉超过 12% 不裁，避免误裁主体
-	if float64(cropTop) > float64(h)*0.12 || float64(cropBottom) > float64(h)*0.12 ||
-		float64(cropLeft) > float64(w)*0.12 || float64(cropRight) > float64(w)*0.12 {
+	rect := image.Rect(cropLeft, cropTop, w-cropRight, h-cropBottom)
+	if rect.Dx() <= 0 || rect.Dy() <= 0 {
 		return image.Rectangle{}, false
 	}
-	rect := image.Rect(cropLeft, cropTop, w-cropRight, h-cropBottom)
-	if rect.Dx() <= 0 || rect.Dy() <= 0 ||
-		float64(rect.Dx()) < float64(w)*0.7 || float64(rect.Dy()) < float64(h)*0.7 {
+	// 安全边界：裁剪总量（面积）超过上限不裁，避免误裁主体
+	if maxPercent < 1 || maxPercent > 50 {
+		maxPercent = 10
+	}
+	origArea := float64(w) * float64(h)
+	if (origArea-float64(rect.Dx())*float64(rect.Dy()))/origArea > float64(maxPercent)/100 {
 		return image.Rectangle{}, false
 	}
 	return rect, true
