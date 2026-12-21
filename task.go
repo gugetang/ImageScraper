@@ -195,11 +195,15 @@ type hashInfo struct {
 	Uploaded bool   `json:"uploaded"`
 	Size     int64  `json:"size,omitempty"`
 	ModTime  int64  `json:"mtime,omitempty"`
+	Source   string `json:"source,omitempty"` // 来源站 host（同网址清空哈希按域名匹配）
 }
 type hashIndex struct {
 	Hashes map[string]*hashInfo `json:"hashes"`
 	URLs   map[string]string    `json:"urls"`
 	NoScan bool                 `json:"no_scan,omitempty"`
+	// Cleared 已清空的哈希墓碑：本地图片保留时重启扫描不能把哈希加回来，
+	// 否则同网址重新采集又被去重；图片重新下载保存时移除墓碑。
+	Cleared map[string]bool `json:"cleared,omitempty"`
 }
 
 // 去重索引全局单例（按保存目录）：所有任务/markUploaded/删除共用同一份，
@@ -313,6 +317,9 @@ func loadHashIndexLocked(saveRoot string, log func(string)) *hashIndex {
 			_, _ = io.Copy(h, f)
 			f.Close()
 			digest := hex.EncodeToString(h.Sum(nil))
+			if index.Cleared[digest] {
+				return nil // 已清空哈希的保留图片，扫描不回填
+			}
 			if _, ok := index.Hashes[digest]; !ok {
 				index.Hashes[digest] = &hashInfo{Rel: rel, Size: info.Size(), ModTime: info.ModTime().Unix()}
 				added++ // 只计真正新增，重复内容不虚报
@@ -384,6 +391,144 @@ func markUploaded(saveRoot, rel string) {
 		}
 	}
 	saveHashIndexLocked(saveRoot, index)
+}
+
+// ---------------------------------------------------------------- 同网址清空哈希
+//
+// 关闭任务标签只删任务记录，哈希保留；重新添加同网址采集会被去重跳过。
+// 开始采集时若网址域名已有哈希记录，前端提示可清空该网址哈希重新采集：
+// 只清该域名相关的哈希/URL 记录（已下载图片保留、云盘不动），其它网址不受影响。
+
+// registrableDomain 取可注册域名（www.xsnvshen.com / img.xsnvshen.com -> xsnvshen.com；
+// co.jp 这类二级后缀保留三段），用于同站匹配。
+func registrableDomain(host string) string {
+	host = strings.ToLower(strings.TrimSpace(host))
+	host = strings.TrimPrefix(host, "www.")
+	if i := strings.IndexByte(host, ':'); i >= 0 {
+		host = host[:i]
+	}
+	parts := strings.Split(host, ".")
+	if len(parts) <= 2 {
+		return host
+	}
+	second := map[string]bool{"co": true, "com": true, "net": true, "org": true, "ac": true, "gov": true, "edu": true, "ne": true, "or": true}
+	if len(parts[len(parts)-1]) == 2 && second[parts[len(parts)-2]] && len(parts) >= 3 {
+		return strings.Join(parts[len(parts)-3:], ".")
+	}
+	return strings.Join(parts[len(parts)-2:], ".")
+}
+
+func hostOf(raw string) string {
+	if p, err := url.Parse(strings.TrimSpace(raw)); err == nil && p.Host != "" {
+		return p.Host
+	}
+	return ""
+}
+
+// itemSourceHost 图片来源站 host：页面 Referer 优先，其次标签子目录首段（host/标签），最后图片自身 host
+func itemSourceHost(item imgItem, sub string) string {
+	if h := hostOf(item.Referer); h != "" {
+		return h
+	}
+	if first, _, _ := strings.Cut(sub, "/"); strings.Contains(first, ".") {
+		return first
+	}
+	return hostOf(item.URL)
+}
+
+// hashDomainsOf 一条哈希记录可归属的域名集合：Source、保存路径首段（host 目录）、图片 URL host
+func hashDomainsOf(info *hashInfo, imgURLs []string) map[string]bool {
+	out := map[string]bool{}
+	add := func(host string) {
+		if host != "" {
+			out[registrableDomain(host)] = true
+		}
+	}
+	if info != nil {
+		add(info.Source)
+		if first, _, _ := strings.Cut(info.Rel, "/"); strings.Contains(first, ".") {
+			add(first)
+		}
+	}
+	for _, u := range imgURLs {
+		add(hostOf(u))
+	}
+	return out
+}
+
+// matchingHashDigests 返回与给定网址同域名的哈希 digest -> 域名（调用方持有 indexMu）
+func matchingHashDigests(index *hashIndex, urls []string) map[string]string {
+	want := map[string]bool{}
+	for _, u := range urls {
+		if h := hostOf(u); h != "" {
+			want[registrableDomain(h)] = true
+		}
+	}
+	out := map[string]string{}
+	if len(want) == 0 {
+		return out
+	}
+	urlsByDigest := map[string][]string{}
+	for u, d := range index.URLs {
+		urlsByDigest[d] = append(urlsByDigest[d], u)
+	}
+	for digest, info := range index.Hashes {
+		for dom := range hashDomainsOf(info, urlsByDigest[digest]) {
+			if want[dom] {
+				out[digest] = dom
+				break
+			}
+		}
+	}
+	return out
+}
+
+type hashOverlap struct {
+	Host  string `json:"host"`
+	Count int    `json:"count"`
+}
+
+// hashOverlapForURLs 查给定网址域名已有的哈希记录数（无重叠返回空）
+func hashOverlapForURLs(saveRoot string, urls []string) []hashOverlap {
+	index := getHashIndex(saveRoot, nil)
+	indexMu.Lock()
+	defer indexMu.Unlock()
+	counts := map[string]int{}
+	for _, dom := range matchingHashDigests(index, urls) {
+		counts[dom]++
+	}
+	var out []hashOverlap
+	for dom, n := range counts {
+		out = append(out, hashOverlap{Host: dom, Count: n})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Host < out[j].Host })
+	return out
+}
+
+// clearHashesForURLs 只清给定网址域名相关的哈希/URL 记录，返回清除条数。
+// 已下载图片保留；墓碑防重启扫描把保留图片的哈希加回来。
+func clearHashesForURLs(saveRoot string, urls []string) int {
+	index := getHashIndex(saveRoot, nil)
+	indexMu.Lock()
+	defer indexMu.Unlock()
+	dead := matchingHashDigests(index, urls)
+	if len(dead) == 0 {
+		return 0
+	}
+	if index.Cleared == nil {
+		index.Cleared = map[string]bool{}
+	}
+	for digest := range dead {
+		delete(index.Hashes, digest)
+		index.Cleared[digest] = true
+	}
+	for u, d := range index.URLs {
+		if _, ok := dead[d]; ok {
+			delete(index.URLs, u)
+		}
+	}
+	saveHashIndexLocked(saveRoot, index)
+	return len(dead)
 }
 
 // ---------------------------------------------------------------- 任务
@@ -1545,12 +1690,13 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 		stateMu.Unlock()
 		if dedupe && index != nil {
 			indexMu.Lock()
-			hi := &hashInfo{Rel: rel, Size: int64(len(data))}
+			hi := &hashInfo{Rel: rel, Size: int64(len(data)), Source: itemSourceHost(item, sub)}
 			if st, err := os.Stat(path); err == nil {
 				hi.ModTime = st.ModTime().Unix()
 			}
 			index.Hashes[digest] = hi
 			index.URLs[item.URL] = digest
+			delete(index.Cleared, digest)
 			indexMu.Unlock()
 			if flush {
 				saveHashIndex(saveRoot, index)

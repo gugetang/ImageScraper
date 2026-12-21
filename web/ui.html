@@ -1138,11 +1138,22 @@ urlTagState=null;tagMode='default';urlTagQuery='';autoUrlText='';
 const ts=document.getElementById('tagSearch');if(ts)ts.value='';
 if(tagModalOpen)closeTagModal();
 renderUrlTags();renderUrlStatus(null)}
+// 同网址哈希重叠：之前采过（有哈希记录）才提示可清空重新采集，无重叠不打扰。
+// 返回 true=用户确认清空（提交时带 clear_hashes），false=保留哈希直接采集。
+async function confirmClearHashes(urls){
+const list=(urls||[]).filter(Boolean);
+if(!list.length)return false;
+let overlap=[];
+try{const r=await api('/api/hash-overlap',{urls:list});overlap=(r&&r.overlap)||[]}catch(e){return false}
+if(!overlap.length)return false;
+const desc=overlap.map(o=>o.host+' '+o.count+' 张').join('、');
+return confirm('该网址之前采过（哈希记录：'+desc+'），重新采集会被去重跳过。\n\n确定：清空该网址哈希重新采集（已下载图片保留，云盘不动，其它网址不受影响）\n取消：保留哈希直接采集（已采图片跳过）')}
 async function queueCrawl(){
 const{urls,body}=crawlBody();
 const finalUrls=applyTagSelection(body,urls);
 if(!curCats.size&&!finalUrls.length){
 toast('请选择关键词或填网址');return}
+if(await confirmClearHashes(finalUrls))body.clear_hashes=true;
 const r=await api('/api/crawl',body);
 if(r.ok){
 // 添加成功：当前页面变成任务页，参数保留显示；点 + 再开默认页
@@ -1471,7 +1482,9 @@ if(t.status==='paused'&&editingTaskId===t.id){await saveEdit();return}
 if(t.status==='running'||t.status==='queued'){taskControl(t.id,'pause');return}
 if(t.status==='paused'){taskControl(t.id,'resume');return}
 // cleared/done/cancelled/failed：开始采集=按原参数新建，删旧壳
-const r=await api('/api/crawl',t.body||{});
+const restartBody=Object.assign({},t.body||{});
+if(t.status!=='cleared'&&await confirmClearHashes(restartBody.urls||[]))restartBody.clear_hashes=true;
+const r=await api('/api/crawl',restartBody);
 if(r.ok){await api('/api/task-control',{id:t.id,action:'delete'});
 selectedTaskId=r.task_id||null;editingTaskId=null;unhideTab(selectedTaskId)}
 toast(r.ok?'已开始采集':'失败：'+(r.error||''));loadTasks();loadFiles()}

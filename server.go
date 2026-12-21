@@ -1662,17 +1662,44 @@ func handlePOST(w http.ResponseWriter, r *http.Request, path string) {
 		}
 	case "/api/url-tags":
 		handleURLTags(w, body)
+	case "/api/hash-overlap":
+		// 开始采集前查同网址哈希重叠：有记录才提示可清空重新采集
+		var urls []string
+		switch raw := body["urls"].(type) {
+		case []any:
+			for _, v := range raw {
+				urls = append(urls, str(v))
+			}
+		case string:
+			urls = strings.Split(raw, "\n")
+		}
+		cfgMu.RLock()
+		dir := cfg.SaveDir
+		cfgMu.RUnlock()
+		overlap := hashOverlapForURLs(dir, urls)
+		if overlap == nil {
+			overlap = []hashOverlap{}
+		}
+		sendJSON(w, map[string]any{"ok": true, "overlap": overlap}, 200)
 	case "/api/crawl":
 		opts, title, errStr := buildCrawlOpts(body)
 		if errStr != "" {
 			sendJSON(w, map[string]any{"error": errStr}, 400)
 			return
 		}
+		clearedHashes := 0
+		if boolOf(body["clear_hashes"]) && !opts.TestOnly && len(opts.URLs) > 0 {
+			// 用户确认清空该网址哈希重新采集：只清同域名记录，图片保留、云盘不动
+			cfgMu.RLock()
+			dir := cfg.SaveDir
+			cfgMu.RUnlock()
+			clearedHashes = clearHashesForURLs(dir, opts.URLs)
+		}
 		if !opts.TestOnly {
 			clearTestTasks() // 添加真实任务后清空采集测试数据（默认表单参数保留在前端）
 		}
 		task := startTask(title, opts, body) // 立即并行执行, 旧 queue 入参忽略
-		sendJSON(w, map[string]any{"ok": true, "task_id": task.ID, "queued": false}, 200)
+		sendJSON(w, map[string]any{"ok": true, "task_id": task.ID, "queued": false, "cleared_hashes": clearedHashes}, 200)
 	case "/api/openlist/test":
 		cfgMu.RLock()
 		ol := make(map[string]any, len(cfg.OpenList))
