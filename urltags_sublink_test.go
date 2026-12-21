@@ -470,3 +470,83 @@ func TestParseNavAnchorsVariants(t *testing.T) {
 		t.Fatalf("裸链接不应识别导航: %+v", got)
 	}
 }
+
+// Lang BFS 逻辑（2026-12-21）：提取有网址就记录，再顺网址往下提，
+// 不只提取填写的网址；相同网址对比去重。首页一层 209 标签、
+// 1 级平铺、台湾下 0，就是没顺网址往下提。
+// 夹具：首页 nav 下拉台湾 + 220 个首页链接，台湾页再链图集，
+// 同一图集以 www/裸域/http/尾斜杠/分页变体重复出现，只抓一次。
+func TestProbeURLTagsBFSRecordAndFollowDedupe(t *testing.T) {
+	home := `<div class="nav"><ul>` +
+		`<li><a href="/">本站首页</a></li>` +
+		`<li><a href="/album/">女神图集</a><div class="sub"><dl><dt>地域</dt>` +
+		`<dd><a href='/album/t165/' title='台湾'>台湾</a></dd></dl></div></li>` +
+		`<li><a href="/news/">女神情报</a></li></ul></div>`
+	for i := 0; i < 220; i++ {
+		home += `<a href="/album/` + itoa(60000+i) + `">首页图集` + itoa(i) + ` 40张</a>`
+	}
+	pages := map[string]string{
+		"https://www.example.com/": home,
+		"https://www.example.com/album/": `<a href="/album/t165/">台湾</a>` +
+			`<a href="https://example.com/album/t165">台湾</a>` +
+			`<a href="http://www.example.com/album/t165/?p=2">台湾2</a>`,
+		"https://www.example.com/album/t165/": `<h1>台湾女神</h1>` +
+			`<a href="/album/23533">米妮甜心 50张</a>` +
+			`<a href="https://example.com/album/23533/">米妮甜心 50张</a>` +
+			`<a href="/album/29425">邻家女孩 28张</a>` +
+			`<a href="/album/t165/?p=2">2</a><a href="/album/t165/2/">2</a>`,
+		"https://www.example.com/news/": `<a href="/news/pic/">美女图片</a>`,
+		"https://www.example.com/news/pic/": `<a href="/news/51441">校花教室自拍 12张</a>`,
+	}
+	fetched := map[string]int{}
+	old := urlTagsFetchFn
+	t.Cleanup(func() { urlTagsFetchFn = old })
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+		fetched[canonicalTagURLKey(rawURL)]++
+		if htmlText, ok := pages[rawURL]; ok {
+			return []byte(htmlText), "text/html", rawURL, nil
+		}
+		return []byte("<html></html>"), "text/html", rawURL, nil
+	}
+	out := probeURLTagsDepth("", "https://www.example.com/", 2)
+	if out["tag_total"].(int) <= 220 {
+		t.Fatalf("BFS 往下提后标签总数应 >220，实际 %v pages=%v", out["tag_total"], out["pages_fetched"])
+	}
+	for k, n := range fetched {
+		if n > 1 {
+			t.Fatalf("相同网址 %s 应只抓一次，实际 %d 次", k, n)
+		}
+	}
+	if fetched[canonicalTagURLKey("https://www.example.com/album/t165/")] != 1 {
+		t.Fatalf("台湾页应被顺网址抓到一次: %v", fetched)
+	}
+	byURL := map[string]*urlTagNode{}
+	parentOf := map[string]*urlTagNode{}
+	depthOf := map[string]int{}
+	var walk func(n, p *urlTagNode, d int)
+	walk = func(n, p *urlTagNode, d int) {
+		byURL[n.URL] = n
+		parentOf[n.URL] = p
+		depthOf[n.URL] = d
+		for _, c := range n.Children {
+			walk(c, n, d+1)
+		}
+	}
+	walk(out["tree"].([]*urlTagNode)[0], nil, 0)
+	taiwan := byURL["https://www.example.com/album/t165/"]
+	if taiwan == nil || depthOf[taiwan.URL] != 2 {
+		t.Fatalf("台湾应嵌套为 2 级: %+v depth=%d", taiwan, depthOf["https://www.example.com/album/t165/"])
+	}
+	for u, want := range map[string]int{
+		"https://www.example.com/album/23533": 50,
+		"https://www.example.com/album/29425": 28,
+	} {
+		node := byURL[u]
+		if node == nil || node.ImageCount != want {
+			t.Fatalf("台湾图集 %s 应进树带张数 %d: %+v", u, want, node)
+		}
+		if p := parentOf[u]; p != taiwan {
+			t.Fatalf("台湾图集 %s 应挂台湾下，实际父级 %+v", u, p)
+		}
+	}
+}

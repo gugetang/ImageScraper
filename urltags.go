@@ -313,6 +313,35 @@ func samePageURL(a, b string) bool {
 	return norm(a) == norm(b)
 }
 
+// canonicalTagURLKey 相同网址对比去重键（Lang：遇到相同的网址就对比去重）：
+// http/https、www/裸域、尾斜杠、fragment、query 顺序、列表分页
+// （?p=2、/album/hd/102/）都归一到同一键，只记录/抓取一次；
+// 图集详情分页 ?p=2 图片不同，保留页码不归一。
+func canonicalTagURLKey(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return strings.TrimSuffix(strings.TrimSpace(raw), "/")
+	}
+	host := strings.TrimPrefix(strings.ToLower(u.Host), "www.")
+	path := strings.TrimSuffix(u.Path, "/")
+	if isListPaginationSegs(urlPathSegs(raw)) {
+		if i := strings.LastIndex(path, "/"); i >= 0 {
+			path = path[:i]
+		}
+	}
+	q := u.Query()
+	if !isDetailPageURL(raw) {
+		for _, k := range []string{"p", "page", "pageno", "page_no"} {
+			q.Del(k)
+		}
+	}
+	key := host + path
+	if enc := q.Encode(); enc != "" {
+		key += "?" + enc
+	}
+	return key
+}
+
 // extractURLTags 从单页 HTML 提取标签：同站子链接、去重合并、过滤导航、同名加路径区分。
 // 返回标签列表(上限1000)、有效标签总数、是否因超过上限被截断。
 func extractURLTags(htmlText, pageURL string) ([]urlTag, int, bool) {
@@ -520,7 +549,10 @@ func extractURLTagsRaw(htmlText, pageURL string) ([]urlTag, int, bool) {
 	if err != nil || page.Host == "" {
 		return nil, 0, false
 	}
-	navInfo := parseNavAnchors(htmlText, pageURL)
+	navInfo := map[string]navAnchorInfo{}
+	for u, info := range parseNavAnchors(htmlText, pageURL) {
+		navInfo[canonicalTagURLKey(u)] = info
+	}
 	var tags []urlTag
 	indexByURL := map[string]int{}
 	seenValid := map[string]bool{}
@@ -603,7 +635,7 @@ func extractURLTagsRaw(htmlText, pageURL string) ([]urlTag, int, bool) {
 		if name == "" || (isNavTagName(name) && !isDetail) {
 			continue
 		}
-		if i, ok := indexByURL[clean]; ok {
+		if i, ok := indexByURL[canonicalTagURLKey(clean)]; ok {
 			tags[i].Count++
 			if tags[i].DeclaredImageCount == 0 {
 				tags[i].DeclaredImageCount = declared
@@ -613,7 +645,7 @@ func extractURLTagsRaw(htmlText, pageURL string) ([]urlTag, int, bool) {
 				tags[i].Name = name
 			}
 			// 同一 URL 下拉+顶行都出现：顶行身份与名称优先（岛国美女 vs 日本）
-			if ni, ok := navInfo[clean]; ok {
+			if ni, ok := navInfo[canonicalTagURLKey(clean)]; ok {
 				if ni.top && !tags[i].NavTop {
 					tags[i].NavTop = true
 					tags[i].NavParent = ""
@@ -626,18 +658,18 @@ func extractURLTagsRaw(htmlText, pageURL string) ([]urlTag, int, bool) {
 			}
 			continue
 		}
-		if seenValid[clean] {
+		if seenValid[canonicalTagURLKey(clean)] {
 			continue // 超上限未收录的重复链接不重复计数
 		}
-		seenValid[clean] = true
+		seenValid[canonicalTagURLKey(clean)] = true
 		total++
 		if urlTagsMaxTags > 0 && len(tags) >= urlTagsMaxTags {
 			truncated = true
 			continue
 		}
-		indexByURL[clean] = len(tags)
+		indexByURL[canonicalTagURLKey(clean)] = len(tags)
 		tg := urlTag{Name: name, URL: clean, Count: 1, DeclaredImageCount: declared}
-		if ni, ok := navInfo[clean]; ok {
+		if ni, ok := navInfo[canonicalTagURLKey(clean)]; ok {
 			tg.NavTop = ni.top
 			if !ni.top {
 				tg.NavParent = ni.parent
@@ -808,23 +840,23 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 			tagTotal += extra
 		}
 		for _, tg := range pageTags {
-			if i, ok := indexByURL[tg.URL]; ok {
+			if i, ok := indexByURL[canonicalTagURLKey(tg.URL)]; ok {
 				merged[i].Count += tg.Count
 				if merged[i].DeclaredImageCount == 0 {
 					merged[i].DeclaredImageCount = tg.DeclaredImageCount
 				}
 				continue
 			}
-			if seenTagURL[tg.URL] {
+			if seenTagURL[canonicalTagURLKey(tg.URL)] {
 				continue
 			}
-			seenTagURL[tg.URL] = true
+			seenTagURL[canonicalTagURLKey(tg.URL)] = true
 			tagTotal++
 			if urlTagsMaxTags > 0 && len(merged) >= urlTagsMaxTags {
 				truncated = true
 				continue
 			}
-			indexByURL[tg.URL] = len(merged)
+			indexByURL[canonicalTagURLKey(tg.URL)] = len(merged)
 			merged = append(merged, tg)
 		}
 	}
@@ -839,6 +871,7 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 		node   *urlTagNode // 本页对应节点（nil=分页等非标签页/起始页未建）
 		attach *urlTagNode // 本页子标签挂载的父节点
 		depth  int         // 节点在树中的层级（根=0）
+		level  int         // BFS 距离（起始页=0，每顺一层网址 +1）
 	}
 	var roots []*urlTagNode
 	nodeByURL := map[string]*urlTagNode{}
@@ -856,7 +889,7 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 		if kind == "album" {
 			n.declaredImageCount = declaredAlbumImageCount(name)
 		}
-		nodeByURL[strings.TrimSuffix(nodeURL, "/")] = n
+		nodeByURL[canonicalTagURLKey(nodeURL)] = n
 		nodeOrder = append(nodeOrder, n)
 		nodeCount++
 		return n
@@ -887,13 +920,30 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 
 	siteNames := map[string]bool{} // 起始页站名候选：图集名回填时排除（详情页 h1 常是站名 logo）
 	nodeSeenImgs := map[*urlTagNode]map[string]bool{}
-	visitedKey := func(s string) string { return strings.TrimSuffix(s, "/") }
+	visitedKey := canonicalTagURLKey
 	visited := map[string]bool{visitedKey(u): true}
 	queue := []*probeQueueItem{{url: u}}
 	// queued 待抓队列项索引：页面先被导航/分页链接入队（无节点）时，
 	// 后续被标签链接发现建了节点，要回填队列项，否则抓到该页时
 	// 子标签挂祖先而非本分类（台湾图集挂到女神图集的根因之一）。
 	queued := map[string]*probeQueueItem{}
+	// BFS 入队（Lang 逻辑）：提取到网址就记录，再顺网址往下提，
+	// 不只提取填写的网址；相同网址对比去重（canonical 键），
+	// 已记录/已入队/已抓的网址不重复入队，分页归一后不爆炸。
+	enqueue := func(rawURL string, node, attach *urlTagNode, depth, level int) bool {
+		key := visitedKey(rawURL)
+		if visited[key] {
+			if qi, ok := queued[key]; ok && qi.node == nil && node != nil {
+				qi.node, qi.attach = node, node // 已入队待抓：回填节点
+			}
+			return false
+		}
+		visited[key] = true
+		qi := &probeQueueItem{url: rawURL, node: node, attach: attach, depth: depth, level: level}
+		queue = append(queue, qi)
+		queued[key] = qi
+		return true
+	}
 	// 首页推荐图集批次过滤时先记下：同层/后续分类页也链到它时
 	// 重新入队抓详情（图集挂分类作叶子，名/数量回填）
 	skippedHomeAlbums := map[string]*urlTagNode{}
@@ -946,13 +996,16 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 		}
 		batch := queue
 		queue = nil
-		if level > 0 && len(roots) > 0 && isHomePageURL(roots[0].URL) {
-			// 首页推荐图集（只被首页链到、无分类发现）不抓详情：
-			// 首页一页链 200+ 详情，逐个抓再跟推荐链接必然爆炸。
-			// 被分类页也链到的图集照常抓（回填图集名/数量）。
+		// BFS 逐项决定抓不抓，不整批中断队列：一项不抓（首页推荐图集
+		// 叶子、深度外图集/非节点页）不影响同层/下层分类页继续往下提。
+		// 分类/标签页在子链深度外继续展开直到分类树提完（台湾在
+		// 首页→女神图集→地域→台湾，深度外才发现，台湾页本身必须抓，
+		// 其图集子链接才进树）；图集是叶子，深度内/所有页面才抓详情。
+		{
 			kept := batch[:0]
 			for _, item := range batch {
-				if item.node != nil && item.node.Kind == "album" {
+				if level > 0 && len(roots) > 0 && isHomePageURL(roots[0].URL) &&
+					item.node != nil && item.node.Kind == "album" {
 					onlyRoot := true
 					for _, p := range discoveryParents[item.node] {
 						if p.node != roots[0] && p.node.Kind != "album" {
@@ -965,28 +1018,12 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 						continue
 					}
 				}
-				kept = append(kept, item)
-			}
-			batch = kept
-			if len(batch) == 0 {
-				break
-			}
-		}
-		if extraCategoryLevel {
-			kept := batch[:0]
-			for _, item := range batch {
-				if item.node == nil || item.node.Kind == "album" {
-					continue // 非节点页（分页/导航）与图集详情页深度外不抓
-				}
-				if isDetailLikeURL(item.url) {
+				if extraCategoryLevel && (item.node == nil || item.node.Kind == "album" || isDetailLikeURL(item.url)) {
 					continue
 				}
 				kept = append(kept, item)
 			}
 			batch = kept
-			if len(batch) == 0 {
-				break
-			}
 		}
 		// 同层处理顺序：浅层分类/标签页先于图集详情页。节点上限/总超时截断时，
 		// 先抓分类页才能发现 B 级→图集的父级关系，图集推荐链接不抢占节点名额。
@@ -1182,11 +1219,11 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 						}
 						recordTagDiscovery(tg, exist)
 						if _, skipped := skippedHomeAlbums[key]; skipped &&
-							len(roots) > 0 && attach != roots[0] && attach.Kind != "album" {
+							len(roots) > 0 && attach != roots[0] && attach.Kind != "album" && depth != 0 {
 							delete(skippedHomeAlbums, key)
-							qi := &probeQueueItem{url: exist.URL, node: exist, attach: exist, depth: item.depth + 1}
-							queue = append(queue, qi)
-							queued[key] = qi
+							delete(visited, key)
+							delete(queued, key)
+							enqueue(exist.URL, exist, exist, item.depth+1, level+1)
 						}
 						childNodes[key] = exist
 						if qi, ok := queued[key]; ok && qi.node == nil {
@@ -1212,34 +1249,37 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 					}
 				}
 			}
-			// 子链模式持续入队，深度外批次只抓分类/标签节点页
-			//（见 extraCategoryLevel）；当前页面 depth=0 不跟任何子链。
+			// 记录即入队：本页提取到的每个网址都顺着往下提一层
+			//（分类页和图集都入队，图集抓不抓由 BFS 逐项过滤决定），
+			// 不依赖 follow-link 过滤是否放行；相同网址去重不重复抓。
+			if depth != 0 {
+				for _, tg := range pageTags {
+					if node := childNodes[visitedKey(tg.URL)]; node != nil {
+						enqueue(tg.URL, node, node, item.depth+1, level+1)
+					}
+				}
+			}
+			// 非标签链接（分页/导航等）也入队到达更深层，子标签挂祖先；
+			// 当前页面 depth=0 不跟任何子链。
 			if depth != 0 {
 				for _, link := range probeFollowLinks(pg.htmlText, pg.finalURL, startHost) {
 					if visited[visitedKey(link)] {
 						continue
 					}
-					// 列表分页不跟（勾选分类采集时程序跟全部分页）；
-					// 提取跟分页等于全站爬取，子链2 爆炸/被限流后
-					// 只剩首页约 220 标签。详情页入队但批次过滤：
-					// 只被首页链到的推荐图集不抓（见下方 batch 过滤）。
+					// 列表分页归一到分类页本身去重，不单独抓（勾选分类
+					// 采集时程序跟全部分页）；详情分页保留页码。
 					if isListPaginationURL(link) ||
 						(isPaginationLink(pg.finalURL, link) && !isDetailPageURL(pg.finalURL)) {
 						visited[visitedKey(link)] = true
 						continue
 					}
-					visited[visitedKey(link)] = true
-					var qi *probeQueueItem
 					if child, ok := childNodes[visitedKey(link)]; ok {
-						qi = &probeQueueItem{url: link, node: child, attach: child, depth: item.depth + 1}
+						enqueue(link, child, child, item.depth+1, level+1)
 					} else if exist, ok := nodeByURL[visitedKey(link)]; ok {
-						qi = &probeQueueItem{url: link, node: exist, attach: exist, depth: item.depth + 1}
+						enqueue(link, exist, exist, item.depth+1, level+1)
 					} else {
-						// 分页/导航等非标签页：不建节点，子标签挂当前祖先
-						qi = &probeQueueItem{url: link, attach: attach, depth: item.depth}
+						enqueue(link, nil, attach, item.depth, level+1)
 					}
-					queue = append(queue, qi)
-					queued[visitedKey(link)] = qi
 				}
 			}
 		}
