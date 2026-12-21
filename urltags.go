@@ -48,6 +48,14 @@ type urlTagNode struct {
 	declaredImageCount int
 }
 
+// discoveryParent 节点的一次发现关系：父节点 + 发现时抓取层级。
+// 图集重挂时层级深的分类优先（台湾分类页发现的图集挂台湾，
+// 不被首页推荐/浅层分类抢走）。
+type discoveryParent struct {
+	node  *urlTagNode
+	level int
+}
+
 const (
 	urlTagsMaxTags     = 0                // 返回标签数上限：0=不限（Lang 不限原则，大站提取不截断）
 	urlTagsWorkers     = 8                // 提取标签并发工人数(实际抓取再受全局信号量限制)
@@ -106,6 +114,75 @@ var navTagNames = map[string]bool{
 
 // navPathHints 路径含这些段的链接多为账号/功能页，直接过滤
 var navPathHints = []string{"/login", "/signin", "/register", "/signup", "/logout", "/signout"}
+
+// sameSiteHost 同站判定：www 与裸域算同一站（采集侧 registrableDomain 同口径，
+// 提取侧此前精确匹配 host，分类页里裸域图集链接会被整批过滤）。
+// 只放宽 www/裸域，其它子域仍算跨站不跟。
+func sameSiteHost(a, b string) bool {
+	norm := func(h string) string {
+		return strings.TrimPrefix(strings.ToLower(strings.TrimSpace(h)), "www.")
+	}
+	return norm(a) == norm(b)
+}
+
+// isDetailPageURL 详情页判定：末段为数字 ID（可带 .html 等扩展名）。
+// 图集 /album/23861 与文章 /news/51441 都是详情页；linkPriority 把 news
+// 整段降为低价值，文章此前被排除在标签树外（Lang 截图：美女图片子链接没拉到）。
+func isDetailPageURL(rawURL string) bool {
+	segs := urlPathSegs(rawURL)
+	if len(segs) == 0 {
+		return false
+	}
+	last := segs[len(segs)-1]
+	if ext := path.Ext(last); ext != "" {
+		last = strings.TrimSuffix(last, ext)
+	}
+	if len(segs) >= 2 {
+		switch segs[len(segs)-2] {
+		case "page", "p", "pg": // /page/2 分页不是详情页
+			return false
+		}
+	}
+	if len(last) < 2 { // 单数字末段多为分类编号（/cat/1），不算详情
+		return false
+	}
+	for _, c := range last {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// isDetailLikeURL 深度外一层不抓的详情页：数字 ID 详情，或
+// /album/1 这类单数字 ID 但父段明确是图集/文章的详情。
+func isDetailLikeURL(rawURL string) bool {
+	if isDetailPageURL(rawURL) {
+		return true
+	}
+	segs := urlPathSegs(rawURL)
+	if len(segs) < 2 {
+		return false
+	}
+	switch segs[len(segs)-2] {
+	case "album", "news", "article", "post", "detail", "gallery", "photo":
+	default:
+		return false
+	}
+	last := segs[len(segs)-1]
+	if ext := path.Ext(last); ext != "" {
+		last = strings.TrimSuffix(last, ext)
+	}
+	if last == "" {
+		return false
+	}
+	for _, c := range last {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
 
 func normalizeTagName(s string) string {
 	s = htmlpkg.UnescapeString(s)
@@ -195,9 +272,10 @@ func extractURLTagsRaw(htmlText, pageURL string) ([]urlTag, int, bool) {
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
 			continue
 		}
-		if !strings.EqualFold(u.Host, page.Host) {
-			continue // 只取同站一级链接
+		if !sameSiteHost(u.Host, page.Host) {
+			continue // 只取同站一级链接（www/裸域同站）
 		}
+		u.Host = page.Host // 裸域/www 链接归一到本页 host，避免同一图集建两个节点
 		if imageExts[strings.ToLower(filepath.Ext(u.Path))] {
 			continue
 		}
@@ -247,7 +325,7 @@ func extractURLTagsRaw(htmlText, pageURL string) ([]urlTag, int, bool) {
 		// 详情页（图集）链接不按导航词过滤：封面链接名回退为数字 ID 时
 		// 会被分页数字规则误杀，图集节点根本不建；先以 ID 占位，
 		// 抓到详情页后用 h1/title 图集名回填。
-		isDetail := linkPriority(clean) == 0 && pageNumRe.MatchString(name) &&
+		isDetail := isDetailPageURL(clean) && pageNumRe.MatchString(name) &&
 			!isPaginationLink(pageURL, clean)
 		if name == "" || (isNavTagName(name) && !isDetail) {
 			continue
@@ -368,9 +446,10 @@ func probeFollowLinks(htmlText, pageURL, startHost string) []string {
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
 			continue
 		}
-		if !strings.EqualFold(u.Host, startHost) {
-			continue // 跨域不跟
+		if !sameSiteHost(u.Host, startHost) {
+			continue // 跨域不跟（www/裸域同站）
 		}
+		u.Host = startHost // 归一 host，与标签节点 URL 对齐去重
 		if imageExts[strings.ToLower(filepath.Ext(u.Path))] {
 			continue
 		}
@@ -472,7 +551,7 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 	var roots []*urlTagNode
 	nodeByURL := map[string]*urlTagNode{}
 	var nodeOrder []*urlTagNode // 创建顺序（重挂时子节点顺序稳定）
-	discoveryParents := map[*urlTagNode][]*urlTagNode{}
+	discoveryParents := map[*urlTagNode][]discoveryParent{}
 	nodeCount := 0
 	newNode := func(name, nodeURL, kind string, count int) *urlTagNode {
 		if urlTagsMaxTags > 0 && nodeCount >= urlTagsMaxTags {
@@ -488,20 +567,23 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 		nodeCount++
 		return n
 	}
-	recordDiscovery := func(child, parent *urlTagNode) {
+	recordDiscovery := func(child, parent *urlTagNode, level int) {
 		if child == nil || parent == nil || child == parent {
 			return
 		}
-		for _, p := range discoveryParents[child] {
-			if p == parent {
+		for i, p := range discoveryParents[child] {
+			if p.node == parent {
+				if level > p.level {
+					discoveryParents[child][i].level = level
+				}
 				return
 			}
 		}
-		discoveryParents[child] = append(discoveryParents[child], parent)
+		discoveryParents[child] = append(discoveryParents[child], discoveryParent{node: parent, level: level})
 	}
 	kindOf := func(nodeURL string, nodeDepth int) string {
-		if linkPriority(nodeURL) == 0 {
-			return "album" // 详情页（末段数字 ID）：图集名节点
+		if isDetailPageURL(nodeURL) {
+			return "album" // 详情页（末段数字 ID，含文章页）：图集名节点
 		}
 		if nodeDepth <= 1 {
 			return "category"
@@ -513,12 +595,21 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 	nodeSeenImgs := map[*urlTagNode]map[string]bool{}
 	visitedKey := func(s string) string { return strings.TrimSuffix(s, "/") }
 	visited := map[string]bool{visitedKey(u): true}
-	queue := []probeQueueItem{{url: u}}
+	queue := []*probeQueueItem{{url: u}}
+	// queued 待抓队列项索引：页面先被导航/分页链接入队（无节点）时，
+	// 后续被标签链接发现建了节点，要回填队列项，否则抓到该页时
+	// 子标签挂祖先而非本分类（台湾图集挂到女神图集的根因之一）。
+	queued := map[string]*probeQueueItem{}
 	startHost := ""
 	pagesFetched, pageErrors := 0, 0
 	timedOut := false
 	for level := 0; len(queue) > 0; level++ {
-		if depth >= 0 && level > depth {
+		// 子链模式多抓一层分类页：分类层级常比子链层数深一层
+		//（高清套图→女神图集→地域→台湾，子链2 抓不到台湾页，
+		// 其图集子链接就进不了树）。深度外一层只抓分类/列表页，
+		// 不抓图集/文章详情页，详情节点靠名称张数显示数量。
+		extraCategoryLevel := depth >= 1 && level == depth+1
+		if depth >= 0 && level > depth && !extraCategoryLevel {
 			break
 		}
 		if ctx.Err() != nil {
@@ -527,6 +618,22 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 		}
 		batch := queue
 		queue = nil
+		if extraCategoryLevel {
+			kept := batch[:0]
+			for _, item := range batch {
+				if item.node != nil && item.node.Kind == "album" {
+					continue
+				}
+				if isDetailLikeURL(item.url) {
+					continue
+				}
+				kept = append(kept, item)
+			}
+			batch = kept
+			if len(batch) == 0 {
+				break
+			}
+		}
 		// 同层处理顺序：浅层分类/标签页先于图集详情页。节点上限/总超时截断时，
 		// 先抓分类页才能发现 B 级→图集的父级关系，图集推荐链接不抢占节点名额。
 		sort.SliceStable(batch, func(i, j int) bool {
@@ -683,8 +790,11 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 							!pageNumRe.MatchString(tg.Name) && !siteNames[tg.Name] {
 							exist.Name = tg.Name // 占位名/站名被更好的锚文本/alt 名升级
 						}
-						recordDiscovery(exist, attach)
+						recordDiscovery(exist, attach, level)
 						childNodes[key] = exist
+						if qi, ok := queued[key]; ok && qi.node == nil {
+							qi.node, qi.attach = exist, exist // 已入队待抓：回填节点
+						}
 						continue
 					}
 					child := newNode(tg.Name, tg.URL, kindOf(tg.URL, item.depth+1), tg.Count)
@@ -694,25 +804,33 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 					if child.declaredImageCount == 0 && tg.DeclaredImageCount > 0 {
 						child.declaredImageCount = tg.DeclaredImageCount
 					}
-					recordDiscovery(child, attach)
+					recordDiscovery(child, attach, level)
 					attach.Children = append(attach.Children, child)
 					childNodes[key] = child
+					if qi, ok := queued[key]; ok && qi.node == nil {
+						qi.node, qi.attach = child, child
+					}
 				}
 			}
-			if depth < 0 || level < depth {
+			// 子链模式在 level==depth 时也入队下一层，深度外一层只抓分类页
+			//（见 extraCategoryLevel）；当前页面 depth=0 不跟任何子链。
+			if depth < 0 || (depth >= 1 && level <= depth) {
 				for _, link := range probeFollowLinks(pg.htmlText, pg.finalURL, startHost) {
 					if visited[visitedKey(link)] {
 						continue
 					}
 					visited[visitedKey(link)] = true
+					var qi *probeQueueItem
 					if child, ok := childNodes[visitedKey(link)]; ok {
-						queue = append(queue, probeQueueItem{url: link, node: child, attach: child, depth: item.depth + 1})
+						qi = &probeQueueItem{url: link, node: child, attach: child, depth: item.depth + 1}
 					} else if exist, ok := nodeByURL[visitedKey(link)]; ok {
-						queue = append(queue, probeQueueItem{url: link, node: exist, attach: exist, depth: item.depth + 1})
+						qi = &probeQueueItem{url: link, node: exist, attach: exist, depth: item.depth + 1}
 					} else {
 						// 分页/导航等非标签页：不建节点，子标签挂当前祖先
-						queue = append(queue, probeQueueItem{url: link, attach: attach, depth: item.depth})
+						qi = &probeQueueItem{url: link, attach: attach, depth: item.depth}
 					}
+					queue = append(queue, qi)
+					queued[visitedKey(link)] = qi
 				}
 			}
 		}
@@ -915,12 +1033,13 @@ func countOwnPageImages(htmlText, pageURL string, seen map[string]bool) int {
 // 重挂规则：
 //   - 分类/标签节点：挂最长路径前缀祖先（/album/t108/ → /album/）；
 //     无路径祖先时挂最深的发现父级（/tag/x 从 /cat/a 发现 → 挂 /cat/a）。
-//   - 图集节点：挂最深的发现分类（首页+B 级都链到时挂 B 级），
-//     只被首页链到时挂路径祖先（/album/23861 → /album/），都没有才挂根。
-//   - 低价值详情页（/news/51441 文章页）不进树，避免污染层级；
-//     其子节点改挂其它候选父级。起始页本身永不剔除。
+//   - 图集/文章节点：挂发现层级最深的分类（首页推荐+B 级都链到时挂 B 级，
+//     台湾分类页发现的图集挂台湾），只被首页链到时挂路径祖先
+//     （/album/23861 → /album/），都没有才挂根。
+//   - 文章页（/news/51441）是分类页子链接，进树作图集 chip；
+//     只有关于/帮助/账号等功能页不进树。起始页本身永不剔除。
 //   - kind 按新深度重算：1 级 category、更深 tag、图集 album 不变。
-func rebuildTagTree(roots, order []*urlTagNode, discovery map[*urlTagNode][]*urlTagNode) []*urlTagNode {
+func rebuildTagTree(roots, order []*urlTagNode, discovery map[*urlTagNode][]discoveryParent) []*urlTagNode {
 	if len(roots) == 0 || len(order) == 0 {
 		return roots
 	}
@@ -932,10 +1051,23 @@ func rebuildTagTree(roots, order []*urlTagNode, discovery map[*urlTagNode][]*url
 	for _, n := range order {
 		segsOf[n] = urlPathSegs(n.URL)
 	}
+	// 功能页不进树；news 文章是分类子链接，保留（此前 linkPriority==2
+	// 把 /news/51441 文章整批排除，Lang 截图美女图片子链接没拉到）。
+	functionalSegs := map[string]bool{
+		"about": true, "find": true, "help": true, "login": true,
+		"register": true, "contact": true, "privacy": true, "terms": true,
+		"signin": true, "signup": true, "logout": true, "signout": true,
+	}
 	excluded := map[*urlTagNode]bool{}
 	for _, n := range order {
-		if !rootSet[n] && linkPriority(n.URL) == 2 && len(segsOf[n]) >= 2 {
-			excluded[n] = true // 文章/关于等低价值详情页
+		if rootSet[n] || len(segsOf[n]) < 2 {
+			continue
+		}
+		for _, seg := range segsOf[n] {
+			if functionalSegs[seg] {
+				excluded[n] = true
+				break
+			}
 		}
 	}
 	isPrefix := func(a, b []string) bool {
@@ -965,16 +1097,33 @@ func rebuildTagTree(roots, order []*urlTagNode, discovery map[*urlTagNode][]*url
 		}
 		return best
 	}
-	// 发现父级候选：非图集、未剔除；按路径深度降序、同深按发现先后
-	discoveryCandidates := func(n *urlTagNode) []*urlTagNode {
-		var cands []*urlTagNode
+	// 发现父级候选：非图集、未剔除；排序先比与本节点路径的共同前缀
+	//（/album/taiwan/ 与 /album/9001 同属 album 段），再比发现层级
+	//（深层分类页发现的图集挂该分类，不被首页推荐抢走），最后路径深度。
+	sharedPrefix := func(a, b []string) int {
+		n := 0
+		for n < len(a) && n < len(b) && a[n] == b[n] {
+			n++
+		}
+		return n
+	}
+	discoveryCandidates := func(n *urlTagNode) []discoveryParent {
+		var cands []discoveryParent
 		for _, p := range discovery[n] {
-			if p != n && !excluded[p] && p.Kind != "album" {
+			if p.node != n && !excluded[p.node] && p.node.Kind != "album" {
 				cands = append(cands, p)
 			}
 		}
 		sort.SliceStable(cands, func(i, j int) bool {
-			return len(segsOf[cands[i]]) > len(segsOf[cands[j]])
+			si := sharedPrefix(segsOf[cands[i].node], segsOf[n])
+			sj := sharedPrefix(segsOf[cands[j].node], segsOf[n])
+			if si != sj {
+				return si > sj
+			}
+			if cands[i].level != cands[j].level {
+				return cands[i].level > cands[j].level
+			}
+			return len(segsOf[cands[i].node]) > len(segsOf[cands[j].node])
 		})
 		return cands
 	}
@@ -987,25 +1136,23 @@ func rebuildTagTree(roots, order []*urlTagNode, discovery map[*urlTagNode][]*url
 		cands := discoveryCandidates(n)
 		var chosen *urlTagNode
 		if n.Kind == "album" {
-			// 图集：最深发现分类与路径祖先比深度，深者胜（B 级胜首页/路径 A 级）
-			bestDepth := -1
-			if anc != nil {
-				chosen, bestDepth = anc, len(segsOf[anc])
-			}
+			// 图集/文章：发现层级最深的分类优先（台湾页发现挂台湾），
+			// 没有非根发现分类时挂路径祖先（只被首页链到的图集挂 A 级）
 			for _, c := range cands {
-				if rootSet[c] {
-					continue
+				if !rootSet[c.node] {
+					chosen = c.node
+					break
 				}
-				if len(segsOf[c]) > bestDepth {
-					chosen, bestDepth = c, len(segsOf[c])
-				}
+			}
+			if chosen == nil {
+				chosen = anc
 			}
 		} else if anc != nil && !rootSet[anc] {
 			chosen = anc // 分类/标签：路径层级优先于发现关系
 		} else {
 			for _, c := range cands {
-				if !rootSet[c] {
-					chosen = c
+				if !rootSet[c.node] {
+					chosen = c.node
 					break
 				}
 			}

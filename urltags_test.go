@@ -477,9 +477,13 @@ func TestProbeURLTagsTreeXsnvshenShape(t *testing.T) {
 	if p := parentOf["https://example.com/girl/18310"]; p == nil || p.URL != "https://example.com/girl/t79/" {
 		t.Fatalf("模特页应挂 /girl/t79/ 下，实际父级 %+v", p)
 	}
-	// 文章页不进标签树（低价值详情页污染层级）
-	if _, ok := byURL["https://example.com/news/51441"]; ok {
-		t.Fatal("文章页 /news/51441 不应进标签树")
+	// 文章页是分类子链接，进标签树挂资讯分类下（Lang 截图：美女图片子链接没拉到）
+	art := byURL["https://example.com/news/51441"]
+	if art == nil || art.Kind != "album" {
+		t.Fatalf("文章页 /news/51441 应进标签树作图集节点: %+v", art)
+	}
+	if p := parentOf[art.URL]; p == nil || p.URL != "https://example.com/news/" {
+		t.Fatalf("文章应挂 /news/ 下，实际父级 %+v", p)
 	}
 	// kind 按新层级：A=category，B=tag
 	if byURL["https://example.com/album/"].Kind != "category" ||
