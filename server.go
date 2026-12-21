@@ -275,12 +275,8 @@ func buildCrawlOpts(body map[string]any) (*crawlOpts, string, string) {
 		opts.Sources = normalizeSources(picked)
 	}
 	opts.Keyword = keyword
-	if opts.CrawlAll {
-		opts.Categories = nil
-		opts.Keyword = ""
-		keyword = ""
-		presets = nil
-	}
+	// crawl_all 现在只表示采集模式「所有页面」（翻页/子链不限制），
+	// 不能再沿用旧整站模式清掉勾选的分类/关键词。
 	var rawLines []string
 	switch raw := body["urls"].(type) {
 	case []any:
