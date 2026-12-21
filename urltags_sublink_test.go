@@ -1292,3 +1292,66 @@ func TestExtractURLTagsAllSameDomainLinks(t *testing.T) {
 		t.Fatalf("data-href 卡片应带张数 33: %+v", tg)
 	}
 }
+
+// 线上实测：当前提取网址只显示首页——进度只在整批抓完合并时回报，
+// 抓取期间轮询看到的一直是首页。规格：开始抓某页就回报该页网址；
+// 无新标签子页样本带前 10 个链接原文+判定；pagination_skip 同页去重不双计。
+func TestProbeURLTagsCurrentURLAndDiagLinks(t *testing.T) {
+	pages := map[string]string{
+		"https://www.example.com/": `<a href="/album/t165/">台湾</a><a href="/album/t166/">香港</a>` +
+			`<a href="/album/t165/2/">2</a>`,
+		"https://www.example.com/album/t165/": `<title>台湾</title>` +
+			`<a href="/album/t166/">香港</a><a href="/album/t165/2/">下一页</a>`,
+		"https://www.example.com/album/t166/": `<a href="/">本站首页</a>`,
+	}
+	old := urlTagsFetchFn
+	t.Cleanup(func() { urlTagsFetchFn = old })
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+		if htmlText, ok := pages[rawURL]; ok {
+			return []byte(htmlText), "text/html", rawURL, nil
+		}
+		return []byte("<html></html>"), "text/html", rawURL, nil
+	}
+	var currents []string
+	out := probeURLTagsDepthProgress("", "https://www.example.com/", -1,
+		func(round, pagesFetched, tagTotal int, current string) {
+			currents = append(currents, current)
+		})
+	foundSub := false
+	for _, c := range currents {
+		if c == "https://www.example.com/album/t165/" {
+			foundSub = true
+		}
+	}
+	if len(currents) == 0 || currents[0] != "https://www.example.com/" || !foundSub {
+		t.Fatalf("当前网址应随抓取更新到子页，实际 %v", currents)
+	}
+	diag := out["diag"].(map[string]int)
+	if diag["pagination_skip"] != 2 {
+		t.Fatalf("pagination_skip 应同页去重=2（首页+t165 各1），实际 diag=%v", diag)
+	}
+	samples, _ := out["diag_samples"].([]map[string]any)
+	if len(samples) == 0 {
+		t.Fatalf("无新标签子页应有诊断样本，实际 diag=%v", diag)
+	}
+	var sample map[string]any
+	for _, sm := range samples {
+		if sm["url"] == "https://www.example.com/album/t165/" {
+			sample = sm
+		}
+	}
+	if sample == nil {
+		t.Fatalf("样本应含台湾子页，实际 %v", samples)
+	}
+	links, _ := sample["links"].([]map[string]any)
+	if len(links) == 0 || len(links) > 10 {
+		t.Fatalf("样本应带前10个链接原文，实际 %v", sample)
+	}
+	reasons := map[string]string{}
+	for _, l := range links {
+		reasons[l["href"].(string)] = l["reason"].(string)
+	}
+	if reasons["/album/t165/2/"] != "pagination" || reasons["/album/t166/"] != "visited" {
+		t.Fatalf("样本链接判定应区分分页/已访，实际 %v", links)
+	}
+}

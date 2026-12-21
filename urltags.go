@@ -1204,6 +1204,18 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 	startHost := ""
 	pagesFetched, pageErrors, rounds := 0, 0, 0
 	lastCurrentURL := u
+	// 进度回报串行化：抓取工人并发回报当前网址，回调（job 状态/测试）不需自带锁。
+	// 当前网址必须在开始抓某页时就回报——旧逻辑整批并发抓完、逐页合并时才回报，
+	// 抓取占绝大部分时间，轮询看到的 current_url 一直停在首页（Lang 实测）。
+	var progressMu sync.Mutex
+	reportProgress := func(round, pages, tags int, current string) {
+		if progress == nil || current == "" {
+			return
+		}
+		progressMu.Lock()
+		progress(round, pages, tags, current)
+		progressMu.Unlock()
+	}
 	timedOut := false
 	for level := 0; len(queue) > 0; level++ {
 		if depth == depthCurrent && level > 0 {
@@ -1283,6 +1295,7 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 				go func() {
 					defer wg.Done()
 					for i := range jobs {
+						reportProgress(round, pagesFetched, tagTotal, batch[i].url)
 						results[i] = fetchProbePage(ctx, proxyStr, batch[i].url, batch[i].referer)
 					}
 				}()
@@ -1430,14 +1443,41 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 				diag["zero_new_tag_pages"]++ // 抓到了但没带来新网址：空壳/导航页/内容与已见相同
 				diag["zero_new_html_bytes"] += pg.htmlBytes
 				if len(diagSamples) < 5 {
+					// 前 10 个链接原文+判定：子页真实 HTML 却无新标签时，
+					// 一眼看清链接形态与全被已访/分页跳过的原因，不再靠猜。
+					var sampleLinks []map[string]any
+					for _, cand := range pageLinkCandidates(pg.htmlText) {
+						if len(sampleLinks) >= 10 {
+							break
+						}
+						href := strings.TrimSpace(cand[0])
+						if href == "" || strings.HasPrefix(href, "#") {
+							continue
+						}
+						abs := resolveURL(pg.finalURL, href)
+						reason := "new"
+						switch {
+						case isListPaginationURL(abs):
+							reason = "pagination"
+						case visited[visitedKey(abs)]:
+							reason = "visited"
+						case seenTagURL[visitedKey(abs)]:
+							reason = "seen_tag"
+						}
+						if r := []rune(href); len(r) > 200 {
+							href = string(r[:200])
+						}
+						sampleLinks = append(sampleLinks, map[string]any{
+							"href": href, "resolved": safeURLForLog(abs), "reason": reason,
+						})
+					}
 					diagSamples = append(diagSamples, map[string]any{
 						"url": safeURLForLog(item.url), "html_bytes": pg.htmlBytes, "title": pg.title,
+						"links": sampleLinks,
 					})
 				}
 			}
-			if progress != nil {
-				progress(round, pagesFetched, tagTotal, pg.finalURL)
-			}
+			reportProgress(round, pagesFetched, tagTotal, pg.finalURL)
 			// 导航链接是全站 chrome：顶行链接父级=根，下拉链接父级=
 			// 所属顶导航项，不按当前页 attach 记录（否则每页的导航
 			// 都会把分类发现关系污染成当前分类，层级平铺/成环）。
@@ -1536,10 +1576,23 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 				enqueueAttempted[key] = true
 				enqueue(rawURL, referer, node, attach, depth, level)
 			}
+			// 分页跳过同页去重：pageTags 与 followLinks 是同一批链接，
+			// 两处都计数会把 pagination_skip 记成双倍（线上 4756 无法判读）。
+			// 注意不能共用 enqueueAttempted：分页 ?p=2 的 canonical 键与
+			// 分类页相同，标记已尝试会把随后出现的分类页本身挡在队列外
+			// （分页先出现时同级分类整批不提，线上 209 的形态之一）。
+			paginationCounted := map[string]bool{}
+			paginationSkipOnce := func(rawURL string) {
+				if paginationCounted[rawURL] {
+					return
+				}
+				paginationCounted[rawURL] = true
+				diag["pagination_skip"]++
+			}
 			if depth != depthCurrent {
 				for _, tg := range pageTags {
 					if (isListPaginationURL(tg.URL) && tg.DeclaredImageCount == 0) || isAccountPath(tg.URL) {
-						diag["pagination_skip"]++
+						paginationSkipOnce(tg.URL)
 						continue // 分页/账号页已记录为标签，不入队抓取防爆炸
 					}
 					// 记录到的网址每个都再提取（Lang 逻辑）：不依赖
@@ -1569,7 +1622,7 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 					// 误判已访、永不入队（同级网址只提第一个的根因之一）。
 					if isListPaginationURL(link) ||
 						(isPaginationLink(pg.finalURL, link) && !isDetailPageURL(pg.finalURL)) {
-						diag["pagination_skip"]++
+						paginationSkipOnce(link)
 						continue
 					}
 					if child, ok := childNodes[visitedKey(link)]; ok {
@@ -1588,9 +1641,7 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 		delete(roundDiag, "enqueued_before")
 		delete(roundDiag, "tags_before")
 		delete(roundDiag, "pages_before")
-		if progress != nil {
-			progress(round, pagesFetched, tagTotal, lastCurrentURL)
-		}
+		reportProgress(round, pagesFetched, tagTotal, lastCurrentURL)
 		if urlTagsMaxTags > 0 && nodeCount >= urlTagsMaxTags && len(merged) >= urlTagsMaxTags && len(queue) > 0 {
 			// 树节点与平铺标签都已达返回上限：再抓也只是计数，提前停并以截断明示，
 			// 避免子链模式对大站白抓到总超时（结果本就是已提取部分）
