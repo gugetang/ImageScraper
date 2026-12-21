@@ -1932,7 +1932,7 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 				maxPages := 50
 				depth := newOpts.Depth
 				if newOpts.CrawlAll || depth < 0 {
-					depth, maxPages = 999, 2000
+					depth, maxPages = 999, 10000
 				}
 				found = collectFromURL(pageURL, depth, maxPages, task.log, task, forcedSub, onFound)
 			}
@@ -2071,12 +2071,12 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 			}
 			found = collectVeilAPI(pageURL, n, task.log, task, onFound)
 		} else if opts.CrawlAll || opts.Depth < 0 {
-			task.log(fmt.Sprintf("整站采集 %s（递归所有同站页面，最多 2000 页）", pageURL))
+			task.log(fmt.Sprintf("整站采集 %s（递归该域名下所有后缀链接页面，详情页优先，最多 10000 页）", pageURL))
 			if opts.CrawlAll {
 				found = collectGenericAPI(pageURL, opts.Count, task.log, task, onFound)
 			}
 			if len(found) == 0 {
-				found = collectFromURL(pageURL, 999, 2000, task.log, task, forcedSub, onFound)
+				found = collectFromURL(pageURL, 999, 10000, task.log, task, forcedSub, onFound)
 			}
 		} else {
 			task.log("采集 " + pageURL)

@@ -1016,6 +1016,44 @@ func resolveURL(base, ref string) string {
 	return b.ResolveReference(r).String()
 }
 
+// linkPriority 整站采集链接优先级：0=疑似详情页（路径末段纯数字 ID，如
+// /album/58672、/girl/17204），1=列表/标签/分页（/album/t169、?p=2 等），
+// 2=新闻/关于/登录等低价值页。所有同站后缀链接都采，只是顺序不同，
+// 避免 BFS 队列被导航/标签/新闻页填满页面上限、图集详情页排不到。
+func linkPriority(rawURL string) int {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return 1
+	}
+	segs := []string{}
+	for _, seg := range strings.Split(u.Path, "/") {
+		if seg != "" {
+			segs = append(segs, strings.ToLower(seg))
+		}
+	}
+	lowValue := map[string]bool{"news": true, "about": true, "find": true, "help": true,
+		"login": true, "register": true, "contact": true, "privacy": true, "terms": true}
+	for _, seg := range segs {
+		if lowValue[seg] {
+			return 2
+		}
+	}
+	if len(segs) > 0 {
+		last := segs[len(segs)-1]
+		numeric := len(last) >= 2
+		for _, c := range last {
+			if c < '0' || c > '9' {
+				numeric = false
+				break
+			}
+		}
+		if numeric {
+			return 0
+		}
+	}
+	return 1
+}
+
 // collectFromURL forcedSub 非 nil 时为选中一级标签的强制子目录（host/标签名，
 // 当前页面为 host）：该页及 depth 内所有子页面图片统一归入，不被页面自身标签覆盖。
 // forcedSub 为 nil 时保持旧行为（每页用自身第一个标签命名）。
@@ -1042,10 +1080,20 @@ func collectFromURLFetchFound(startURL string, depth, maxPages int, log func(str
 	seenPages := map[string]bool{}
 	queuedPages := map[string]bool{startURL: true}
 	seenImages := map[string]bool{}
-	queue := []page{{startURL, 0}}
-	head := 0 // 索引游标，避免 queue=queue[1:] 长期持有底层数组
+	// 三级优先队列（详情>列表/分页>新闻/关于），桶内 FIFO；同站所有后缀
+	// 链接都入队，只是详情页先采，不被导航/标签页挤掉页面上限。
+	var queues [3][]page
+	var heads [3]int
+	queues[1] = append(queues[1], page{startURL, 0})
+	remaining := func() int {
+		n := 0
+		for i := range queues {
+			n += len(queues[i]) - heads[i]
+		}
+		return n
+	}
 	var out []imgItem
-	for head < len(queue) && len(seenPages) < maxPages {
+	for remaining() > 0 && len(seenPages) < maxPages {
 		if task != nil {
 			if task.isCancelled() {
 				log("已取消，停止网址采集")
@@ -1056,12 +1104,19 @@ func collectFromURLFetchFound(startURL string, depth, maxPages int, log func(str
 				break
 			}
 		}
-		p := queue[head]
-		queue[head] = page{}
-		head++
-		if head > 1024 && head*2 >= len(queue) {
-			queue = append([]page{}, queue[head:]...)
-			head = 0
+		prio := 0
+		for prio < 3 && heads[prio] >= len(queues[prio]) {
+			prio++
+		}
+		if prio >= 3 {
+			break
+		}
+		p := queues[prio][heads[prio]]
+		queues[prio][heads[prio]] = page{}
+		heads[prio]++
+		if heads[prio] > 1024 && heads[prio]*2 >= len(queues[prio]) {
+			queues[prio] = append([]page{}, queues[prio][heads[prio]:]...)
+			heads[prio] = 0
 		}
 		if seenPages[p.url] {
 			continue
@@ -1156,10 +1211,16 @@ func collectFromURLFetchFound(startURL string, depth, maxPages int, log func(str
 				clean := strings.Split(abs, "#")[0]
 				if !seenPages[clean] && !queuedPages[clean] {
 					queuedPages[clean] = true
-					queue = append(queue, page{clean, p.level + 1})
+					pr := linkPriority(clean)
+					queues[pr] = append(queues[pr], page{clean, p.level + 1})
 				}
 			}
 		}
+	}
+	if rem := remaining(); rem > 0 && len(seenPages) >= maxPages {
+		log(fmt.Sprintf("已达页面上限 %d 页，队列还剩 %d 页未采（%s 未采完，可缩小范围或分批采）", maxPages, rem, startURL))
+	} else if task == nil || !task.isCancelled() {
+		log(fmt.Sprintf("网址采集完成 %s：已采 %d 页，发现 %d 张图片", startURL, len(seenPages), len(out)))
 	}
 	return out
 }
