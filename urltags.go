@@ -2329,6 +2329,40 @@ func rebuildTagTree(roots, order []*urlTagNode, discovery map[*urlTagNode][]disc
 		p := parent[n]
 		p.Children = append(p.Children, n)
 	}
+	// 图集多父级挂载：同一图集同时出现在多个同层分类列表里
+	// （台湾 /girl/taiwan/ 与高清套图 /album/hd/ 同层链同一批图集，
+	// 首页导航直链台湾使台湾页与 /album/ 同层抓取），单父级按
+	// 共同前缀排序必有一边下 0 图集（线上台湾下 0、图集全挂高清）。
+	// 同层最深发现分类（路径深度>=2）各挂一份克隆，点哪级右边
+	// 都显示其图集带数量；采集清单前端按 URL 去重，不重复采。
+	for _, n := range order {
+		if rootSet[n] || excluded[n] || n.Kind != "album" {
+			continue
+		}
+		cands := discoveryCandidates(n)
+		maxLevel := -1
+		for _, c := range cands {
+			if !rootSet[c.node] && c.level > maxLevel {
+				maxLevel = c.level
+			}
+		}
+		if maxLevel < 0 {
+			continue
+		}
+		for _, c := range cands {
+			if rootSet[c.node] || c.level != maxLevel || c.node == parent[n] ||
+				len(segsOf[c.node]) < 2 {
+				continue
+			}
+			clone := *n
+			clone.Children = []*urlTagNode{}
+			if clone.declaredImageCount > 0 {
+				clone.ImageCount = clone.declaredImageCount
+				clone.DeclaredImageCount = clone.declaredImageCount
+			}
+			c.node.Children = append(c.node.Children, &clone)
+		}
+	}
 	// kind 按新深度重算（图集不变，根保持原 kind）
 	var fixKind func(n *urlTagNode, depth int)
 	fixKind = func(n *urlTagNode, depth int) {

@@ -1594,3 +1594,62 @@ func TestProbeURLTagsVisitedAlbumsRecordedUnderDeepestCategory(t *testing.T) {
 		}
 	}
 }
+
+// 线上形态（2026-12-21 17:57）：xsnvshen 首页导航下拉直链台湾
+// /girl/taiwan/，台湾页与 /album/、/album/hd/ 同层（level=1）
+// 链同一批图集，图集 recorded 但台湾下 0：共同前缀排序让
+// /album/hd/（与图集同属 album 段）抢走图集。
+func TestProbeURLTagsTaiwanNavDirectLinkAlbums(t *testing.T) {
+	albums := `<a href="/album/11983"><img src="/thumb/11983.jpg" alt="图集甲 65张"></a>` +
+		`<a href="/album/11984"><img src="/thumb/11984.jpg" alt="图集乙 28张"></a>`
+	pages := map[string]string{
+		"https://www.example.com/": `<title>站名</title><h1>站名</h1>` +
+			`<a href="/album/">女神图集</a><a href="/album/hd/">高清套图</a>` +
+			`<a href="/girl/">美女大全</a><a href="/girl/taiwan/">台湾</a>` + albums,
+		"https://www.example.com/album/":       `<h1>女神图集</h1>` + albums,
+		"https://www.example.com/album/hd/":    `<h1>高清套图</h1>` + albums,
+		"https://www.example.com/girl/":        `<h1>美女大全</h1><a href="/girl/taiwan/">台湾</a>`,
+		"https://www.example.com/girl/taiwan/": `<h1>台湾女神</h1>` + albums,
+		"https://www.example.com/album/11983":  `<h1>图集甲</h1><img src="/i/1.jpg"><img src="/i/2.jpg">`,
+		"https://www.example.com/album/11984":  `<h1>图集乙</h1><img src="/i/3.jpg"><img src="/i/4.jpg">`,
+	}
+	old := urlTagsFetchFn
+	t.Cleanup(func() { urlTagsFetchFn = old })
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64, variant fetchVariant) ([]byte, string, string, error) {
+		if htmlText, ok := pages[rawURL]; ok {
+			return []byte(htmlText), "text/html", rawURL, nil
+		}
+		return []byte("<html></html>"), "text/html", rawURL, nil
+	}
+	out := probeURLTagsDepth("", "https://www.example.com/", depthSublink)
+	byURL := map[string]*urlTagNode{}
+	parentOf := map[string]*urlTagNode{}
+	var walk func(n, p *urlTagNode)
+	walk = func(n, p *urlTagNode) {
+		byURL[n.URL] = n
+		parentOf[n.URL] = p
+		for _, c := range n.Children {
+			walk(c, n)
+		}
+	}
+	walk(out["tree"].([]*urlTagNode)[0], nil)
+	taiwan := byURL["https://www.example.com/girl/taiwan/"]
+	if taiwan == nil {
+		t.Fatalf("应含台湾节点: %+v", byURL)
+	}
+	albumKids := 0
+	for _, c := range taiwan.Children {
+		if c.Kind == "album" {
+			albumKids++
+			if c.ImageCount <= 0 {
+				t.Fatalf("台湾下图集应带数量: %+v", c)
+			}
+		}
+	}
+	if albumKids == 0 {
+		for u, p := range parentOf {
+			t.Logf("node %s parent %v", u, p)
+		}
+		t.Fatalf("台湾下应有图集，实际 0")
+	}
+}

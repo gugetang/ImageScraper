@@ -986,7 +986,7 @@ if(n.selfOn===undefined)n.selfOn=depth===0;
 n.expanded=depth===0;
 n.children=n.children||[];initTreeNodes(n.children,depth+1)});return nodes||[]}
 function treeWalk(nodes,fn,depth){(nodes||[]).forEach(n=>{fn(n,depth||0);treeWalk(n.children,fn,(depth||0)+1)})}
-function treeTotal(nodes){let t=0;treeWalk(nodes,()=>t++);return t}
+function treeTotal(nodes){const seen=new Set();let t=0;treeWalk(nodes,n=>{if(!seen.has(n.url)){seen.add(n.url);t++}});return t}
 function subtreeChecked(n){let c=n.selfOn?1:0,t=1;(n.children||[]).forEach(ch=>{const r=subtreeChecked(ch);c+=r[0];t+=r[1]});return[c,t]}
 function findTreeNode(id){let found=null;treeWalk(urlTagState&&urlTagState.tree,n=>{if(n._id===id)found=n});return found}
 // 左边只放层级节点（分类/标签），图集节点是右边的标签 chip
@@ -1008,7 +1008,7 @@ renderUrlTags()}
 // 搜索时显示全树匹配的图集标签
 function treeRightAlbums(q){if(!urlTagState||!Array.isArray(urlTagState.tree))return[];
 if(q){const out=[];treeWalk(urlTagState.tree,n=>{
-if(n.kind==='album'&&(n.name.toLowerCase().includes(q)||n.url.toLowerCase().includes(q)))out.push(n)});return out}
+if(n.kind==='album'&&!out.some(x=>x.url===n.url)&&(n.name.toLowerCase().includes(q)||n.url.toLowerCase().includes(q)))out.push(n)});return out}
 const n=focusedTreeNode();if(!n)return[];
 return treeAlbumKids(n)}
 // 恢复快照时只保留聚焦路径与已勾选节点的展开状态，没选不全展开
@@ -1055,7 +1055,7 @@ name=(multi&&host?mainHostName(host)+' · ':'')+'当前页面'}
 else if(n.kind==='album'){name=path.length?path.join('/'):n.name}
 else{name=path.concat(n.name).join('/')}
 const[c,t]=subtreeChecked(n);
-if(n.selfOn&&!(c>0&&c<t))out.push({name:name,url:n.url});
+if(n.selfOn&&!(c>0&&c<t)&&!out.some(x=>x.url===n.url))out.push({name:name,url:n.url});
 walk(n.children,depth===0?[]:(n.kind==='album'?path:path.concat(n.name)),depth+1)})}
 walk(urlTagState.tree,[],0);return out}
 function treeNodeVisible(n,q){if(!q)return true;
