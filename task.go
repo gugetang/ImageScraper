@@ -1149,8 +1149,13 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 	var freqTimes []time.Time
 	var savedFiles []string
 	var savedSinceFlush int
-	type uploadItem struct{ path, url, remoteDir string } // url 用于上传完成后清 pending；remoteDir 非空为自动分类目录
+	// readyAt 为延迟上传到期时间（入队时按 upload_delay_min 打点），到期前本地保留、图库可见
+	type uploadItem struct {
+		path, url, remoteDir string // url 用于上传完成后清 pending；remoteDir 非空为自动分类目录
+		readyAt              time.Time
+	}
 	uploadQueue := make(chan uploadItem, 1024)
+	uploadDelay := time.Duration(uploadDelayMinOf(olCfg)) * time.Minute
 	uploadEnabled := opts.Upload
 	olEnabled, _ := olCfg["enabled"].(bool)
 	olURL, _ := olCfg["url"].(string)
@@ -1218,7 +1223,7 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 						task.uploadTotal++
 						task.mu.Unlock()
 						select {
-						case uploadQueue <- uploadItem{path: path, url: item.URL}:
+						case uploadQueue <- uploadItem{path: path, url: item.URL, readyAt: time.Now().Add(uploadDelay)}:
 							queued = true
 						case <-task.cancelCh:
 							task.mu.Lock()
@@ -1540,7 +1545,7 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 			task.uploadTotal++
 			task.mu.Unlock()
 			select {
-			case uploadQueue <- uploadItem{path: path, url: item.URL, remoteDir: remoteDirOverride}:
+			case uploadQueue <- uploadItem{path: path, url: item.URL, remoteDir: remoteDirOverride, readyAt: time.Now().Add(uploadDelay)}:
 				queued = true
 			case <-task.cancelCh:
 				task.mu.Lock()
@@ -1565,6 +1570,9 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 		}
 		remoteBase = strings.TrimSuffix(remoteBase, "/")
 		deleteAfter, _ := olCfg["delete_after_upload"].(bool)
+		if uploadDelay > 0 {
+			task.log(fmt.Sprintf("延迟上传 %d 分钟：图片先留本地，到期再上传", uploadDelayMinOf(olCfg)))
+		}
 		uploaderDone = make(chan struct{})
 		go func() {
 			defer close(uploaderDone)
@@ -1593,6 +1601,20 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 						path := up.path
 						func() {
 							defer task.completePending(up.url) // 上传结束才清 pending
+							// 延迟上传：到期前本地保留（图库可见）；取消/清空立即丢弃待传项。
+							// 暂停不暂停延迟计时，到期后仍等继续才上传。
+							if wait := time.Until(up.readyAt); wait > 0 {
+								timer := time.NewTimer(wait)
+								select {
+								case <-timer.C:
+								case <-task.cancelCh:
+									timer.Stop()
+									task.mu.Lock()
+									task.uploadDone++
+									task.mu.Unlock()
+									return
+								}
+							}
 							task.waitIfPaused()
 							if task.isCancelled() {
 								task.mu.Lock()

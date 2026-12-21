@@ -254,3 +254,22 @@ func TestBreakpointResumePersistence(t *testing.T) {
 		t.Fatalf("无清单退回逻辑错误: %+v", restored2)
 	}
 }
+
+func TestUploadDelayMinOf(t *testing.T) {
+	cases := []struct {
+		in   map[string]any
+		want int
+	}{
+		{map[string]any{}, 0}, // 缺失=立即上传
+		{map[string]any{"upload_delay_min": float64(0)}, 0},
+		{map[string]any{"upload_delay_min": float64(30)}, 30},
+		{map[string]any{"upload_delay_min": float64(-5)}, 0},       // 负数归 0
+		{map[string]any{"upload_delay_min": float64(99999)}, 1440}, // 封顶 24 小时
+		{map[string]any{"upload_delay_min": "30"}, 0},              // 非数字=立即上传
+	}
+	for _, c := range cases {
+		if got := uploadDelayMinOf(c.in); got != c.want {
+			t.Fatalf("uploadDelayMinOf(%v)=%d want %d", c.in, got, c.want)
+		}
+	}
+}

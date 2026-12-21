@@ -419,6 +419,9 @@ label{margin:6px 0 2px}
     <label>云盘目录</label><input id="olDir" placeholder="/images">
     <label class="check"><input type="checkbox" id="olAutoUpload"> 采集后自动上传</label>
     <label class="check"><input type="checkbox" id="olDelete"> 上传成功后删除本地文件</label>
+    <label>延迟上传（分钟，0=立即上传不延迟）</label>
+    <input id="olUploadDelay" type="number" value="0" min="0" max="1440" step="1">
+    <div class="hint">采集到的图片先留本地（图库可见），到期再自动上传；手动上传选中不受延迟影响。</div>
     <button class="ghost" id="olTestBtn" onclick="testOpenList()">测试连接</button>
     <button class="ghost" id="olSaveBtn" onclick="saveSettings()">保存设置</button>
     <div class="hint">密码保存在服务器本地 config.json（明文，权限 600）。</div>
@@ -595,6 +598,7 @@ document.getElementById('uiPassword').placeholder=c.ui_password?'已设置，留
 document.getElementById('olDir').value=c.openlist.remote_dir||'/images';
 document.getElementById('olDelete').checked=c.openlist.delete_after_upload;
 document.getElementById('olAutoUpload').checked=!!c.openlist.auto_upload;
+document.getElementById('olUploadDelay').value=c.openlist.upload_delay_min||0;
 document.getElementById('olEnabled').checked=c.openlist.enabled!==false;
 applyOlEnabled();
 const tg=c.telegram||{};
@@ -693,7 +697,8 @@ username:document.getElementById('olUser').value,
 password:document.getElementById('olPass').value,password_clear:document.getElementById('olPass').value==='',
 remote_dir:document.getElementById('olDir').value,
 auto_upload:document.getElementById('olAutoUpload').checked,
-delete_after_upload:document.getElementById('olDelete').checked},
+delete_after_upload:document.getElementById('olDelete').checked,
+upload_delay_min:Math.min(1440,Math.max(0,+document.getElementById('olUploadDelay').value||0))},
 telegram:{enabled:document.getElementById('tgEnabled').checked,
 bot_token:document.getElementById('tgToken').value,bot_token_clear:document.getElementById('tgToken').value==='',
 chat_id:document.getElementById('tgChatId').value,
@@ -727,7 +732,7 @@ const auth=user?encodeURIComponent(user)+(pass?':'+encodeURIComponent(pass):'')+
 return document.getElementById('proxyProto').value+'://'+auth+host+':'+document.getElementById('proxyPort').value.trim()}
 function applyOlEnabled(){const on=document.getElementById('olEnabled').checked;
 // 只禁用 OpenList 自己的字段，不连带 Telegram 设置
-['olUrl','olUser','olPass','olDir','olAutoUpload','olDelete','olTestBtn','olSaveBtn']
+['olUrl','olUser','olPass','olDir','olAutoUpload','olDelete','olUploadDelay','olTestBtn','olSaveBtn']
 .forEach(id=>{const el=document.getElementById(id);if(el)el.disabled=!on});
 document.getElementById('uploadSelBtn').disabled=!on}
 async function toggleOpenList(){applyOlEnabled();

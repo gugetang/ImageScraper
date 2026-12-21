@@ -383,6 +383,18 @@ func str(v any) string  { s, _ := v.(string); return s }
 func boolOf(v any) bool { b, _ := v.(bool); return b }
 
 // ocrMinCharsOf 配置里没存/非法时回默认 8，前端不显示 0
+// uploadDelayMinOf 延迟上传分钟数：缺失/负数=0 立即上传，封顶 1440（24 小时）
+func uploadDelayMinOf(ol map[string]any) int {
+	n := int(num(ol["upload_delay_min"]))
+	if n < 0 {
+		return 0
+	}
+	if n > 1440 {
+		return 1440
+	}
+	return n
+}
+
 func ocrMinCharsOf(flt map[string]any) int {
 	if n := int(num(flt["ocr_min_chars"])); n >= 1 && n <= 1000 {
 		return n
@@ -1363,6 +1375,7 @@ func handleGET(w http.ResponseWriter, r *http.Request, path string) {
 				"remote_dir":          str(ol["remote_dir"]),
 				"auto_upload":         ol["auto_upload"],
 				"delete_after_upload": ol["delete_after_upload"],
+				"upload_delay_min":    uploadDelayMinOf(ol),
 			},
 			"telegram": map[string]any{
 				"enabled":          tg["enabled"],
@@ -1908,6 +1921,9 @@ func updateConfig(body map[string]any) (string, bool) {
 			if v, has := ol[k].(bool); has {
 				cfg.OpenList[k] = v
 			}
+		}
+		if _, has := ol["upload_delay_min"]; has {
+			cfg.OpenList["upload_delay_min"] = uploadDelayMinOf(ol)
 		}
 	}
 	if tg, ok := body["telegram"].(map[string]any); ok && len(tg) > 0 {

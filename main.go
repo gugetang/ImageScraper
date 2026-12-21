@@ -137,7 +137,7 @@ func loadDefaultsFull() *Config {
 		HiddenCategories: []string{}, UIPrefs: map[string]any{},
 		Schedule: map[string]any{"freq": "", "time": "08:00", "weekday": 0, "body": nil, "last_run": ""},
 		SiteName: "Alicloud采集工具", UIUsername: "admin",
-		OpenList: map[string]any{"enabled": true, "url": "", "username": "", "password": "", "remote_dir": "/images", "auto_upload": false, "delete_after_upload": false},
+		OpenList: map[string]any{"enabled": true, "url": "", "username": "", "password": "", "remote_dir": "/images", "auto_upload": false, "delete_after_upload": false, "upload_delay_min": 0},
 		Telegram: map[string]any{"enabled": false, "bot_token": "", "chat_id": "", "allowed_user_ids": ""},
 		Filter:   defaultFilterMap(),
 		Extra:    map[string]json.RawMessage{},
@@ -215,7 +215,7 @@ func loadConfig() *Config {
 
 func loadDefaultsOnly() *Config {
 	return &Config{
-		OpenList: map[string]any{"enabled": true, "url": "", "username": "", "password": "", "remote_dir": "/images", "auto_upload": false, "delete_after_upload": false},
+		OpenList: map[string]any{"enabled": true, "url": "", "username": "", "password": "", "remote_dir": "/images", "auto_upload": false, "delete_after_upload": false, "upload_delay_min": 0},
 		Telegram: map[string]any{"enabled": false, "bot_token": "", "chat_id": "", "allowed_user_ids": ""},
 		Filter:   defaultFilterMap(),
 		Schedule: map[string]any{"freq": "", "time": "08:00", "weekday": 0, "body": nil, "last_run": ""},
