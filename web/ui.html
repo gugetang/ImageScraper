@@ -48,9 +48,9 @@ font-size:13px;background:#14161a}
 #tagArea{border:1px dashed #3a3f47;border-radius:10px;padding:8px 10px}
 #tagArea .chips{margin-bottom:2px}
 #urlTags.stale{opacity:.55}
-.urlRow{display:flex;gap:8px;align-items:stretch}
-.urlRow textarea{flex:1 1 auto;min-width:0}
-#extractBtn{margin:0;flex:0 0 auto;white-space:nowrap;padding:9px 16px;font-weight:700}
+.urlRow{display:flex;flex-direction:column;gap:8px}
+.urlRow textarea{width:100%;box-sizing:border-box}
+#extractBtn{margin:0;width:100%;white-space:nowrap;padding:9px 16px;font-weight:700}
 .tagBar{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 .tagBar .tagHint{font-size:12px;color:#9aa3ad;flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #tagAllBtn,#tagModalAllBtn{margin:0;padding:6px 14px;font-size:13px;font-weight:700;background:#2ecc71;color:#fff;border-radius:8px;min-height:34px;white-space:nowrap}
@@ -293,7 +293,7 @@ button{min-height:44px;touch-action:manipulation}
 #tagModalChips{flex-wrap:wrap;overflow-y:auto;overflow-x:hidden}
 .sec{margin:10px 0 6px;padding-top:8px}
 label{margin:6px 0 2px}
-.urlRow{gap:6px}#extractBtn{min-height:64px;padding:8px 12px}
+.urlRow{gap:6px}#extractBtn{min-height:44px;padding:8px 12px}
 .schedRow{gap:6px}.schedRow select{flex:1 1 28%}
 .actionGrid{gap:6px}.actionGrid button{min-height:48px}
 .taskTab,.addTabBtn,.tabClose{min-height:44px}
