@@ -219,6 +219,15 @@ label,.hint,.progRow,.logs{color:#6f8a7d}
 #urlStatus .uPending{color:#8aa79a}#urlStatus .uActive{color:#0aa86a}#urlStatus .uDone{color:#10b981}
 #toast,body.light #toast{background:#123b2c;border-radius:12px}
 .logs{background:#f6faf7;border-radius:10px;padding:6px 8px}
+/* 采集状态卡片高度可下拉调整：把手在轮询重绘区(#tasks)外，重绘不重置高度 */
+#statusCard{display:flex;flex-direction:column}
+#statusCard.sized #tasks{flex:1;min-height:0;display:flex;flex-direction:column}
+#statusCard.sized #tasks .task{flex:1;min-height:0;display:flex;flex-direction:column}
+#statusCard.sized .logs{flex:1;min-height:40px;max-height:none;overflow:auto}
+#statusResizeHandle{height:18px;flex:0 0 18px;margin-top:6px;cursor:ns-resize;touch-action:none;
+display:flex;align-items:center;justify-content:center;border-radius:8px}
+#statusResizeHandle::before{content:'';width:56px;height:5px;border-radius:99px;background:#b9d8c8}
+#statusResizeHandle:hover::before,#statusResizeHandle.dragging::before{background:#10b981}
 /* 按钮区重做：开始/暂停主按钮 + 清空数据 + 测试/添加/定时整合 */
 .actionArea{margin-top:14px;border-top:1px solid #e6f4ec;padding-top:12px}
 .schedRow{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
@@ -373,8 +382,9 @@ label{margin:6px 0 2px}
     </div>
     </div>
   </div>
-  <div class="card" style="grid-column:1/-1"><h2>采集状态</h2>
+  <div class="card" id="statusCard" style="grid-column:1/-1"><h2>采集状态</h2>
     <div id="tasks"><div class="hint">暂无任务</div></div>
+    <div id="statusResizeHandle" title="拖动调整高度，双击恢复默认" aria-label="拖动调整采集状态高度"></div>
   </div>
 
 </div>
@@ -1388,6 +1398,22 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape')toggleSys(false)});
 function toggleTheme(){applyTheme(document.body.classList.contains('light')?'dark':'light')}
 (function(){let t='dark';try{t=localStorage.getItem('theme')||'dark'}catch(e){}
 applyTheme(t)})();
+// 采集状态卡片高度下拉调整：pointer events 兼鼠标/触摸，高度存 localStorage
+(function(){const card=document.getElementById('statusCard'),handle=document.getElementById('statusResizeHandle');
+if(!card||!handle)return;
+const clampH=h=>Math.max(200,Math.min(Math.round(window.innerHeight*0.9),Math.round(h)));
+const applyH=h=>{card.classList.add('sized');card.style.height=clampH(h)+'px'};
+try{const saved=parseInt(localStorage.getItem('statusCardH')||'',10);if(saved>0)applyH(saved)}catch(e){}
+let startY=0,startH=0,dragging=false;
+handle.addEventListener('pointerdown',e=>{dragging=true;startY=e.clientY;startH=card.offsetHeight;
+handle.setPointerCapture(e.pointerId);handle.classList.add('dragging');e.preventDefault()});
+handle.addEventListener('pointermove',e=>{if(dragging)applyH(startH+e.clientY-startY)});
+const endDrag=()=>{if(!dragging)return;dragging=false;handle.classList.remove('dragging');
+try{localStorage.setItem('statusCardH',String(card.offsetHeight))}catch(e){}};
+handle.addEventListener('pointerup',endDrag);
+handle.addEventListener('pointercancel',endDrag);
+handle.addEventListener('dblclick',()=>{card.classList.remove('sized');card.style.height='';
+try{localStorage.removeItem('statusCardH')}catch(e){}})})();
 loadConfig();loadTasks();loadFiles();
 setInterval(()=>{loadTasks()},1000);
 setInterval(()=>{loadFiles()},15000);
