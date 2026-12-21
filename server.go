@@ -790,7 +790,7 @@ func saveTasks() {
 			items := make([]map[string]any, 0, len(collected))
 			for _, ci := range collected {
 				items = append(items, map[string]any{
-					"url": ci.URL, "referer": ci.Referer, "sub": ci.Sub, "has_sub": ci.HasSub, "is_url": ci.isURL,
+					"url": ci.URL, "referer": ci.Referer, "sub": ci.Sub, "has_sub": ci.HasSub, "album": ci.Album, "is_url": ci.isURL,
 				})
 			}
 			entry["collected_items"] = items
@@ -802,7 +802,7 @@ func saveTasks() {
 			items := make([]map[string]any, 0, len(pending))
 			for _, it := range pending {
 				items = append(items, map[string]any{
-					"url": it.URL, "referer": it.Referer, "sub": it.Sub, "has_sub": it.HasSub,
+					"url": it.URL, "referer": it.Referer, "sub": it.Sub, "has_sub": it.HasSub, "album": it.Album,
 				})
 			}
 			entry["pending_items"] = items

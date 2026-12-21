@@ -862,9 +862,110 @@ func extractPageTags(html string) []string {
 	return out
 }
 
+var (
+	h1Re              = regexp.MustCompile(`(?is)<h1[^>]*>(.*?)</h1>`)
+	titleRe           = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
+	innerTagRe        = regexp.MustCompile(`(?s)<[^>]+>`)
+	albumIllegalRe    = regexp.MustCompile("[\\\\/:*?\"<>|\\x00-\\x1f]+")
+	albumPageSuffixRe = regexp.MustCompile(`(?i)[\s_\-|–—]*(第\s*\d+\s*页|page\s*\d+|\(\d+\))\s*$`)
+)
+
+// cleanAlbumName 清洗图集名为可作目录名的形式：非法字符换空格、空白合并、
+// 去首尾点/空格、限 80 字；清洗后为空返回 ""（回退标签目录）。
+func cleanAlbumName(name string) string {
+	s := albumIllegalRe.ReplaceAllString(name, " ")
+	s = strings.Join(strings.Fields(s), " ")
+	s = albumPageSuffixRe.ReplaceAllString(s, "")
+	s = strings.Trim(s, " .")
+	if r := []rune(s); len(r) > 80 {
+		s = strings.Trim(string(r[:80]), " .")
+	}
+	if strings.Trim(s, ".") == "" {
+		return ""
+	}
+	return s
+}
+
+// extractAlbumName 取图集名：h1 优先，其次 title 去站名后缀
+// （_ / | / " - " 分隔的末段较短时视为站名去掉，如「图集名_秀色女神」；
+// 图集名自身含连字符如「王雨纯- [BoLoli]…」不误截，只去最后一小段）。
+func extractAlbumName(html string) string {
+	if m := h1Re.FindStringSubmatch(html); m != nil {
+		if name := cleanAlbumName(htmlpkg.UnescapeString(innerTagRe.ReplaceAllString(m[1], " "))); name != "" {
+			return name
+		}
+	}
+	m := titleRe.FindStringSubmatch(html)
+	if m == nil {
+		return ""
+	}
+	t := strings.Join(strings.Fields(htmlpkg.UnescapeString(innerTagRe.ReplaceAllString(m[1], " "))), " ")
+	for _, sep := range []string{"_", "|", " - ", " – ", " — "} {
+		if i := strings.LastIndex(t, sep); i > 0 {
+			if tail := strings.TrimSpace(t[i+len(sep):]); len([]rune(tail)) <= 20 {
+				t = strings.TrimSpace(t[:i])
+			}
+			break
+		}
+	}
+	return cleanAlbumName(t)
+}
+
+// currentPageAlbumName 当前页面模式（depth=0）用户直达页的标题分组：
+// 优先识别标题名称——页面有明确 h1 且 URL 不是列表/标签/首页形态时，
+// 视为详情页按标题（h1 优先，其次 title 去站名后缀）建图集子目录，
+// 覆盖 slug 型详情页（末段非数字 ID，linkPriority 判不出的情况）；
+// 列表页（/album/、/album/t108/、分类/标签/搜索等）不建，封面归标签目录。
+func currentPageAlbumName(rawURL, html string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return ""
+	}
+	segs := []string{}
+	for _, seg := range strings.Split(u.Path, "/") {
+		if seg != "" {
+			segs = append(segs, strings.ToLower(seg))
+		}
+	}
+	if len(segs) == 0 {
+		return "" // 首页不建图集层
+	}
+	last := segs[len(segs)-1]
+	if ext := filepath.Ext(last); ext != "" {
+		last = strings.TrimSuffix(last, ext)
+	}
+	listSegs := map[string]bool{"album": true, "girl": true, "category": true,
+		"categories": true, "tag": true, "tags": true, "list": true,
+		"index": true, "home": true, "search": true, "find": true,
+		"news": true, "about": true}
+	if listSegs[last] {
+		return ""
+	}
+	// 标签页形态 t+数字（如 /album/t108/、/girl/t58/）是列表不建
+	if len(last) >= 2 && last[0] == 't' {
+		numeric := true
+		for _, c := range last[1:] {
+			if c < '0' || c > '9' {
+				numeric = false
+				break
+			}
+		}
+		if numeric {
+			return ""
+		}
+	}
+	// 必须有明确 h1 才按标题分组，避免列表页 title 误建目录
+	m := h1Re.FindStringSubmatch(html)
+	if m == nil || cleanAlbumName(htmlpkg.UnescapeString(innerTagRe.ReplaceAllString(m[1], " "))) == "" {
+		return ""
+	}
+	return extractAlbumName(html)
+}
+
 type imgItem struct {
 	URL, Referer, Sub string
 	HasSub            bool
+	Album             string // 图集名（详情页标题清洗后）；本地/上传目录在标签目录下再分一层，空=不分
 }
 
 // foundFunc 采集途中每页/每批发现新图片时的实时进度回调，
@@ -1267,6 +1368,17 @@ func collectFromURLFetchFoundShared(startURL string, depth, maxPages int, log fu
 		}
 		htmlText := decodeHTML(data, ctype)
 		imgs, links := parsePageImages(htmlText)
+		// 分类/图集名分组：详情页（末段数字 ID，含 ?p=N 分页）图片归
+		// 标签目录下的图集名子目录；列表/标签页封面仍归标签目录；
+		// 推荐区进入的其它图集按其自身标题另建目录，不混入当前套图。
+		album := ""
+		if linkPriority(finalURL) == 0 {
+			album = extractAlbumName(htmlText)
+		} else if depth == 0 && p.level == 0 {
+			// 当前页面模式：优先识别标题名称分组（slug 型详情页也建图集层，
+			// 列表页不建）
+			album = currentPageAlbumName(finalURL, htmlText)
+		}
 		pageSub, hasSub := "", false
 		if forcedSub != nil {
 			pageSub, hasSub = *forcedSub, true
@@ -1289,7 +1401,7 @@ func collectFromURLFetchFoundShared(startURL string, depth, maxPages int, log fu
 			}
 			if !seenImages[abs] {
 				seenImages[abs] = true
-				pageItems = append(pageItems, imgItem{URL: abs, Referer: finalURL, Sub: pageSub, HasSub: hasSub})
+				pageItems = append(pageItems, imgItem{URL: abs, Referer: finalURL, Sub: pageSub, HasSub: hasSub, Album: album})
 			}
 		}
 		found := notifyFound(onFound, pageItems) // 逐页实时计入采集进度，日志与进度同口径

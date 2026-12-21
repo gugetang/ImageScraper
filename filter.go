@@ -670,12 +670,15 @@ func normalizeClassifyMode(m string) string {
 }
 
 // tagModeCategoryTag 按标签分类：category=该图标签（网址图一级标签/关键词图关键词名），
-// tag=来源站主名；上传路径 remote_dir/{标签}/{网站}/
+// tag=来源站主名（图集图再带图集名层级）；上传路径 remote_dir/{标签}/{网站}/[{图集名}/]
 func tagModeCategoryTag(item imgItem, sub string, hasSub bool) (string, string) {
 	category := tagForItem(item, sub, hasSub)
 	tag := "other"
 	if u, err := url.Parse(item.URL); err == nil && u.Host != "" {
 		tag = displayHostMain(u.Host)
+	}
+	if item.Album != "" {
+		tag += "/" + item.Album // 分类/图集名分组同步到上传路径
 	}
 	return category, tag
 }

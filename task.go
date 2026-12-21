@@ -648,6 +648,22 @@ func (t *Task) noteFound(items []imgItem, isURL bool) int {
 	return len(fresh)
 }
 
+// itemSaveDir 本地保存目录：标签子目录下再按图集名分一层（分类/图集名）；
+// 未开按分类分子目录时平铺 saveRoot。
+func itemSaveDir(saveRoot, sub string, hasSub bool, album string, subdirByCat bool) string {
+	dir := saveRoot
+	if !subdirByCat {
+		return dir
+	}
+	if hasSub && sub != "" {
+		dir = filepath.Join(dir, sub)
+	}
+	if album != "" {
+		dir = filepath.Join(dir, album)
+	}
+	return dir
+}
+
 // foundCallback 构造采集通道的实时进度回调：先补齐子目录（与采完合并时
 // 的归目录规则一致，断点清单里的 sub 才正确），再登记计数。
 // forcedSub 非 nil 时强制覆盖（选中一级标签），否则仅给无子目录的补 defaultSub。
@@ -1208,10 +1224,7 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 		if item.HasSub {
 			sub, hasSub = item.Sub, true
 		}
-		itemDir := saveRoot
-		if subdirByCat && hasSub && sub != "" {
-			itemDir = filepath.Join(saveRoot, sub)
-		}
+		itemDir := itemSaveDir(saveRoot, sub, hasSub, item.Album, subdirByCat)
 		_ = os.MkdirAll(itemDir, 0o755)
 		task.waitIfPaused()
 		bump := func(fn func()) { task.mu.Lock(); fn(); task.mu.Unlock() }
@@ -2374,7 +2387,7 @@ func applyRestoreEntry(task *Task, entry map[string]any) {
 			}
 			task.resumeItems = append(task.resumeItems, imgItem{
 				URL: str(m["url"]), Referer: str(m["referer"]),
-				Sub: str(m["sub"]), HasSub: boolOf(m["has_sub"]),
+				Sub: str(m["sub"]), HasSub: boolOf(m["has_sub"]), Album: str(m["album"]),
 			})
 		}
 	}
@@ -2411,7 +2424,7 @@ func applyRestoreEntry(task *Task, entry map[string]any) {
 					}
 					task.resumeCollected = append(task.resumeCollected, collectedItem{
 						imgItem: imgItem{URL: str(m["url"]), Referer: str(m["referer"]),
-							Sub: str(m["sub"]), HasSub: boolOf(m["has_sub"])},
+							Sub: str(m["sub"]), HasSub: boolOf(m["has_sub"]), Album: str(m["album"])},
 						isURL: boolOf(m["is_url"]),
 					})
 				}
