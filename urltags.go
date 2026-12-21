@@ -28,6 +28,13 @@ type urlTag struct {
 	// DeclaredImageCount 名称/锚文本自带张数（如「65张」「[70P]」），0=无。
 	// 图集详情页不在提取深度内时靠它显示数量，优先于详情页实际计数。
 	DeclaredImageCount int `json:"declared_image_count,omitempty"`
+	// NavTop/NavParent 顶导航结构（Lang 层级：顶导航行=1 级，
+	// 点击下拉=2 级）：NavTop=顶导航行链接，NavParent=下拉链接
+	// 所属顶导航项 URL。真实首页下拉面板（着装/风格/地域/机构
+	// 筛选分类）链接与顶导航同在首页 HTML 里，不区分会把下拉
+	// 分类全平铺成 1 级（线上实测 209 标签平铺）。
+	NavTop    bool   `json:"-"`
+	NavParent string `json:"-"`
 }
 
 // urlTagNode 标签树节点：按页面层级任意深度递归建树（分类→子标签→…→图集名）。
@@ -314,12 +321,206 @@ func extractURLTags(htmlText, pageURL string) ([]urlTag, int, bool) {
 	return tags, total, truncated
 }
 
+type navAnchorInfo struct {
+	top    bool
+	parent string // 下拉链接所属顶导航项 URL（归一后）
+}
+
+var (
+	navTagTokenRe  = regexp.MustCompile(`(?is)<(/?)([a-zA-Z][\w-]*)((?:[^>"']|"[^"]*"|'[^']*')*?)(/?)>`)
+	navClassHintRe = regexp.MustCompile(`(?i)(^|[-_\s])(nav|menu|navbar|topbar|header)([-_\s]|$)`)
+	navVoidTags    = map[string]bool{
+		"img": true, "br": true, "hr": true, "input": true, "meta": true,
+		"link": true, "source": true, "wbr": true, "col": true, "area": true,
+	}
+)
+
+// parseNavAnchors 识别顶导航结构：返回 URL -> 顶导航行/下拉归属。
+// 顶导航容器（nav/header 标签或 class/id 含 nav/menu/header）内，
+// 每个顶层 li 里最浅的链接是顶导航行（1 级），同 li 内更深的
+// 链接是点击下拉（2 级，父级=该 li 的顶导航项）。同一 URL 既在
+// 下拉又在顶行（如岛国美女 /album/t108/）按顶行算。
+// 无导航容器时返回空（调用方回退旧规则）。
+func parseNavAnchors(htmlText, pageURL string) map[string]navAnchorInfo {
+	type elem struct {
+		id     int
+		tag    string
+		navish bool
+	}
+	type anchorEv struct {
+		url   string
+		stack []elem
+	}
+	var anchors []anchorEv
+	var stack []elem
+	nextID := 0
+	for _, m := range navTagTokenRe.FindAllStringSubmatch(htmlText, -1) {
+		closing, tag, attrsRaw, selfClose := m[1] == "/", strings.ToLower(m[2]), m[3], m[4] == "/"
+		if closing {
+			for i := len(stack) - 1; i >= 0; i-- {
+				if stack[i].tag == tag {
+					stack = stack[:i]
+					break
+				}
+			}
+			continue
+		}
+		if tag == "a" {
+			href := strings.TrimSpace(parseAttrs(attrsRaw)["href"])
+			if href != "" && !strings.HasPrefix(href, "#") &&
+				!strings.HasPrefix(strings.ToLower(href), "javascript:") {
+				if u, err := url.Parse(resolveURL(pageURL, href)); err == nil &&
+					(u.Scheme == "http" || u.Scheme == "https") {
+					if page, err := url.Parse(pageURL); err == nil && sameSiteHost(u.Host, page.Host) {
+						u.Host = page.Host
+						u.Fragment = ""
+						cp := make([]elem, len(stack))
+						copy(cp, stack)
+						anchors = append(anchors, anchorEv{url: u.String(), stack: cp})
+					}
+				}
+			}
+		}
+		if selfClose || navVoidTags[tag] {
+			continue
+		}
+		attrs := parseAttrs(attrsRaw)
+		navish := tag == "nav" || tag == "header" ||
+			navClassHintRe.MatchString(attrs["class"]) || navClassHintRe.MatchString(attrs["id"])
+		nextID++
+		stack = append(stack, elem{id: nextID, tag: tag, navish: navish})
+	}
+	if len(anchors) == 0 {
+		return nil
+	}
+	// 选导航容器：含链接最多的 navish 元素，同数取最深（div.nav 优先于外层 div.header）
+	type cand struct {
+		id, depth, count int
+	}
+	cands := map[int]*cand{}
+	for _, a := range anchors {
+		seen := map[int]bool{}
+		for depth, e := range a.stack {
+			if e.navish && !seen[e.id] {
+				seen[e.id] = true
+				c := cands[e.id]
+				if c == nil {
+					c = &cand{id: e.id, depth: depth}
+					cands[e.id] = c
+				}
+				c.count++
+			}
+		}
+	}
+	var best *cand
+	for _, c := range cands {
+		if c.count < 3 {
+			continue
+		}
+		if best == nil || c.count > best.count || (c.count == best.count && c.depth > best.depth) {
+			best = c
+		}
+	}
+	if best == nil {
+		return nil
+	}
+	// 容器内链接：按顶层 li 分组（li 祖先链中无其它 li 者为顶层）
+	type navLink struct {
+		url     string
+		depth   int // 容器内元素深度
+		groupID int // 顶层 li id，0=无 li
+	}
+	var links []navLink
+	for _, a := range anchors {
+		ci := -1
+		for i, e := range a.stack {
+			if e.id == best.id {
+				ci = i
+				break
+			}
+		}
+		if ci < 0 {
+			continue
+		}
+		groupID := 0
+		for _, e := range a.stack[ci+1:] {
+			if e.tag == "li" {
+				groupID = e.id
+				break
+			}
+		}
+		links = append(links, navLink{url: a.url, depth: len(a.stack) - ci, groupID: groupID})
+	}
+	if len(links) < 3 {
+		return nil
+	}
+	out := map[string]navAnchorInfo{}
+	set := func(u string, info navAnchorInfo) {
+		if old, ok := out[u]; ok && old.top && !info.top {
+			return // 顶行优先于下拉（同一 URL 两处出现）
+		}
+		out[u] = info
+	}
+	groups := map[int][]navLink{}
+	var groupOrder []int
+	for _, l := range links {
+		if _, ok := groups[l.groupID]; !ok {
+			groupOrder = append(groupOrder, l.groupID)
+		}
+		groups[l.groupID] = append(groups[l.groupID], l)
+	}
+	for _, gid := range groupOrder {
+		g := groups[gid]
+		if gid == 0 {
+			// 无 li 结构：最浅一层为顶行，更深的挂最近的顶行项
+			minDepth := g[0].depth
+			for _, l := range g {
+				if l.depth < minDepth {
+					minDepth = l.depth
+				}
+			}
+			lastTop := ""
+			for _, l := range g {
+				if l.depth <= minDepth {
+					set(l.url, navAnchorInfo{top: true})
+					lastTop = l.url
+				} else {
+					set(l.url, navAnchorInfo{parent: lastTop})
+				}
+			}
+			continue
+		}
+		minDepth := g[0].depth
+		for _, l := range g {
+			if l.depth < minDepth {
+				minDepth = l.depth
+			}
+		}
+		topURL := ""
+		for _, l := range g {
+			if l.depth <= minDepth {
+				set(l.url, navAnchorInfo{top: true})
+				if topURL == "" {
+					topURL = l.url
+				}
+			}
+		}
+		for _, l := range g {
+			if l.depth > minDepth {
+				set(l.url, navAnchorInfo{parent: topURL})
+			}
+		}
+	}
+	return out
+}
+
 // extractURLTagsRaw 同 extractURLTags 但不做同名区分（多页合并后统一区分，避免跨页同名冲突）。
 func extractURLTagsRaw(htmlText, pageURL string) ([]urlTag, int, bool) {
 	page, err := url.Parse(pageURL)
 	if err != nil || page.Host == "" {
 		return nil, 0, false
 	}
+	navInfo := parseNavAnchors(htmlText, pageURL)
 	var tags []urlTag
 	indexByURL := map[string]int{}
 	seenValid := map[string]bool{}
@@ -411,6 +612,18 @@ func extractURLTagsRaw(htmlText, pageURL string) ([]urlTag, int, bool) {
 			if pageNumRe.MatchString(tags[i].Name) && !pageNumRe.MatchString(name) {
 				tags[i].Name = name
 			}
+			// 同一 URL 下拉+顶行都出现：顶行身份与名称优先（岛国美女 vs 日本）
+			if ni, ok := navInfo[clean]; ok {
+				if ni.top && !tags[i].NavTop {
+					tags[i].NavTop = true
+					tags[i].NavParent = ""
+					if !pageNumRe.MatchString(name) {
+						tags[i].Name = name
+					}
+				} else if !tags[i].NavTop && tags[i].NavParent == "" {
+					tags[i].NavParent = ni.parent
+				}
+			}
 			continue
 		}
 		if seenValid[clean] {
@@ -423,7 +636,14 @@ func extractURLTagsRaw(htmlText, pageURL string) ([]urlTag, int, bool) {
 			continue
 		}
 		indexByURL[clean] = len(tags)
-		tags = append(tags, urlTag{Name: name, URL: clean, Count: 1, DeclaredImageCount: declared})
+		tg := urlTag{Name: name, URL: clean, Count: 1, DeclaredImageCount: declared}
+		if ni, ok := navInfo[clean]; ok {
+			tg.NavTop = ni.top
+			if !ni.top {
+				tg.NavParent = ni.parent
+			}
+		}
+		tags = append(tags, tg)
 	}
 	return tags, total, truncated
 }
@@ -624,6 +844,8 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 	nodeByURL := map[string]*urlTagNode{}
 	var nodeOrder []*urlTagNode // 创建顺序（重挂时子节点顺序稳定）
 	discoveryParents := map[*urlTagNode][]discoveryParent{}
+	topNavNodes := map[*urlTagNode]bool{} // 顶导航行节点（1 级）
+	hasNavInfo := false                   // 任一页识别出顶导航结构
 	nodeCount := 0
 	newNode := func(name, nodeURL, kind string, count int) *urlTagNode {
 		if urlTagsMaxTags > 0 && nodeCount >= urlTagsMaxTags {
@@ -917,6 +1139,30 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 			if progress != nil {
 				progress(pagesFetched, tagTotal)
 			}
+			// 导航链接是全站 chrome：顶行链接父级=根，下拉链接父级=
+			// 所属顶导航项，不按当前页 attach 记录（否则每页的导航
+			// 都会把分类发现关系污染成当前分类，层级平铺/成环）。
+			recordTagDiscovery := func(tg urlTag, node *urlTagNode) {
+				switch {
+				case tg.NavTop:
+					hasNavInfo = true
+					topNavNodes[node] = true
+					if len(roots) > 0 {
+						recordDiscovery(node, roots[0], level)
+					} else {
+						recordDiscovery(node, attach, level)
+					}
+				case tg.NavParent != "":
+					hasNavInfo = true
+					if pn, ok := nodeByURL[visitedKey(tg.NavParent)]; ok && pn != node {
+						recordDiscovery(node, pn, level)
+					} else {
+						recordDiscovery(node, attach, level)
+					}
+				default:
+					recordDiscovery(node, attach, level)
+				}
+			}
 			// 子标签建子节点（任意深度）；已存在的节点只累加引用计数，不重复挂载
 			childNodes := map[string]*urlTagNode{}
 			if attach != nil {
@@ -931,7 +1177,10 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 							!pageNumRe.MatchString(tg.Name) && !siteNames[tg.Name] {
 							exist.Name = tg.Name // 占位名/站名被更好的锚文本/alt 名升级
 						}
-						recordDiscovery(exist, attach, level)
+						if tg.NavTop && !pageNumRe.MatchString(tg.Name) && !siteNames[tg.Name] {
+							exist.Name = tg.Name // 顶导航名优先于下拉名（岛国美女 vs 日本）
+						}
+						recordTagDiscovery(tg, exist)
 						if _, skipped := skippedHomeAlbums[key]; skipped &&
 							len(roots) > 0 && attach != roots[0] && attach.Kind != "album" {
 							delete(skippedHomeAlbums, key)
@@ -952,7 +1201,7 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 					if child.declaredImageCount == 0 && tg.DeclaredImageCount > 0 {
 						child.declaredImageCount = tg.DeclaredImageCount
 					}
-					recordDiscovery(child, attach, level)
+					recordTagDiscovery(tg, child)
 					attach.Children = append(attach.Children, child)
 					childNodes[key] = child
 					if child.Kind != "album" {
@@ -1016,7 +1265,7 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 		merged = []urlTag{}
 	}
 	// 按路径层级重挂父级：首页直链深层页不再平铺在根下
-	roots = rebuildTagTree(roots, nodeOrder, discoveryParents)
+	roots = rebuildTagTree(roots, nodeOrder, discoveryParents, topNavNodes, hasNavInfo)
 	// 图集数量：名称/锚文本自带张数优先（详情页不在提取深度内时只有它，
 	// 详情页自有图计数又可能把图片全排除成 0/1）；其次详情页实际计数；
 	// 两者都没有（未抓到/自有图为 0）保持未知 -1，前端不显示「图 0」。
@@ -1208,7 +1457,7 @@ func isHomePageURL(rawURL string) bool {
 //   - 文章页（/news/51441）是分类页子链接，进树作图集 chip；
 //     只有关于/帮助/账号等功能页不进树。起始页本身永不剔除。
 //   - kind 按新深度重算：1 级 category、更深 tag、图集 album 不变。
-func rebuildTagTree(roots, order []*urlTagNode, discovery map[*urlTagNode][]discoveryParent) []*urlTagNode {
+func rebuildTagTree(roots, order []*urlTagNode, discovery map[*urlTagNode][]discoveryParent, topNav map[*urlTagNode]bool, hasNavInfo bool) []*urlTagNode {
 	if len(roots) == 0 || len(order) == 0 {
 		return roots
 	}
@@ -1338,9 +1587,16 @@ func rebuildTagTree(roots, order []*urlTagNode, discovery map[*urlTagNode][]disc
 				chosen = anc
 			}
 		} else if isHomePageURL(roots[0].URL) && func() bool {
+			// Lang 层级：顶导航行才是 1 级，下拉分类是 2 级。
+			// 识别到导航结构时只有顶行链接算 1 级（下拉链接同在
+			// 首页 HTML 里，旧规则把它们全平铺成 1 级）；无导航
+			// 结构（裸链接页）回退「首页链到的分类是 1 级」。
+			if hasNavInfo {
+				return topNav[n]
+			}
 			for _, p := range discovery[n] {
 				if rootSet[p.node] {
-					return true // 顶导航项：首页链到的分类是 1 级，不按路径挂到其它导航下
+					return true
 				}
 			}
 			return false

@@ -340,3 +340,133 @@ func TestProbeURLTagsRealShapeHomeDepth2(t *testing.T) {
 	}
 }
 
+
+// Lang 层级定义（2026-12-21）：本站首页那行（顶导航）才是 1 级，
+// 点击下拉才是 2 级，2 级下面 3/4/5/6 级，最后套图。
+// 真实首页 HTML 里顶导航每个 li 带下拉面板（着装/风格/地域/机构
+// 等筛选分类 dd 链接），下拉链接与顶导航链接同在首页被发现；
+// 旧规则「首页链到的分类都是 1 级」把下拉分类全平铺到根下
+// （线上实测 209 标签平铺、台湾下 0 图集）。
+func TestProbeURLTagsHomeNavDropdownLevels(t *testing.T) {
+	home := `<div class="header"><div class="nav"><ul>` +
+		`<li><a href="/">本站首页</a></li>` +
+		`<li><a href="/girl/">美女大全</a><div class="sub"><dl><dt>地域</dt>` +
+		`<dd><a href='/girl/t79/' title='台湾正妹'>台湾正妹</a></dd></dl></div></li>` +
+		`<li><a href="/album/">女神图集</a><div class="sub">` +
+		`<dl><dt>地域</dt><dd><a href='/album/t155/' title='香港'>香港</a></dd>` +
+		`<dd><a href='/album/t165/' title='台湾'>台湾</a></dd>` +
+		`<dd><a href='/album/t108/' title='日本'>日本</a></dd></dl>` +
+		`<dl><dt>机构</dt><dd><a href='/album/t201/' title='爱蜜社'>爱蜜社</a></dd></dl>` +
+		`</div></li>` +
+		`<li><a href="/album/t108/">岛国美女</a></li>` +
+		`<li><a href="/album/hd/">高清套图</a></li>` +
+		`<li><a href="/news/">女神情报</a><div class="sub"><dl><dt>栏目</dt>` +
+		`<dd><a href='/news/pic/' title='美女图片'>美女图片</a></dd></dl></div></li>` +
+		`</ul></div></div>` +
+		`<a href="/album/58672"><img src="/thumb_205x308/a.jpg" alt="首页推荐图集 40张"></a>`
+	pages := map[string]string{
+		"https://www.example.com/": home,
+		"https://www.example.com/album/t165/": `<h1>台湾女神</h1>` +
+			`<a href="/album/23533"><img src="/thumb_205x308/a.jpg" alt="米妮甜心 家居唯美系写真"></a>` +
+			`<a href="/album/23533">50 张</a>` +
+			`<a href="/album/29425"><img src="/thumb_205x308/b.jpg" alt="邻家女孩依梨"></a>` +
+			`<a href="/album/29425">28 张</a>`,
+		"https://www.example.com/news/pic/": `<a href="/news/51441">校花教室自拍 12张</a>`,
+	}
+	old := urlTagsFetchFn
+	t.Cleanup(func() { urlTagsFetchFn = old })
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+		if htmlText, ok := pages[rawURL]; ok {
+			return []byte(htmlText), "text/html", rawURL, nil
+		}
+		return []byte("<html></html>"), "text/html", rawURL, nil
+	}
+	out := probeURLTagsDepth("", "https://www.example.com/", 2)
+	root := out["tree"].([]*urlTagNode)[0]
+	byURL := map[string]*urlTagNode{}
+	parentOf := map[string]*urlTagNode{}
+	depthOf := map[string]int{}
+	var walk func(n, p *urlTagNode, d int)
+	walk = func(n, p *urlTagNode, d int) {
+		byURL[n.URL] = n
+		parentOf[n.URL] = p
+		depthOf[n.URL] = d
+		for _, c := range n.Children {
+			walk(c, n, d+1)
+		}
+	}
+	walk(root, nil, 0)
+	// 1 级只有顶导航行：美女大全/女神图集/岛国美女/高清套图/女神情报
+	if len(root.Children) != 5 {
+		names := []string{}
+		for _, c := range root.Children {
+			names = append(names, c.Name+" "+c.URL)
+		}
+		t.Fatalf("1 级应只有 5 个顶导航项，实际 %d: %v", len(root.Children), names)
+	}
+	// 下拉分类是 2 级，挂各自顶导航项下
+	for u, wantParent := range map[string]string{
+		"https://www.example.com/album/t165/": "https://www.example.com/album/",
+		"https://www.example.com/album/t155/": "https://www.example.com/album/",
+		"https://www.example.com/album/t201/": "https://www.example.com/album/",
+		"https://www.example.com/girl/t79/":   "https://www.example.com/girl/",
+		"https://www.example.com/news/pic/":   "https://www.example.com/news/",
+	} {
+		if byURL[u] == nil {
+			t.Fatalf("下拉分类 %s 应进树", u)
+		}
+		if p := parentOf[u]; p == nil || p.URL != wantParent {
+			t.Fatalf("下拉分类 %s 应挂 %s 下，实际父级 %+v", u, wantParent, p)
+		}
+		if depthOf[u] != 2 {
+			t.Fatalf("下拉分类 %s 应为 2 级，实际深度 %d", u, depthOf[u])
+		}
+	}
+	// 岛国美女同为 t108：顶导航行里是 1 级（下拉里的日本同一 URL 不重复建）
+	if depthOf["https://www.example.com/album/t108/"] != 1 {
+		t.Fatalf("岛国美女应为 1 级，实际深度 %d 父级 %+v",
+			depthOf["https://www.example.com/album/t108/"], parentOf["https://www.example.com/album/t108/"])
+	}
+	// 台湾下套图叶子带张数
+	for u, want := range map[string]int{
+		"https://www.example.com/album/23533": 50,
+		"https://www.example.com/album/29425": 28,
+	} {
+		node := byURL[u]
+		if node == nil || node.Kind != "album" || node.ImageCount != want {
+			t.Fatalf("台湾套图 %s 应进树带张数 %d: %+v", u, want, node)
+		}
+		if p := parentOf[u]; p == nil || p.URL != "https://www.example.com/album/t165/" {
+			t.Fatalf("台湾套图 %s 应挂台湾下，实际父级 %+v", u, p)
+		}
+	}
+	// 首页推荐图集不进树
+	if byURL["https://www.example.com/album/58672"] != nil {
+		t.Fatalf("首页推荐图集不应进树")
+	}
+}
+
+// 导航结构变体：header 包 logo + ul.menu 嵌套 ul.submenu 下拉
+func TestParseNavAnchorsVariants(t *testing.T) {
+	htmlText := `<header><a href="/" class="logo">站名</a><ul class="menu">` +
+		`<li><a href="/album/">女神图集</a><ul class="submenu">` +
+		`<li><a href="/album/t165/">台湾</a></li><li><a href="/album/t155/">香港</a></li></ul></li>` +
+		`<li><a href="/news/">女神情报</a></li><li><a href="/girl/">美女大全</a></li>` +
+		`</ul></header><a href="/album/t165/">台湾</a>`
+	info := parseNavAnchors(htmlText, "https://www.example.com/")
+	if !info["https://www.example.com/album/"].top {
+		t.Fatalf("女神图集应为顶行: %+v", info)
+	}
+	tw := info["https://www.example.com/album/t165/"]
+	if tw.top || tw.parent != "https://www.example.com/album/" {
+		t.Fatalf("台湾应为女神图集下拉: %+v", tw)
+	}
+	if !info["https://www.example.com/news/"].top || !info["https://www.example.com/girl/"].top {
+		t.Fatalf("情报/大全应为顶行: %+v", info)
+	}
+	// 无导航容器：返回空，调用方回退旧规则
+	if got := parseNavAnchors(`<a href="/album/">女神图集</a><a href="/news/">情报</a>`,
+		"https://www.example.com/"); len(got) != 0 {
+		t.Fatalf("裸链接不应识别导航: %+v", got)
+	}
+}
