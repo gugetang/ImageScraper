@@ -726,3 +726,157 @@ func TestProbeURLTagsSmallAlbumNotListed(t *testing.T) {
 		t.Fatal("5张图集应列标签")
 	}
 }
+
+// Lang 实测：美女大全只提内地女神，香港/台湾同级分类没提。
+// 同级三分类都抓、图集都进树（每页带全站导航下拉的真实形态）。
+func TestProbeURLTagsSiblingCategoriesAllFetched(t *testing.T) {
+	nav := `<div class="header"><div class="nav"><ul>` +
+		`<li><a href="/">本站首页</a></li>` +
+		`<li><a href="/girl/">美女大全</a><div class="sub"><dl><dt>地域</dt>` +
+		`<dd><a href='/girl/t79/' title='内地女神'>内地女神</a></dd>` +
+		`<dd><a href='/girl/t80/' title='香港女神'>香港女神</a></dd>` +
+		`<dd><a href='/girl/t81/' title='台湾正妹'>台湾正妹</a></dd>` +
+		`</dl></div></li>` +
+		`<li><a href="/album/">女神图集</a><div class="sub"><dl><dt>地域</dt>` +
+		`<dd><a href='/album/t155/' title='香港'>香港</a></dd>` +
+		`<dd><a href='/album/t165/' title='台湾'>台湾</a></dd>` +
+		`</dl></div></li>` +
+		`<li><a href="/news/">女神情报</a></li>` +
+		`</ul></div></div>`
+	album := func(id, name string) string {
+		return `<a href="/album/` + id + `"><img src="/thumb_205x308/` + id + `.jpg" alt="` + name + `"></a>` +
+			`<a href="/album/` + id + `">50 张</a>`
+	}
+	pages := map[string]string{
+		"https://www.example.com/":            nav + album("90001", "首页推荐"),
+		"https://www.example.com/girl/":       nav,
+		"https://www.example.com/girl/t79/":   nav + `<h1>内地女神</h1>` + album("91001", "内地图集"),
+		"https://www.example.com/girl/t80/":   nav + `<h1>香港女神</h1>` + album("91002", "香港图集"),
+		"https://www.example.com/girl/t81/":   nav + `<h1>台湾正妹</h1>` + album("91003", "台湾图集"),
+		"https://www.example.com/album/":      nav,
+		"https://www.example.com/album/t155/": nav + `<h1>香港女神</h1>` + album("91004", "香港套图"),
+		"https://www.example.com/album/t165/": nav + `<h1>台湾女神</h1>` + album("91005", "台湾套图"),
+		"https://www.example.com/news/":       nav,
+	}
+	fetched := map[string]int{}
+	old := urlTagsFetchFn
+	t.Cleanup(func() { urlTagsFetchFn = old })
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+		fetched[rawURL]++
+		if htmlText, ok := pages[rawURL]; ok {
+			return []byte(htmlText), "text/html", rawURL, nil
+		}
+		return []byte("<html></html>"), "text/html", rawURL, nil
+	}
+	out := probeURLTagsDepth("", "https://www.example.com/", depthSublink)
+	root := out["tree"].([]*urlTagNode)[0]
+	byURL := map[string]*urlTagNode{}
+	parentOf := map[string]*urlTagNode{}
+	var walk func(n, p *urlTagNode)
+	walk = func(n, p *urlTagNode) {
+		byURL[n.URL] = n
+		parentOf[n.URL] = p
+		for _, c := range n.Children {
+			walk(c, n)
+		}
+	}
+	walk(root, nil)
+	for cat, alb := range map[string]string{
+		"https://www.example.com/girl/t79/":   "https://www.example.com/album/91001",
+		"https://www.example.com/girl/t80/":   "https://www.example.com/album/91002",
+		"https://www.example.com/girl/t81/":   "https://www.example.com/album/91003",
+		"https://www.example.com/album/t155/": "https://www.example.com/album/91004",
+		"https://www.example.com/album/t165/": "https://www.example.com/album/91005",
+	} {
+		if fetched[cat] == 0 {
+			t.Fatalf("同级分类 %s 应被抓取，fetched=%v", cat, fetched)
+		}
+		if byURL[cat] == nil {
+			t.Fatalf("同级分类 %s 应进树", cat)
+		}
+		node := byURL[alb]
+		if node == nil {
+			t.Fatalf("分类 %s 的图集 %s 应进树", cat, alb)
+		}
+		if p := parentOf[alb]; p == nil || p.URL != cat {
+			t.Fatalf("图集 %s 应挂 %s 下，实际父级 %+v", alb, cat, p)
+		}
+	}
+}
+
+// Lang 实测：2 级内只提第一个网址（美女大全只提内地，香港/台湾没提）。
+// 真实站下拉 dd / 列表锚点可能省略 </a>，非贪婪正则会把后续锚点
+// 开标签吞进第一个锚点内文，同级网址整批丢失。
+func TestProbeURLTagsUnclosedAnchorsSiblings(t *testing.T) {
+	nav := `<div class="nav"><ul>` +
+		`<li><a href="/">本站首页</li>` +
+		`<li><a href="/girl/">美女大全<div class="sub"><dl><dt>地域` +
+		`<dd><a href='/girl/t79/'>内地女神` +
+		`<dd><a href='/girl/t80/'>香港女神` +
+		`<dd><a href='/girl/t81/'>台湾正妹` +
+		`</dl></div></li>` +
+		`<li><a href="/album/">女神图集<div class="sub"><dl><dt>地域` +
+		`<dd><a href='/album/t155/'>香港` +
+		`<dd><a href='/album/t165/'>台湾` +
+		`</dl></div></li>` +
+		`<li><a href="/news/">女神情报</li></ul></div>`
+	album := func(id, name string) string {
+		return `<li><a href="/album/` + id + `"><img src="/thumb_205x308/` + id + `.jpg" alt="` + name + ` 50张">`
+	}
+	pages := map[string]string{
+		"https://www.example.com/":            nav,
+		"https://www.example.com/girl/":       nav,
+		"https://www.example.com/girl/t79/":   nav + `<ul>` + album("91001", "内地图集") + album("91011", "内地图集二") + `</ul>`,
+		"https://www.example.com/girl/t80/":   nav + `<ul>` + album("91002", "香港图集") + album("91012", "香港图集二") + `</ul>`,
+		"https://www.example.com/girl/t81/":   nav + `<ul>` + album("91003", "台湾图集") + album("91013", "台湾图集二") + `</ul>`,
+		"https://www.example.com/album/":      nav,
+		"https://www.example.com/album/t155/": nav + `<ul>` + album("91004", "香港套图") + `</ul>`,
+		"https://www.example.com/album/t165/": nav + `<ul>` + album("91005", "台湾套图") + album("91015", "台湾套图二") + `</ul>`,
+		"https://www.example.com/news/":       nav,
+	}
+	fetched := map[string]int{}
+	old := urlTagsFetchFn
+	t.Cleanup(func() { urlTagsFetchFn = old })
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+		fetched[rawURL]++
+		if htmlText, ok := pages[rawURL]; ok {
+			return []byte(htmlText), "text/html", rawURL, nil
+		}
+		return []byte("<html></html>"), "text/html", rawURL, nil
+	}
+	out := probeURLTagsDepth("", "https://www.example.com/", depthSublink)
+	root := out["tree"].([]*urlTagNode)[0]
+	byURL := map[string]*urlTagNode{}
+	parentOf := map[string]*urlTagNode{}
+	var walk func(n, p *urlTagNode)
+	walk = func(n, p *urlTagNode) {
+		byURL[n.URL] = n
+		parentOf[n.URL] = p
+		for _, c := range n.Children {
+			walk(c, n)
+		}
+	}
+	walk(root, nil)
+	for cat, albs := range map[string][]string{
+		"https://www.example.com/girl/t79/":   {"https://www.example.com/album/91001", "https://www.example.com/album/91011"},
+		"https://www.example.com/girl/t80/":   {"https://www.example.com/album/91002", "https://www.example.com/album/91012"},
+		"https://www.example.com/girl/t81/":   {"https://www.example.com/album/91003", "https://www.example.com/album/91013"},
+		"https://www.example.com/album/t155/": {"https://www.example.com/album/91004"},
+		"https://www.example.com/album/t165/": {"https://www.example.com/album/91005", "https://www.example.com/album/91015"},
+	} {
+		if fetched[cat] == 0 {
+			t.Fatalf("同级分类 %s 应被抓取，fetched=%v", cat, fetched)
+		}
+		if byURL[cat] == nil {
+			t.Fatalf("同级分类 %s 应进树", cat)
+		}
+		for _, alb := range albs {
+			if byURL[alb] == nil {
+				t.Fatalf("分类 %s 的图集 %s 应进树", cat, alb)
+			}
+			if p := parentOf[alb]; p == nil || p.URL != cat {
+				t.Fatalf("图集 %s 应挂 %s 下，实际父级 %+v", alb, cat, p)
+			}
+		}
+	}
+}

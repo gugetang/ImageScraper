@@ -78,8 +78,9 @@ var urlTagsTimeout time.Duration
 var urlTagsFetchFn = fetchCtx
 
 var (
-	anchorRe   = regexp.MustCompile(`(?is)<a\b([^>]*)>(.*?)</a\s*>`)
-	imgTagRe   = regexp.MustCompile(`(?is)<img\b([^>]*)>`)
+	anchorOpenRe  = regexp.MustCompile(`(?is)<a\b((?:[^>"']|"[^"]*"|'[^']*')*?)>`)
+	anchorCloseRe = regexp.MustCompile(`(?is)</a\s*>`)
+	imgTagRe      = regexp.MustCompile(`(?is)<img\b([^>]*)>`)
 	stripTagRe = regexp.MustCompile(`(?is)<[^>]*>`)
 	pageNumRe  = regexp.MustCompile(`(?i)^(\d+|第\s*\d+\s*页|page\s*\d+|[<>\x{00ab}\x{00bb}\x{2039}\x{203a}\x{2190}\x{2192}]+)$`)
 	// declaredCountRe 名称自带张数：「65张」「共57张」「65幅」「[70P]」「(70P)」。
@@ -557,6 +558,28 @@ func parseNavAnchors(htmlText, pageURL string) map[string]navAnchorInfo {
 	return out
 }
 
+// scanAnchors 逐个扫描锚点：返回 [属性串, 内文] 列表。
+// 内文到下一个 <a 开标签或 </a> 为止——真实站下拉 dd/列表锚点可能
+// 省略 </a>，旧非贪婪正则 <a>(.*?)</a> 会把后续同级锚点的开标签
+// 吞进第一个锚点内文，2 级内只提第一个网址、其余同级整批丢失
+// （Lang 实测美女大全只提内地，香港/台湾没提）。
+func scanAnchors(htmlText string) [][2]string {
+	locs := anchorOpenRe.FindAllStringSubmatchIndex(htmlText, -1)
+	var out [][2]string
+	for i, loc := range locs {
+		innerStart := loc[1]
+		innerEnd := len(htmlText)
+		if i+1 < len(locs) {
+			innerEnd = locs[i+1][0]
+		}
+		if c := anchorCloseRe.FindStringIndex(htmlText[innerStart:innerEnd]); c != nil {
+			innerEnd = innerStart + c[0]
+		}
+		out = append(out, [2]string{htmlText[loc[2]:loc[3]], htmlText[innerStart:innerEnd]})
+	}
+	return out
+}
+
 // extractURLTagsRaw 同 extractURLTags 但不做同名区分（多页合并后统一区分，避免跨页同名冲突）。
 func extractURLTagsRaw(htmlText, pageURL string) ([]urlTag, int, bool) {
 	page, err := url.Parse(pageURL)
@@ -572,8 +595,8 @@ func extractURLTagsRaw(htmlText, pageURL string) ([]urlTag, int, bool) {
 	seenValid := map[string]bool{}
 	total := 0
 	truncated := false
-	for _, m := range anchorRe.FindAllStringSubmatch(htmlText, -1) {
-		attrs := parseAttrs(m[1])
+	for _, m := range scanAnchors(htmlText) {
+		attrs := parseAttrs(m[0])
 		href := strings.TrimSpace(attrs["href"])
 		if href == "" || strings.HasPrefix(href, "#") {
 			continue
@@ -618,12 +641,12 @@ func extractURLTagsRaw(htmlText, pageURL string) ([]urlTag, int, bool) {
 		// 张数从全部候选里取（名称选了无张数的那个时，张数可能在 title/alt 里），
 		// 且在 normalizeTagName 截断 60 字之前解析，长标题末尾的「65张」不丢。
 		var imgAlt, imgTitle string
-		if im := imgTagRe.FindStringSubmatch(m[2]); im != nil {
+		if im := imgTagRe.FindStringSubmatch(m[1]); im != nil {
 			ia := parseAttrs(im[1])
 			imgAlt, imgTitle = ia["alt"], ia["title"]
 		}
 		candidates := []string{
-			stripTagRe.ReplaceAllString(m[2], ""),
+			stripTagRe.ReplaceAllString(m[1], ""),
 			attrs["title"], imgAlt, imgTitle, attrs["aria-label"],
 		}
 		declared := 0
