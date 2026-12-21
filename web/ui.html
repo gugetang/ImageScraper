@@ -290,11 +290,10 @@ label{margin:6px 0 2px}
       <div><label>每词数量（0=不限）</label><input id="count" type="number" value="0" min="0" max="20000" placeholder="0/空=不限制"></div>
       <div><label>分类</label><div class="chips" id="classifyModeChips" style="margin-bottom:0"></div></div>
     </div>
-    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:2px">
-      <label style="margin:0;flex:0 0 auto">数据源</label>
+    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+      <div class="sec" style="margin:0">网址</div>
       <div class="chips" id="srcChips" style="margin-bottom:0"></div>
     </div>
-    <div class="sec">网址</div>
     <div class="urlRow">
       <textarea id="url" rows="2" placeholder="https://example.com/gallery（每行一个，可多个）"></textarea>
       <button type="button" id="extractBtn" onclick="extractTags()">提取标签</button>
