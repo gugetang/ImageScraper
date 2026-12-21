@@ -1047,3 +1047,85 @@ func TestProbeURLTagsThousandsOfURLs(t *testing.T) {
 		t.Fatalf("同级分类 t159 下应有 24 图集，实际 %+v", cat)
 	}
 }
+
+// 线上诊断形态（3轮209页209标签，入队306，跳过已访123362/
+// 分页2457/首页图集97，无新标签页207）：分类页图集链接是
+// 分类路径下的数字 ID（/album/t165/58672、相对链接 58673.html），
+// 旧逻辑把它们当列表分页：canonical 剥末段归一到分类页、
+// extract 直接过滤，图集整批不记录、不入队，每页只剩导航已知链接。
+// 规格：图集 ID 与分页页码靠锚文本区分（图集名+张数 vs 纯页码），
+// 不同图集 canonical 键互不相同，标签上千、台湾图集进树。
+func TestProbeURLTagsCategoryAlbumIDsNotPagination(t *testing.T) {
+	if canonicalTagURLKey("https://www.example.com/album/t165/58672") ==
+		canonicalTagURLKey("https://www.example.com/album/t165/58673") {
+		t.Fatalf("不同图集 canonical 键不应归一相同")
+	}
+	if canonicalTagURLKey("https://www.example.com/album/t165/58672") ==
+		canonicalTagURLKey("https://www.example.com/album/t165/") {
+		t.Fatalf("图集 canonical 键不应归一到分类页")
+	}
+	nav := `<div class="nav"><ul><li><a href="/">本站首页</a></li>` +
+		`<li><a href="/album/">女神图集</a><div class="sub"><dl>`
+	for c := 0; c < 60; c++ {
+		nav += fmt.Sprintf(`<dd><a href='/album/t%d/'>分类%d</a></dd>`, 100+c, c)
+	}
+	nav += `</dl></div></li></ul></div>`
+	pages := map[string]string{"https://www.example.com/": nav + `<h1>秀色女神</h1>`}
+	for c := 0; c < 60; c++ {
+		s := nav
+		for i := 0; i < 24; i++ {
+			id := 100000 + c*100 + i
+			// 分类路径下数字 ID + 相对链接两种形态，带图集名与张数
+			s += fmt.Sprintf(`<a href="/album/t%d/%d"><img src="/thumb/%d.jpg" alt="分类图集%d 50张"></a>`, 100+c, id, id, id)
+			pages[fmt.Sprintf("https://www.example.com/album/t%d/%d", 100+c, id)] =
+				`<h1>图集</h1><img src="/i/1.jpg"><img src="/i/2.jpg">`
+		}
+		s += fmt.Sprintf(`<a href="/album/t%d/2/">2</a><a href="/album/t%d/3/">3</a>`, 100+c, 100+c)
+		pages[fmt.Sprintf("https://www.example.com/album/t%d/", 100+c)] = s
+	}
+	// 台湾分类 t165 在 nav 之外，由女神图集页链到
+	pages["https://www.example.com/album/"] = nav + `<a href="/album/t165/">台湾</a>`
+	pages["https://www.example.com/album/t165/"] = nav +
+		`<a href="58672.html"><img src="/thumb/58672.jpg" alt="台湾图集甲 50张"></a>` +
+		`<a href="/album/t165/58673">台湾图集乙 28张</a>` +
+		`<a href="/album/t165/2/">2</a>`
+	pages["https://www.example.com/album/t165/58672.html"] = `<h1>台湾图集甲</h1><img src="/i/1.jpg"><img src="/i/2.jpg">`
+	pages["https://www.example.com/album/t165/58673"] = `<h1>台湾图集乙</h1><img src="/i/1.jpg"><img src="/i/2.jpg">`
+	old := urlTagsFetchFn
+	t.Cleanup(func() { urlTagsFetchFn = old })
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+		if htmlText, ok := pages[rawURL]; ok {
+			return []byte(htmlText), "text/html", rawURL, nil
+		}
+		return []byte(nav), "text/html", rawURL, nil
+	}
+	out := probeURLTagsDepth("", "https://www.example.com/", -1)
+	if total := out["tag_total"].(int); total < 1000 {
+		t.Fatalf("分类图集应记录上千，实际 tag_total=%d diag=%v", total, out["diag"])
+	}
+	var find func(n *urlTagNode, url string) *urlTagNode
+	find = func(n *urlTagNode, url string) *urlTagNode {
+		if n.URL == url {
+			return n
+		}
+		for _, ch := range n.Children {
+			if r := find(ch, url); r != nil {
+				return r
+			}
+		}
+		return nil
+	}
+	tw := find(out["tree"].([]*urlTagNode)[0], "https://www.example.com/album/t165/")
+	if tw == nil {
+		t.Fatalf("台湾分类应进树，tree=%+v", out["tree"])
+	}
+	albums := 0
+	for _, ch := range tw.Children {
+		if ch.Kind == "album" {
+			albums++
+		}
+	}
+	if albums != 2 {
+		t.Fatalf("台湾下应有 2 个图集标签，实际 children=%+v diag=%v", tw.Children, out["diag"])
+	}
+}

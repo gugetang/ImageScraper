@@ -227,6 +227,13 @@ func isListPaginationSegs(segs []string) bool {
 			return false
 		}
 	}
+	// 分类路径下的大数字末段是图集 ID（/album/t165/58672），不是
+	// 分页页码（/album/t165/2/）：旧逻辑一律当分页，canonical 剥
+	// 末段把不同图集归一到分类页、extract 整批过滤，线上每页
+	// 只剩导航已知链接（209 标签、台湾下 0、分页跳过 2457）。
+	if n, err := strconv.Atoi(last); err == nil && n >= 10000 {
+		return false
+	}
 	return true
 }
 
@@ -317,7 +324,8 @@ func samePageURL(a, b string) bool {
 
 // canonicalTagURLKey 相同网址对比去重键（Lang：遇到相同的网址就对比去重）：
 // http/https、www/裸域、尾斜杠、fragment、query 顺序、列表分页
-// （?p=2、/album/hd/102/）都归一到同一键，只记录/抓取一次；
+// query（?p=2）归一到同一键，只记录/抓取一次；路径末段不剥，
+// 分类下的不同图集 ID 键互不相同；
 // 图集详情分页 ?p=2 图片不同，保留页码不归一。
 func canonicalTagURLKey(raw string) string {
 	u, err := url.Parse(strings.TrimSpace(raw))
@@ -325,12 +333,11 @@ func canonicalTagURLKey(raw string) string {
 		return strings.TrimSuffix(strings.TrimSpace(raw), "/")
 	}
 	host := strings.TrimPrefix(strings.ToLower(u.Host), "www.")
+	// 不剥路径末段：/album/t165/58672 与 /album/t165/58673 是不同
+	// 图集，剥成 /album/t165 会让 visited 把后续图集全判已访跳过。
+	// 列表分页（/album/t165/2/）与分类页键不同也无妨：分页链接在
+	// extract/follow 环节按锚文本过滤，不靠 canonical 归一去重。
 	path := strings.TrimSuffix(u.Path, "/")
-	if isListPaginationSegs(urlPathSegs(raw)) {
-		if i := strings.LastIndex(path, "/"); i >= 0 {
-			path = path[:i]
-		}
-	}
 	q := u.Query()
 	if !isDetailPageURL(raw) {
 		for _, k := range []string{"p", "page", "pageno", "page_no"} {
@@ -634,9 +641,6 @@ func extractURLTagsRaw(htmlText, pageURL string) ([]urlTag, int, bool) {
 		if samePageURL(clean, pageURL) {
 			continue
 		}
-		if isListPaginationURL(clean) {
-			continue // 列表分页不建标签节点（/album/hd/102/ 不是图集）
-		}
 		// 名称候选：锚文本、a title、封面 img alt/title、aria-label。
 		// 张数从全部候选里取（名称选了无张数的那个时，张数可能在 title/alt 里），
 		// 且在 normalizeTagName 截断 60 字之前解析，长标题末尾的「65张」不丢。
@@ -667,8 +671,16 @@ func extractURLTagsRaw(htmlText, pageURL string) ([]urlTag, int, bool) {
 		// 详情页（图集）链接不按导航词过滤：封面链接名回退为数字 ID 时
 		// 会被分页数字规则误杀，图集节点根本不建；先以 ID 占位，
 		// 抓到详情页后用 h1/title 图集名回填。
-		isDetail := isDetailPageURL(clean) && pageNumRe.MatchString(name) &&
-			!isPaginationLink(pageURL, clean)
+		// 列表分页 vs 分类下图集靠锚文本区分：分页锚文本是页码/
+		// 上一页/下一页，图集锚带图集名/张数/封面图。旧逻辑只看
+		// URL 形态，/album/t165/58672 这类图集被当分页整批过滤，
+		// 分类页只剩导航已知链接（线上 209 标签、台湾下 0）。
+		hasCoverImg := imgTagRe.MatchString(m[1])
+		if isListPaginationURL(clean) && declared == 0 && !hasCoverImg && isNavTagName(name) {
+			continue // 真列表分页不建标签节点（/album/hd/102/ 不是图集）
+		}
+		isDetail := (isDetailPageURL(clean) || (isListPaginationURL(clean) && (declared > 0 || hasCoverImg))) &&
+			pageNumRe.MatchString(name) && !isPaginationLink(pageURL, clean)
 		if name == "" || (isNavTagName(name) && !isDetail) {
 			continue
 		}
@@ -991,6 +1003,30 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 		}
 		return "tag"
 	}
+	// 分类路径下数字 ID 图集（/album/t165/9001）URL 形态像分页，
+	// 靠名称自带张数识别为图集叶子，右侧图集标签才显示。
+	tagKindOf := func(tg urlTag, nodeDepth int) string {
+		if tg.DeclaredImageCount > 0 {
+			segs := urlPathSegs(tg.URL)
+			if len(segs) > 0 {
+				last := segs[len(segs)-1]
+				if ext := path.Ext(last); ext != "" {
+					last = strings.TrimSuffix(last, ext)
+				}
+				numeric := last != ""
+				for _, c := range last {
+					if c < '0' || c > '9' {
+						numeric = false
+						break
+					}
+				}
+				if numeric {
+					return "album"
+				}
+			}
+		}
+		return kindOf(tg.URL, nodeDepth)
+	}
 
 	siteNames := map[string]bool{} // 起始页站名候选：图集名回填时排除（详情页 h1 常是站名 logo）
 	nodeSeenImgs := map[*urlTagNode]map[string]bool{}
@@ -1040,7 +1076,7 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 			ck := visitedKey(tg.URL)
 			child, ok := nodeByURL[ck]
 			if !ok {
-				child = newNode(tg.Name, tg.URL, kindOf(tg.URL, depth+1), tg.Count)
+				child = newNode(tg.Name, tg.URL, tagKindOf(tg, depth+1), tg.Count)
 				if child == nil {
 					continue
 				}
@@ -1331,7 +1367,7 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 						}
 						continue
 					}
-					child := newNode(tg.Name, tg.URL, kindOf(tg.URL, item.depth+1), tg.Count)
+					child := newNode(tg.Name, tg.URL, tagKindOf(tg, item.depth+1), tg.Count)
 					if child == nil {
 						continue
 					}
@@ -1352,6 +1388,18 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 			// 记录即入队：本页提取到的每个网址都顺着往下提一层
 			//（分类页和图集都入队，图集抓不抓由 BFS 逐项过滤决定），
 			// 不依赖 follow-link 过滤是否放行；相同网址去重不重复抓。
+			// 同页入队去重：pageTags 与 followLinks 是同一批链接的两个
+			// 来源，逐个都调 enqueue 会让 visited_skip 记成重复调用数
+			// （线上 123362），看不出真正跳过了多少不同网址。
+			enqueueAttempted := map[string]bool{}
+			enqueueOnce := func(rawURL, referer string, node, attach *urlTagNode, depth, level int) {
+				key := visitedKey(rawURL)
+				if enqueueAttempted[key] {
+					return
+				}
+				enqueueAttempted[key] = true
+				enqueue(rawURL, referer, node, attach, depth, level)
+			}
 			if depth != depthCurrent {
 				for _, tg := range pageTags {
 					// 记录到的网址每个都再提取（Lang 逻辑）：不依赖
@@ -1362,9 +1410,9 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 						node = nodeByURL[visitedKey(tg.URL)]
 					}
 					if node != nil {
-						enqueue(tg.URL, pg.finalURL, node, node, item.depth+1, level+1)
+						enqueueOnce(tg.URL, pg.finalURL, node, node, item.depth+1, level+1)
 					} else {
-						enqueue(tg.URL, pg.finalURL, nil, attach, item.depth+1, level+1)
+						enqueueOnce(tg.URL, pg.finalURL, nil, attach, item.depth+1, level+1)
 					}
 				}
 			}
@@ -1382,11 +1430,11 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 						continue
 					}
 					if child, ok := childNodes[visitedKey(link)]; ok {
-						enqueue(link, pg.finalURL, child, child, item.depth+1, level+1)
+						enqueueOnce(link, pg.finalURL, child, child, item.depth+1, level+1)
 					} else if exist, ok := nodeByURL[visitedKey(link)]; ok {
-						enqueue(link, pg.finalURL, exist, exist, item.depth+1, level+1)
+						enqueueOnce(link, pg.finalURL, exist, exist, item.depth+1, level+1)
 					} else {
-						enqueue(link, pg.finalURL, nil, attach, item.depth, level+1)
+						enqueueOnce(link, pg.finalURL, nil, attach, item.depth, level+1)
 					}
 				}
 			}
