@@ -119,7 +119,8 @@ type Config struct {
 var (
 	configPath string
 	cfgMu      sync.RWMutex
-	cfg        *Config
+	// 默认配置兜底：main 启动时 loadConfig 覆盖；测试/子集运行未初始化时不 nil 崩
+	cfg = loadDefaultsFull()
 )
 
 func defaultSaveDir() string {

@@ -151,10 +151,13 @@ func buildCrawlOpts(body map[string]any) (*crawlOpts, string, string) {
 	}
 	cfgMu.RLock()
 	olEnabled := true
-	if v, ok := cfg.OpenList["enabled"].(bool); ok {
-		olEnabled = v
+	var olAutoUpload bool
+	if cfg != nil {
+		if v, ok := cfg.OpenList["enabled"].(bool); ok {
+			olEnabled = v
+		}
+		olAutoUpload, _ = cfg.OpenList["auto_upload"].(bool)
 	}
-	olAutoUpload, _ := cfg.OpenList["auto_upload"].(bool)
 	cfgMu.RUnlock()
 	testOnly, _ := body["test_only"].(bool)
 	opts := &crawlOpts{
@@ -190,7 +193,9 @@ func buildCrawlOpts(body map[string]any) (*crawlOpts, string, string) {
 	opts.Proxy = str(body["proxy"])
 	if opts.Proxy == "__config__" {
 		cfgMu.RLock()
-		opts.Proxy = cfg.Proxy
+		if cfg != nil {
+			opts.Proxy = cfg.Proxy
+		}
 		cfgMu.RUnlock()
 	}
 	if opts.BanWait < 0 {
