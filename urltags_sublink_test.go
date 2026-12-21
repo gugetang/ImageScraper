@@ -40,7 +40,7 @@ func TestProbeURLTagsCategorySublinksDepth2(t *testing.T) {
 	}
 	old := urlTagsFetchFn
 	t.Cleanup(func() { urlTagsFetchFn = old })
-	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64, variant fetchVariant) ([]byte, string, string, error) {
 		if htmlText, ok := pages[rawURL]; ok {
 			return []byte(htmlText), "text/html", rawURL, nil
 		}
@@ -143,7 +143,7 @@ func TestProbeURLTagsHomeDepth2TaiwanAndNew(t *testing.T) {
 	fetched := map[string]bool{}
 	old := urlTagsFetchFn
 	t.Cleanup(func() { urlTagsFetchFn = old })
-	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64, variant fetchVariant) ([]byte, string, string, error) {
 		fetched[rawURL] = true
 		if htmlText, ok := pages[rawURL]; ok {
 			return []byte(htmlText), "text/html", rawURL, nil
@@ -220,7 +220,7 @@ func TestProbeURLTagsFetchedBeforeNodeReplay(t *testing.T) {
 	}
 	old := urlTagsFetchFn
 	t.Cleanup(func() { urlTagsFetchFn = old })
-	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64, variant fetchVariant) ([]byte, string, string, error) {
 		if htmlText, ok := pages[rawURL]; ok {
 			return []byte(htmlText), "text/html", rawURL, nil
 		}
@@ -290,7 +290,7 @@ func TestProbeURLTagsRealShapeHomeDepth2(t *testing.T) {
 	fetched := []string{}
 	old := urlTagsFetchFn
 	t.Cleanup(func() { urlTagsFetchFn = old })
-	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64, variant fetchVariant) ([]byte, string, string, error) {
 		fetched = append(fetched, rawURL)
 		if htmlText, ok := pages[rawURL]; ok {
 			return []byte(htmlText), "text/html", rawURL, nil
@@ -383,7 +383,7 @@ func TestProbeURLTagsHomeNavDropdownLevels(t *testing.T) {
 	}
 	old := urlTagsFetchFn
 	t.Cleanup(func() { urlTagsFetchFn = old })
-	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64, variant fetchVariant) ([]byte, string, string, error) {
 		if htmlText, ok := pages[rawURL]; ok {
 			return []byte(htmlText), "text/html", rawURL, nil
 		}
@@ -509,7 +509,7 @@ func TestProbeURLTagsBFSRecordAndFollowDedupe(t *testing.T) {
 	fetched := map[string]int{}
 	old := urlTagsFetchFn
 	t.Cleanup(func() { urlTagsFetchFn = old })
-	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64, variant fetchVariant) ([]byte, string, string, error) {
 		fetched[canonicalTagURLKey(rawURL)]++
 		if htmlText, ok := pages[rawURL]; ok {
 			return []byte(htmlText), "text/html", rawURL, nil
@@ -584,7 +584,7 @@ func TestProbeURLTagsWrapperHeaderAlbumsNotExcluded(t *testing.T) {
 	}
 	old := urlTagsFetchFn
 	t.Cleanup(func() { urlTagsFetchFn = old })
-	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64, variant fetchVariant) ([]byte, string, string, error) {
 		if h, ok := pages[rawURL]; ok {
 			return []byte(h), "text/html", rawURL, nil
 		}
@@ -632,7 +632,7 @@ func TestProbeURLTagsSubpageErrorLogged(t *testing.T) {
 	}
 	old := urlTagsFetchFn
 	t.Cleanup(func() { urlTagsFetchFn = old })
-	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64, variant fetchVariant) ([]byte, string, string, error) {
 		if rawURL == "https://example.com/cat/bad?token=secret123" {
 			return nil, "", rawURL, &httpStatusError{Code: 403}
 		}
@@ -681,7 +681,7 @@ func TestProbeURLTagsRoundsToImages(t *testing.T) {
 	}
 	old := urlTagsFetchFn
 	t.Cleanup(func() { urlTagsFetchFn = old })
-	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64, variant fetchVariant) ([]byte, string, string, error) {
 		if htmlText, ok := pages[rawURL]; ok {
 			return []byte(htmlText), "text/html", rawURL, nil
 		}
@@ -708,7 +708,7 @@ func TestProbeURLTagsSmallAlbumNotListed(t *testing.T) {
 	}
 	old := urlTagsFetchFn
 	t.Cleanup(func() { urlTagsFetchFn = old })
-	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64, variant fetchVariant) ([]byte, string, string, error) {
 		if htmlText, ok := pages[rawURL]; ok {
 			return []byte(htmlText), "text/html", rawURL, nil
 		}
@@ -765,7 +765,7 @@ func TestProbeURLTagsSiblingCategoriesAllFetched(t *testing.T) {
 	fetched := map[string]int{}
 	old := urlTagsFetchFn
 	t.Cleanup(func() { urlTagsFetchFn = old })
-	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64, variant fetchVariant) ([]byte, string, string, error) {
 		fetched[rawURL]++
 		if htmlText, ok := pages[rawURL]; ok {
 			return []byte(htmlText), "text/html", rawURL, nil
@@ -841,7 +841,7 @@ func TestProbeURLTagsUnclosedAnchorsSiblings(t *testing.T) {
 	fetched := map[string]int{}
 	old := urlTagsFetchFn
 	t.Cleanup(func() { urlTagsFetchFn = old })
-	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64, variant fetchVariant) ([]byte, string, string, error) {
 		fetched[rawURL]++
 		if htmlText, ok := pages[rawURL]; ok {
 			return []byte(htmlText), "text/html", rawURL, nil
@@ -909,7 +909,7 @@ func TestProbeURLTagsRefererAndDiag(t *testing.T) {
 	}
 	old := urlTagsFetchFn
 	t.Cleanup(func() { urlTagsFetchFn = old })
-	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64, variant fetchVariant) ([]byte, string, string, error) {
 		// 无 Referer 直达分类页：只回导航空壳（线上 209 无新标签形态）
 		if referer == "" && strings.Contains(rawURL, "/album/t") {
 			return []byte(nav), "text/html", rawURL, nil
@@ -965,7 +965,7 @@ func TestProbeURLTagsPaginationBeforeCategory(t *testing.T) {
 	fetched := map[string]int{}
 	old := urlTagsFetchFn
 	t.Cleanup(func() { urlTagsFetchFn = old })
-	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64, variant fetchVariant) ([]byte, string, string, error) {
 		mu.Lock()
 		fetched[rawURL]++
 		mu.Unlock()
@@ -1019,7 +1019,7 @@ func TestProbeURLTagsThousandsOfURLs(t *testing.T) {
 	pages["https://www.example.com/album/"] = nav
 	old := urlTagsFetchFn
 	t.Cleanup(func() { urlTagsFetchFn = old })
-	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64, variant fetchVariant) ([]byte, string, string, error) {
 		if htmlText, ok := pages[rawURL]; ok {
 			return []byte(htmlText), "text/html", rawURL, nil
 		}
@@ -1095,7 +1095,7 @@ func TestProbeURLTagsCategoryAlbumIDsNotPagination(t *testing.T) {
 	pages["https://www.example.com/album/t165/58673"] = `<h1>台湾图集乙</h1><img src="/i/1.jpg"><img src="/i/2.jpg">`
 	old := urlTagsFetchFn
 	t.Cleanup(func() { urlTagsFetchFn = old })
-	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64, variant fetchVariant) ([]byte, string, string, error) {
 		if htmlText, ok := pages[rawURL]; ok {
 			return []byte(htmlText), "text/html", rawURL, nil
 		}
@@ -1173,8 +1173,8 @@ func TestProbeURLTagsCookieSessionShell(t *testing.T) {
 	t.Cleanup(func() { urlTagsFetchFn = old })
 	// 本地 httptest 是 127.0.0.1，生产 SSRF 校验会拦；测试走内部入口，
 	// 其余（Cookie Jar/请求头/重定向）与生产 fetchCtx 完全一致。
-	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
-		return fetchCtxInternal(ctx, proxyStr, rawURL, referer, timeout, maxBytes, true)
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64, variant fetchVariant) ([]byte, string, string, error) {
+		return fetchCtxInternal(ctx, proxyStr, rawURL, referer, timeout, maxBytes, true, fetchNormal)
 	}
 	out := probeURLTagsDepth("", srv.URL+"/", -1)
 	if total := out["tag_total"].(int); total < 1000 {
@@ -1205,7 +1205,7 @@ func TestProbeURLTagsRoundsActualLevel(t *testing.T) {
 	}
 	old := urlTagsFetchFn
 	t.Cleanup(func() { urlTagsFetchFn = old })
-	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64, variant fetchVariant) ([]byte, string, string, error) {
 		if htmlText, ok := pages[rawURL]; ok {
 			return []byte(htmlText), "text/html", rawURL, nil
 		}
@@ -1306,7 +1306,7 @@ func TestProbeURLTagsCurrentURLAndDiagLinks(t *testing.T) {
 	}
 	old := urlTagsFetchFn
 	t.Cleanup(func() { urlTagsFetchFn = old })
-	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64, variant fetchVariant) ([]byte, string, string, error) {
 		if htmlText, ok := pages[rawURL]; ok {
 			return []byte(htmlText), "text/html", rawURL, nil
 		}
@@ -1358,9 +1358,9 @@ func TestProbeURLTagsCurrentURLAndDiagLinks(t *testing.T) {
 
 // 线上样本链接全是导航已访（/ /girl/ /album/ /album/t108/）：
 // 子页标题为站名通用标题、HTML 63KB。两种形态都要能判/能提：
-// 1) JS 壳：图集链接在 script 内嵌 JSON 里（转义 \/ 形态），
-//    记录再调用提取，台湾下图集进树带张数；
-// 2) 软回首页：子页标题/内容与首页相同，诊断计数与样本明示。
+//  1. JS 壳：图集链接在 script 内嵌 JSON 里（转义 \/ 形态），
+//     记录再调用提取，台湾下图集进树带张数；
+//  2. 软回首页：子页标题/内容与首页相同，诊断计数与样本明示。
 func TestProbeURLTagsScriptEmbeddedAlbumsAndHomeShellDiag(t *testing.T) {
 	nav := `<a href="/">首页</a><a href="/girl/">女神</a><a href="/album/">图集</a><a href="/album/t165/">台湾</a>`
 	home := `<title>性感美女图片_站名</title>` + nav + `<img src="/i/h1.jpg"><img src="/i/h2.jpg">`
@@ -1373,14 +1373,14 @@ func TestProbeURLTagsScriptEmbeddedAlbumsAndHomeShellDiag(t *testing.T) {
 			`{"title":"台湾图集乙 28张","url":"/album/9002"},` +
 			`{"title":"接口","url":"/api/albums?page=1"}]}</script>` +
 			`<img src="/i/t1.jpg">`,
-		"https://www.example.com/girl/":  home, // 软回首页：内容逐字相同
-		"https://www.example.com/album/": home,
+		"https://www.example.com/girl/":      home, // 软回首页：内容逐字相同
+		"https://www.example.com/album/":     home,
 		"https://www.example.com/album/9001": `<title>台湾图集甲</title><h1>台湾图集甲</h1><img src="/i/a1.jpg"><img src="/i/a2.jpg">`,
 		"https://www.example.com/album/9002": `<title>台湾图集乙</title><h1>台湾图集乙</h1><img src="/i/b1.jpg"><img src="/i/b2.jpg">`,
 	}
 	old := urlTagsFetchFn
 	t.Cleanup(func() { urlTagsFetchFn = old })
-	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64, variant fetchVariant) ([]byte, string, string, error) {
 		if htmlText, ok := pages[rawURL]; ok {
 			return []byte(htmlText), "text/html", rawURL, nil
 		}
@@ -1424,5 +1424,113 @@ func TestProbeURLTagsScriptEmbeddedAlbumsAndHomeShellDiag(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("无新标签样本应标标题同首页，实际 %v", samples)
+	}
+}
+
+// 线上形态：代理出口抓任何子路径都回首页逐字内容
+// （same_content_as_home=208，标签停在 209）。修复：串行逐个提取，
+// 子页回首页时换请求方式（直连/手机UA/无指纹头）逐个试，
+// 成功方式后续沿用，台湾图集应进树；抓取并发恒为 1。
+func TestProbeURLTagsHomeShellBypassSerial(t *testing.T) {
+	home := `<html><head><title>性感美女图片_宅男女神写真_秀色女神</title></head><body>` +
+		`<a href="/album/t165/">台湾</a><a href="/album/t1/">内地</a></body></html>`
+	pages := map[string]string{
+		"https://www.example.com/": home,
+		"https://www.example.com/album/t165/": `<html><head><title>台湾女神</title></head><body>` +
+			`<a href="/album/9001"><img src="/thumb_205x308/9001.jpg" alt="台湾图集甲 50张"></a>` +
+			`<a href="/album/9002"><img src="/thumb_205x308/9002.jpg" alt="台湾图集乙 28张"></a></body></html>`,
+		"https://www.example.com/album/t1/": `<html><head><title>内地女神</title></head><body>` +
+			`<a href="/album/8001"><img src="/thumb_205x308/8001.jpg" alt="内地图集甲 65张"></a></body></html>`,
+		"https://www.example.com/album/9001": `<h1>台湾图集甲</h1><img src="/i/1.jpg"><img src="/i/2.jpg">`,
+		"https://www.example.com/album/9002": `<h1>台湾图集乙</h1><img src="/i/3.jpg"><img src="/i/4.jpg">`,
+		"https://www.example.com/album/8001": `<h1>内地图集甲</h1><img src="/i/5.jpg"><img src="/i/6.jpg">`,
+	}
+	old, oldSlow, oldBypass := urlTagsFetchFn, urlTagsSlowDelay, urlTagsBypassDelay
+	t.Cleanup(func() { urlTagsFetchFn, urlTagsSlowDelay, urlTagsBypassDelay = old, oldSlow, oldBypass })
+	urlTagsSlowDelay, urlTagsBypassDelay = 0, 0
+	var mu sync.Mutex
+	inflight, maxInflight := 0, 0
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64, variant fetchVariant) ([]byte, string, string, error) {
+		mu.Lock()
+		inflight++
+		if inflight > maxInflight {
+			maxInflight = inflight
+		}
+		mu.Unlock()
+		time.Sleep(2 * time.Millisecond) // 并发整批时能测出 inflight>1
+		defer func() { mu.Lock(); inflight--; mu.Unlock() }()
+		if proxyStr != "" && rawURL != "https://www.example.com/" {
+			return []byte(home), "text/html", rawURL, nil // 代理出口：子页全回首页
+		}
+		if htmlText, ok := pages[rawURL]; ok {
+			return []byte(htmlText), "text/html", rawURL, nil
+		}
+		return []byte("<html></html>"), "text/html", rawURL, nil
+	}
+
+	out := probeURLTagsDepth("socks5://127.0.0.1:1080", "https://www.example.com/", depthSublink)
+	if maxInflight != 1 {
+		t.Fatalf("提取应串行逐个，实际最大并发 %d", maxInflight)
+	}
+	diag := out["diag"].(map[string]int)
+	if diag["bypass_success"] < 1 {
+		t.Fatalf("子页回首页应换直连绕过成功，diag=%v", diag)
+	}
+	if out["fetch_strategy"] != "直连+桌面UA" {
+		t.Fatalf("成功方式应沿用直连，实际 %v", out["fetch_strategy"])
+	}
+	byURL := map[string]*urlTagNode{}
+	var walk func(n *urlTagNode)
+	walk = func(n *urlTagNode) {
+		byURL[n.URL] = n
+		for _, c := range n.Children {
+			walk(c)
+		}
+	}
+	for _, r := range out["tree"].([]*urlTagNode) {
+		walk(r)
+	}
+	tw := byURL["https://www.example.com/album/t165/"]
+	if tw == nil {
+		t.Fatalf("台湾节点应进树，byURL=%v diag=%v", byURL, diag)
+	}
+	albums := 0
+	for _, c := range tw.Children {
+		if c.Kind == "album" {
+			albums++
+		}
+	}
+	if albums != 2 {
+		t.Fatalf("台湾下应有 2 个图集（绕过后逐级提取），实际 %d children=%+v diag=%v", albums, tw.Children, diag)
+	}
+}
+
+// 无代理时桌面指纹被回首页，换手机UA 应绕过。
+func TestProbeURLTagsHomeShellBypassMobileUA(t *testing.T) {
+	home := `<html><head><title>站名标题</title></head><body><a href="/album/t165/">台湾</a></body></html>`
+	old, oldSlow, oldBypass := urlTagsFetchFn, urlTagsSlowDelay, urlTagsBypassDelay
+	t.Cleanup(func() { urlTagsFetchFn, urlTagsSlowDelay, urlTagsBypassDelay = old, oldSlow, oldBypass })
+	urlTagsSlowDelay, urlTagsBypassDelay = 0, 0
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64, variant fetchVariant) ([]byte, string, string, error) {
+		if rawURL == "https://www.example.com/" {
+			return []byte(home), "text/html", rawURL, nil
+		}
+		if variant != fetchMobileUA {
+			return []byte(home), "text/html", rawURL, nil // 桌面/无指纹头都回首页
+		}
+		if rawURL == "https://www.example.com/album/t165/" {
+			return []byte(`<html><head><title>台湾女神</title></head><body>` +
+					`<a href="/album/9001"><img src="/thumb_205x308/9001.jpg" alt="台湾图集甲 50张"></a></body></html>`),
+				"text/html", rawURL, nil
+		}
+		return []byte(`<h1>台湾图集甲</h1><img src="/i/1.jpg"><img src="/i/2.jpg">`), "text/html", rawURL, nil
+	}
+	out := probeURLTagsDepth("", "https://www.example.com/", depthSublink)
+	diag := out["diag"].(map[string]int)
+	if diag["bypass_success"] < 1 || out["fetch_strategy"] != "直连+手机UA" {
+		t.Fatalf("应换手机UA绕过并沿用，strategy=%v diag=%v", out["fetch_strategy"], diag)
+	}
+	if total, _ := out["tag_total"].(int); total < 2 {
+		t.Fatalf("绕过后应提取到图集标签，tag_total=%d diag=%v", total, diag)
 	}
 }

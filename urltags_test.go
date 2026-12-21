@@ -125,7 +125,7 @@ func fakeTagSite(t *testing.T) map[string]int {
 	var mu sync.Mutex
 	old := urlTagsFetchFn
 	t.Cleanup(func() { urlTagsFetchFn = old })
-	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64, variant fetchVariant) ([]byte, string, string, error) {
 		mu.Lock()
 		counts[rawURL]++
 		mu.Unlock()
@@ -221,7 +221,7 @@ func TestProbeURLTagsTimeoutReturnsPartial(t *testing.T) {
 	oldFetch, oldTimeout := urlTagsFetchFn, urlTagsTimeout
 	t.Cleanup(func() { urlTagsFetchFn, urlTagsTimeout = oldFetch, oldTimeout })
 	urlTagsTimeout = 100 * time.Millisecond
-	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64, variant fetchVariant) ([]byte, string, string, error) {
 		if rawURL == "https://example.com/" {
 			return []byte(`<a href="/cat/a">美女</a>`), "text/html", rawURL, nil
 		}
@@ -292,7 +292,7 @@ func TestProbeURLTagsTree(t *testing.T) {
 	}
 	old := urlTagsFetchFn
 	t.Cleanup(func() { urlTagsFetchFn = old })
-	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64, variant fetchVariant) ([]byte, string, string, error) {
 		htmlText, ok := pages[rawURL]
 		if !ok {
 			return []byte("<html></html>"), "text/html", rawURL, nil
@@ -360,7 +360,7 @@ func TestProbeURLTagsTreeAlbumCoverLink(t *testing.T) {
 	}
 	old := urlTagsFetchFn
 	t.Cleanup(func() { urlTagsFetchFn = old })
-	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64, variant fetchVariant) ([]byte, string, string, error) {
 		htmlText, ok := pages[rawURL]
 		if !ok {
 			return []byte("<html></html>"), "text/html", rawURL, nil
@@ -421,7 +421,7 @@ func TestProbeURLTagsTreeXsnvshenShape(t *testing.T) {
 	}
 	old := urlTagsFetchFn
 	t.Cleanup(func() { urlTagsFetchFn = old })
-	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64, variant fetchVariant) ([]byte, string, string, error) {
 		htmlText, ok := pages[rawURL]
 		if !ok {
 			return []byte("<html></html>"), "text/html", rawURL, nil
@@ -528,7 +528,7 @@ func TestProbeURLTagsAlbumNameCountNotSite(t *testing.T) {
 	}
 	old := urlTagsFetchFn
 	t.Cleanup(func() { urlTagsFetchFn = old })
-	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64, variant fetchVariant) ([]byte, string, string, error) {
 		if rawURL == "https://example.com/album/103" {
 			return []byte(home), "text/html", "https://example.com/", nil // 重定向回首页
 		}
@@ -589,7 +589,7 @@ func TestProbeURLTagsAlbumCountsDiffer(t *testing.T) {
 	}
 	old := urlTagsFetchFn
 	t.Cleanup(func() { urlTagsFetchFn = old })
-	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64, variant fetchVariant) ([]byte, string, string, error) {
 		htmlText, ok := pages[rawURL]
 		if !ok {
 			return []byte("<html></html>"), "text/html", rawURL, nil
@@ -637,7 +637,7 @@ func TestProbeURLTagsUnlimited(t *testing.T) {
 	pages := map[string]string{"https://example.com/": sb.String()}
 	old := urlTagsFetchFn
 	t.Cleanup(func() { urlTagsFetchFn = old })
-	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64, variant fetchVariant) ([]byte, string, string, error) {
 		if htmlText, ok := pages[rawURL]; ok {
 			return []byte(htmlText), "text/html", rawURL, nil
 		}
@@ -670,7 +670,7 @@ func TestProbeURLTagsAlbumDeclaredCountSublink(t *testing.T) {
 	fetched := map[string]bool{}
 	old := urlTagsFetchFn
 	t.Cleanup(func() { urlTagsFetchFn = old })
-	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64, variant fetchVariant) ([]byte, string, string, error) {
 		fetched[rawURL] = true
 		htmlText, ok := pages[rawURL]
 		if !ok {

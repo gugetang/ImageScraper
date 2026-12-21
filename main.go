@@ -496,7 +496,7 @@ func fetch(proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int
 }
 
 // Cookie Jar 按 proxy 缓存复用：真实站首页常下发会话 Cookie
-//（Cloudflare/站点 session），此前抓取无 Jar，子页请求不带 Cookie，
+// （Cloudflare/站点 session），此前抓取无 Jar，子页请求不带 Cookie，
 // 站点只回导航空壳，提取子页全是无新标签（线上 220 标签、
 // zero_new_tag_pages=218）。像浏览器一样同会话逐级点进去，
 // 首页种下的 Cookie 必须带到分类页/图集页。
@@ -514,14 +514,32 @@ func jarForProxy(proxyStr string) http.CookieJar {
 	return jar
 }
 
+// fetchVariant 请求指纹变体：子页被站点回首页内容（软封/风控）时
+// 换一种请求方式重试。线上实测 same_content_as_home=208：代理出口
+// 抓任何子路径都回首页逐字内容，换直连/UA/指纹头逐个试。
+type fetchVariant int
+
+const (
+	fetchNormal   fetchVariant = iota // 桌面 Chrome 全套头
+	fetchMobileUA                     // 手机 Chrome UA + 对应 Client-Hints
+	fetchPlainUA                      // Firefox UA，不带 Sec-CH/Sec-Fetch 指纹头
+)
+
+const mobileUserAgent = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+const plainUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0"
+
 // fetchCtx 同 fetch，但 ctx 取消时立即中断正在进行的请求（任务取消用）
 func fetchCtx(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
-	return fetchCtxInternal(ctx, proxyStr, rawURL, referer, timeout, maxBytes, false)
+	return fetchCtxVariant(ctx, proxyStr, rawURL, referer, timeout, maxBytes, fetchNormal)
+}
+
+func fetchCtxVariant(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64, variant fetchVariant) ([]byte, string, string, error) {
+	return fetchCtxInternal(ctx, proxyStr, rawURL, referer, timeout, maxBytes, false, variant)
 }
 
 // fetchCtxInternal skipValidate 仅供本地 httptest 夹具（127.0.0.1 会被
 // SSRF 校验拦下）；生产路径恒为 false，校验不绕过。
-func fetchCtxInternal(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64, skipValidate bool) ([]byte, string, string, error) {
+func fetchCtxInternal(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64, skipValidate bool, variant fetchVariant) ([]byte, string, string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -537,25 +555,44 @@ func fetchCtxInternal(ctx context.Context, proxyStr, rawURL, referer string, tim
 	if err != nil {
 		return nil, "", "", err
 	}
-	req.Header.Set("User-Agent", userAgent)
+	ua := userAgent
+	switch variant {
+	case fetchMobileUA:
+		ua = mobileUserAgent
+	case fetchPlainUA:
+		ua = plainUserAgent
+	}
+	req.Header.Set("User-Agent", ua)
 	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
 	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
 	req.Header.Set("Accept-Encoding", "gzip")
-	// Sec-CH-UA 版本必须与 UA 的 Chrome/131 一致：此前写 120，
-	// UA/Client-Hints 不一致是 Cloudflare 等风控的机器人信号，
-	// 子页可能只回导航空壳/挑战页。
-	req.Header.Set("Sec-CH-UA", `"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"`)
-	req.Header.Set("Sec-CH-UA-Mobile", "?0")
-	req.Header.Set("Sec-CH-UA-Platform", `"Windows"`)
-	req.Header.Set("Sec-Fetch-Dest", "document")
-	req.Header.Set("Sec-Fetch-Mode", "navigate")
-	req.Header.Set("Sec-Fetch-User", "?1")
-	secFetchSite := "none"
-	if referer != "" {
-		secFetchSite = "same-origin" // 带 Referer 的站内跳转，与浏览器逐级点击一致
+	if variant != fetchPlainUA {
+		// Sec-CH-UA 版本必须与 UA 的 Chrome/131 一致：此前写 120，
+		// UA/Client-Hints 不一致是 Cloudflare 等风控的机器人信号，
+		// 子页可能只回导航空壳/挑战页。
+		req.Header.Set("Sec-CH-UA", `"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"`)
+		if variant == fetchMobileUA {
+			req.Header.Set("Sec-CH-UA-Mobile", "?1")
+			req.Header.Set("Sec-CH-UA-Platform", `"Android"`)
+		} else {
+			req.Header.Set("Sec-CH-UA-Mobile", "?0")
+			req.Header.Set("Sec-CH-UA-Platform", `"Windows"`)
+		}
+		req.Header.Set("Sec-Fetch-Dest", "document")
+		req.Header.Set("Sec-Fetch-Mode", "navigate")
+		req.Header.Set("Sec-Fetch-User", "?1")
+		secFetchSite := "none"
+		if referer != "" {
+			secFetchSite = "same-origin" // 带 Referer 的站内跳转，与浏览器逐级点击一致
+		}
+		req.Header.Set("Sec-Fetch-Site", secFetchSite)
+		req.Header.Set("Upgrade-Insecure-Requests", "1")
+	} else {
+		// 无指纹头变体：部分风控按 Sec-CH/Sec-Fetch 组合判机器人，
+		// Firefox 本就不发这些头，整组去掉并强制回源不吃缓存首页。
+		req.Header.Set("Cache-Control", "no-cache")
+		req.Header.Set("Pragma", "no-cache")
 	}
-	req.Header.Set("Sec-Fetch-Site", secFetchSite)
-	req.Header.Set("Upgrade-Insecure-Requests", "1")
 	if referer != "" {
 		req.Header.Set("Referer", referer)
 	}

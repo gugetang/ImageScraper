@@ -14,7 +14,7 @@ import (
 func TestURLTagsAsyncSlowSiteProgress(t *testing.T) {
 	oldFetch := urlTagsFetchFn
 	t.Cleanup(func() { urlTagsFetchFn = oldFetch })
-	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64, variant fetchVariant) ([]byte, string, string, error) {
 		select {
 		case <-time.After(60 * time.Millisecond): // 每页慢 60ms
 		case <-ctx.Done():
@@ -91,7 +91,7 @@ func TestURLTagsAsyncTimeoutReturnsPartial(t *testing.T) {
 	oldFetch, oldTimeout := urlTagsFetchFn, urlTagsTimeout
 	t.Cleanup(func() { urlTagsFetchFn, urlTagsTimeout = oldFetch, oldTimeout })
 	urlTagsTimeout = 150 * time.Millisecond
-	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64, variant fetchVariant) ([]byte, string, string, error) {
 		if rawURL == "https://example.com/" {
 			return []byte(`<a href="/cat/a">美女</a><a href="/cat/b">壁纸</a>`), "text/html", rawURL, nil
 		}

@@ -71,16 +71,34 @@ type discoveryParent struct {
 
 const (
 	urlTagsMaxTags     = 0                // 返回标签数上限：0=不限（Lang 不限原则，大站提取不截断）
-	urlTagsWorkers     = 8                // 提取标签并发工人数(实际抓取再受全局信号量限制)
 	urlTagsPageTimeout = 20 * time.Second // 单页抓取超时
+)
+
+// 提取串行逐个（Lang：记录网址逐个调用提取再记录，不要并发整批）：
+// 并发整批抓子页会触发站点风控，子页全回首页内容
+// （线上 same_content_as_home=208）。抓一页、记录其网址、再抓下一页。
+// 检出回首页后降速：后续每页间隔 urlTagsSlowDelay，换方式重试前
+// 等 urlTagsBypassDelay。var 便于测试置 0。
+var (
+	urlTagsSlowDelay   = 600 * time.Millisecond
+	urlTagsBypassDelay = 500 * time.Millisecond
 )
 
 // urlTagsTimeout 单个网址提取总超时：0=不限（异步提取无代理超时，大站不要过早停；
 // 实测 120 秒总超时导致只提取到约 200 个标签就截断）。var 便于测试注入短超时。
 var urlTagsTimeout time.Duration
 
-// urlTagsFetchFn 可替换的页面抓取入口（测试注入假站点，避免真实网络）
-var urlTagsFetchFn = fetchCtx
+// urlTagsFetchFn 可替换的页面抓取入口（测试注入假站点，避免真实网络）；
+// variant 为请求指纹变体（回首页绕过重试用）
+var urlTagsFetchFn = fetchCtxVariant
+
+// fetchStrategy 一次提取当前生效的抓取方式：代理（空=直连）+ 指纹变体。
+// 子页回首页时逐个换方式试，成功的方式后续全程沿用，不每页重演。
+type fetchStrategy struct {
+	proxy   string
+	variant fetchVariant
+	label   string
+}
 
 var (
 	anchorOpenRe  = regexp.MustCompile(`(?is)<a\b((?:[^>"']|"[^"]*"|'[^']*')*?)>`)
@@ -921,19 +939,19 @@ func probeURLTags(proxyStr, rawURL string) map[string]any {
 }
 
 type probeFetchedPage struct {
-	reqURL    string
-	finalURL  string
-	htmlText  string
-	htmlBytes int    // 原始响应字节数：子页空壳时明显小于真实分类页
-	title     string // 页面 <title>：空壳/挑战页标题与真实分类页不同
-	imageCount int   // 本页图片数（去重）：子页与首页对比判空壳/JS 壳
-	linkCount  int   // 本页链接候选数（含 script 内嵌）
-	scriptCount int  // 本页 <script> 数：JS 渲染壳脚本多、图集链接在接口里
-	embeddedLinks int // script 内嵌链接数
-	contentHash string // HTML 指纹：子页与首页完全相同=被回首页内容
-	isImage   bool
-	jsonImgs  int // >=0 表示 JSON API 页的图片数，-1 表示普通 HTML 页
-	err       error
+	reqURL        string
+	finalURL      string
+	htmlText      string
+	htmlBytes     int    // 原始响应字节数：子页空壳时明显小于真实分类页
+	title         string // 页面 <title>：空壳/挑战页标题与真实分类页不同
+	imageCount    int    // 本页图片数（去重）：子页与首页对比判空壳/JS 壳
+	linkCount     int    // 本页链接候选数（含 script 内嵌）
+	scriptCount   int    // 本页 <script> 数：JS 渲染壳脚本多、图集链接在接口里
+	embeddedLinks int    // script 内嵌链接数
+	contentHash   string // HTML 指纹：子页与首页完全相同=被回首页内容
+	isImage       bool
+	jsonImgs      int // >=0 表示 JSON API 页的图片数，-1 表示普通 HTML 页
+	err           error
 }
 
 var pageTitleRe = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
@@ -953,14 +971,14 @@ func probePageTitle(htmlText string) string {
 
 // fetchProbePage 抓一页（走现有 fetch 通道：SSRF 校验、代理、重定向逐跳校验都不绕过，
 // 并受全局抓取信号量限制）。ctx 为提取总超时，单页再封顶 urlTagsPageTimeout。
-func fetchProbePage(ctx context.Context, proxyStr, rawURL, referer string) probeFetchedPage {
+func fetchProbePage(ctx context.Context, strat fetchStrategy, rawURL, referer string) probeFetchedPage {
 	pg := probeFetchedPage{reqURL: rawURL, jsonImgs: -1}
 	release, semErr := globalFetchSem.acquire(ctx)
 	if semErr != nil {
 		pg.err = semErr
 		return pg
 	}
-	data, ctype, finalURL, err := urlTagsFetchFn(ctx, proxyStr, rawURL, referer, urlTagsPageTimeout, 0)
+	data, ctype, finalURL, err := urlTagsFetchFn(ctx, strat.proxy, rawURL, referer, urlTagsPageTimeout, 0, strat.variant)
 	release()
 	if finalURL == "" {
 		finalURL = rawURL
@@ -1321,6 +1339,32 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 		progressMu.Unlock()
 	}
 	timedOut := false
+	// 当前抓取方式（代理+指纹）：子页回首页时换方式试，成功后沿用。
+	stratLabel := func(proxy string, v fetchVariant) string {
+		where := "直连"
+		if proxy != "" {
+			where = "代理"
+		}
+		switch v {
+		case fetchMobileUA:
+			return where + "+手机UA"
+		case fetchPlainUA:
+			return where + "+无指纹头"
+		}
+		return where + "+桌面UA"
+	}
+	strat := fetchStrategy{proxy: proxyStr, variant: fetchNormal, label: stratLabel(proxyStr, fetchNormal)}
+	bypassFails := 0 // 连续整页换遍方式仍回首页的页数，封顶后不再逐页重试刷站
+	slowed := false  // 检出回首页后降速串行
+	sleepCtx := func(d time.Duration) {
+		if d <= 0 {
+			return
+		}
+		select {
+		case <-time.After(d):
+		case <-ctx.Done():
+		}
+	}
 	for level := 0; len(queue) > 0; level++ {
 		if depth == depthCurrent && level > 0 {
 			break
@@ -1383,35 +1427,74 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 			}
 			return linkPriority(batch[i].url) > linkPriority(batch[j].url)
 		})
-		// 同层并发抓取，结果按队列顺序合并，保证标签顺序稳定。
-		// 工人池按序取任务：分类页排在详情页前就先抓分类页，
-		// 不让整批 goroutine 抢信号量把顺序打乱（限流时分类页先拿到真实内容）。
-		results := make([]probeFetchedPage, len(batch))
-		{
-			workers := urlTagsWorkers
-			if len(batch) < workers {
-				workers = len(batch)
+		// 串行逐个提取（Lang 逻辑）：记录的网址逐个调用提取，
+		// 抓一页就记录其网址入队，再抓下一页；不并发整批——
+		// 并发整批触发风控时子页全回首页（same_content_as_home=208）。
+		for _, item := range batch {
+			if slowed && level > 0 {
+				sleepCtx(urlTagsSlowDelay) // 已检出回首页：降速串行
 			}
-			jobs := make(chan int)
-			var wg sync.WaitGroup
-			for w := 0; w < workers; w++ {
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
-					for i := range jobs {
-						reportProgress(round, pagesFetched, tagTotal, batch[i].url)
-						results[i] = fetchProbePage(ctx, proxyStr, batch[i].url, batch[i].referer)
+			reportProgress(round, pagesFetched, tagTotal, item.url)
+			pg := fetchProbePage(ctx, strat, item.url, item.referer)
+			// 子页内容与首页逐字相同 = 被站点回首页（代理出口/指纹风控），
+			// 换请求方式逐个试：直连、手机UA、无指纹头、无 Referer；
+			// 哪种拿到真实子页，后续全程沿用那种方式。
+			if level > 0 && pg.err == nil && homeHash != "" && pg.contentHash == homeHash {
+				slowed = true
+				if bypassFails >= 3 {
+					diag["bypass_gave_up"] = 1 // 换遍方式仍回首页：不再逐页重试
+				} else {
+					type attempt struct {
+						strat   fetchStrategy
+						referer string
 					}
-				}()
+					var attempts []attempt
+					addAttempt := func(proxy string, v fetchVariant, referer string) {
+						if proxy == strat.proxy && v == strat.variant && referer == item.referer {
+							return
+						}
+						attempts = append(attempts, attempt{
+							strat:   fetchStrategy{proxy: proxy, variant: v, label: stratLabel(proxy, v)},
+							referer: referer,
+						})
+					}
+					if proxyStr != "" {
+						addAttempt("", fetchNormal, item.referer) // 先试直连：代理出口可能被标记
+					}
+					addAttempt(proxyStr, fetchMobileUA, item.referer)
+					if proxyStr != "" {
+						addAttempt("", fetchMobileUA, item.referer)
+					}
+					addAttempt(proxyStr, fetchPlainUA, item.referer)
+					if proxyStr != "" {
+						addAttempt("", fetchPlainUA, item.referer)
+					}
+					addAttempt(strat.proxy, strat.variant, "") // 无 Referer 直达
+					bypassed := false
+					for _, att := range attempts {
+						if ctx.Err() != nil {
+							break
+						}
+						sleepCtx(urlTagsBypassDelay)
+						diag["bypass_attempts"]++
+						alt := fetchProbePage(ctx, att.strat, item.url, att.referer)
+						if alt.err == nil && !alt.isImage && alt.jsonImgs < 0 &&
+							alt.contentHash != "" && alt.contentHash != homeHash {
+							pg = alt
+							strat = att.strat // 成功方式后续全程沿用
+							diag["bypass_success"]++
+							bypassFails = 0
+							bypassed = true
+							log.Printf("标签提取子页回首页已绕过: url=%s 方式=%s",
+								safeURLForLog(item.url), strat.label)
+							break
+						}
+					}
+					if !bypassed {
+						bypassFails++
+					}
+				}
 			}
-			for i := range batch {
-				jobs <- i
-			}
-			close(jobs)
-			wg.Wait()
-		}
-		for bi, pg := range results {
-			item := batch[bi]
 			if pg.err != nil {
 				if level == 0 {
 					out["final_url"] = pg.finalURL
@@ -1593,10 +1676,10 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 						"html_bytes": pg.htmlBytes, "title": pg.title,
 						"home_title": homeTitle, "title_same_as_home": homeTitle != "" && pg.title == homeTitle,
 						"content_same_as_home": homeHash != "" && pg.contentHash == homeHash,
-						"image_count": pg.imageCount, "home_image_count": homeImageCount,
+						"image_count":          pg.imageCount, "home_image_count": homeImageCount,
 						"link_count": pg.linkCount, "script_count": pg.scriptCount,
 						"embedded_links": pg.embeddedLinks,
-						"links": sampleLinks,
+						"links":          sampleLinks,
 					})
 				}
 			}
@@ -1860,11 +1943,13 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 	out["diag"] = diag
 	out["diag_rounds"] = diagRounds
 	out["diag_samples"] = diagSamples
-	log.Printf("标签提取完成: url=%s rounds=%d pages=%d errors=%d tags=%d enqueued=%d visited_skip=%d pagination_skip=%d home_album_skip=%d redirected=%d zero_new_tag_pages=%d same_title_as_home=%d same_content_as_home=%d zero_new_same_title=%d html_bytes=%d zero_new_html_bytes=%d samples=%v",
+	out["fetch_strategy"] = strat.label
+	log.Printf("标签提取完成: url=%s rounds=%d pages=%d errors=%d tags=%d enqueued=%d visited_skip=%d pagination_skip=%d home_album_skip=%d redirected=%d zero_new_tag_pages=%d same_title_as_home=%d same_content_as_home=%d zero_new_same_title=%d bypass_attempts=%d bypass_success=%d bypass_gave_up=%d strategy=%s html_bytes=%d zero_new_html_bytes=%d samples=%v",
 		safeURLForLog(u), rounds, pagesFetched, pageErrors, tagTotal,
 		diag["enqueued"], diag["visited_skip"], diag["pagination_skip"],
 		diag["home_album_skip"], diag["redirected"], diag["zero_new_tag_pages"],
 		diag["same_title_as_home_pages"], diag["same_content_as_home_pages"], diag["zero_new_same_title_pages"],
+		diag["bypass_attempts"], diag["bypass_success"], diag["bypass_gave_up"], strat.label,
 		diag["html_bytes"], diag["zero_new_html_bytes"], diagSamples)
 	return out
 }
@@ -2286,13 +2371,10 @@ func handleURLTags(w http.ResponseWriter, body map[string]any) {
 	}, 200)
 }
 
-// runURLTags 并发提取多个网址；progress 非空时回报全部网址合计已采页数/标签数。
+// runURLTags 串行逐个提取多个网址（不并发整批，防风控回首页）；
+// progress 非空时回报全部网址合计已采页数/标签数。
 func runURLTags(proxyStr string, urls []string, depth int, progress func(round, pagesFetched, tagTotal int, currentURL string)) []map[string]any {
 	results := make([]map[string]any, len(urls))
-	workers := urlTagsWorkers
-	if len(urls) < workers {
-		workers = len(urls)
-	}
 	var progMu sync.Mutex
 	lastPages := make([]int, len(urls))
 	lastTags := make([]int, len(urls))
@@ -2313,46 +2395,33 @@ func runURLTags(proxyStr string, urls []string, depth int, progress func(round, 
 		progMu.Unlock()
 		progress(r, p, t, current)
 	}
-	jobs := make(chan int)
-	var wg sync.WaitGroup
-	for w := 0; w < workers; w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for i := range jobs {
-				u := urls[i]
-				func() {
-					defer func() {
-						if rec := recover(); rec != nil {
-							results[i] = map[string]any{
-								"url": u, "final_url": "", "image_count": 0,
-								"tags": []urlTag{}, "truncated": false,
-								"error": fmt.Sprintf("抓取异常: %v", rec),
-							}
-						}
-					}()
-					// 单个超时/失败只记该条 error；probeURLTagsFn 被测试替换时无进度回调，
-					// 完成时按结果补报一次进度
-					if progress != nil && probeURLTagsFnIsDefault() {
-						results[i] = probeURLTagsDepthProgress(proxyStr, u, depth, func(rd, p, t int, cur string) { report(i, rd, p, t, cur) })
-					} else {
-						results[i] = probeURLTagsFn(proxyStr, u, depth)
+	for i := range urls {
+		u := urls[i]
+		func() {
+			defer func() {
+				if rec := recover(); rec != nil {
+					results[i] = map[string]any{
+						"url": u, "final_url": "", "image_count": 0,
+						"tags": []urlTag{}, "truncated": false,
+						"error": fmt.Sprintf("抓取异常: %v", rec),
 					}
-					if progress != nil {
-						pages, _ := results[i]["pages_fetched"].(int)
-						tags, _ := results[i]["tag_total"].(int)
-						rounds, _ := results[i]["rounds"].(int)
-						report(i, rounds, pages, tags, "")
-					}
-				}()
+				}
+			}()
+			// 单个超时/失败只记该条 error；probeURLTagsFn 被测试替换时无进度回调，
+			// 完成时按结果补报一次进度
+			if progress != nil && probeURLTagsFnIsDefault() {
+				results[i] = probeURLTagsDepthProgress(proxyStr, u, depth, func(rd, p, t int, cur string) { report(i, rd, p, t, cur) })
+			} else {
+				results[i] = probeURLTagsFn(proxyStr, u, depth)
+			}
+			if progress != nil {
+				pages, _ := results[i]["pages_fetched"].(int)
+				tags, _ := results[i]["tag_total"].(int)
+				rounds, _ := results[i]["rounds"].(int)
+				report(i, rounds, pages, tags, "")
 			}
 		}()
 	}
-	for i := range urls {
-		jobs <- i
-	}
-	close(jobs)
-	wg.Wait()
 	return results
 }
 
