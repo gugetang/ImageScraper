@@ -142,6 +142,9 @@ func isDetailPageURL(rawURL string) bool {
 		case "page", "p", "pg": // /page/2 分页不是详情页
 			return false
 		}
+		if isListPaginationSegs(segs) { // /album/hd/102/ 列表分页不是图集详情
+			return false
+		}
 	}
 	if len(last) < 2 { // 单数字末段多为分类编号（/cat/1），不算详情
 		return false
@@ -182,6 +185,72 @@ func isDetailLikeURL(rawURL string) bool {
 		}
 	}
 	return true
+}
+
+// isListPaginationSegs 列表分页路径：/album/hd/102/、/album/t165/2/、
+// /album/new/3/（父段是列表/筛选分类，末段纯数字页码）。
+// 与图集详情 /album/23861（父段 album）区分。
+func isListPaginationSegs(segs []string) bool {
+	if len(segs) < 3 {
+		return false
+	}
+	parent := segs[len(segs)-2]
+	if parent != "hd" && parent != "new" && parent != "hot" && parent != "list" {
+		// 筛选分类 t165 形态：t+数字
+		if len(parent) < 2 || parent[0] != 't' {
+			return false
+		}
+		for _, c := range parent[1:] {
+			if c < '0' || c > '9' {
+				return false
+			}
+		}
+	}
+	last := segs[len(segs)-1]
+	if ext := path.Ext(last); ext != "" {
+		last = strings.TrimSuffix(last, ext)
+	}
+	if last == "" {
+		return false
+	}
+	for _, c := range last {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// isListPaginationURL 列表分页链接（?p=2 / ?page=2 / /page/2 / /album/hd/102/）。
+// 标签提取不跟分页：分类第一页图集已代表该分类，勾选分类采集时
+// 程序会跟全部分页；提取跟分页等于把全站每个分类的几十页全抓一遍，
+// 首页子链2 实测因此爆炸/被站点限流，结果只剩首页约 220 个标签。
+func isListPaginationURL(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	if isDetailPageURL(rawURL) {
+		return false // 图集详情分页 /album/23861?p=2 不是列表分页
+	}
+	for k, vs := range u.Query() {
+		switch strings.ToLower(k) {
+		case "p", "page", "pageno", "page_no":
+			for _, v := range vs {
+				if v != "" {
+					return true
+				}
+			}
+		}
+	}
+	segs := urlPathSegs(rawURL)
+	if len(segs) >= 2 {
+		switch segs[len(segs)-2] {
+		case "page", "p", "pg":
+			return true
+		}
+	}
+	return isListPaginationSegs(segs)
 }
 
 func normalizeTagName(s string) string {
@@ -294,6 +363,9 @@ func extractURLTagsRaw(htmlText, pageURL string) ([]urlTag, int, bool) {
 		clean := u.String()
 		if samePageURL(clean, pageURL) {
 			continue
+		}
+		if isListPaginationURL(clean) {
+			continue // 列表分页不建标签节点（/album/hd/102/ 不是图集）
 		}
 		// 名称候选：锚文本、a title、封面 img alt/title、aria-label。
 		// 张数从全部候选里取（名称选了无张数的那个时，张数可能在 title/alt 里），
@@ -600,6 +672,9 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 	// 后续被标签链接发现建了节点，要回填队列项，否则抓到该页时
 	// 子标签挂祖先而非本分类（台湾图集挂到女神图集的根因之一）。
 	queued := map[string]*probeQueueItem{}
+	// 首页推荐图集批次过滤时先记下：同层/后续分类页也链到它时
+	// 重新入队抓详情（图集挂分类作叶子，名/数量回填）
+	skippedHomeAlbums := map[string]*urlTagNode{}
 	// fetchedTags 已抓页面的子标签：页面先被导航链接抓到（无节点）时，
 	// 子标签挂了祖先；后来该页被标签链接发现建节点，已抓过不会重抓，
 	// 要回放子标签发现关系到本节点，否则图集永远挂祖先/首页。
@@ -649,6 +724,32 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 		}
 		batch := queue
 		queue = nil
+		if level > 0 && len(roots) > 0 && isHomePageURL(roots[0].URL) {
+			// 首页推荐图集（只被首页链到、无分类发现）不抓详情：
+			// 首页一页链 200+ 详情，逐个抓再跟推荐链接必然爆炸。
+			// 被分类页也链到的图集照常抓（回填图集名/数量）。
+			kept := batch[:0]
+			for _, item := range batch {
+				if item.node != nil && item.node.Kind == "album" {
+					onlyRoot := true
+					for _, p := range discoveryParents[item.node] {
+						if p.node != roots[0] && p.node.Kind != "album" {
+							onlyRoot = false
+							break
+						}
+					}
+					if onlyRoot {
+						skippedHomeAlbums[visitedKey(item.url)] = item.node
+						continue
+					}
+				}
+				kept = append(kept, item)
+			}
+			batch = kept
+			if len(batch) == 0 {
+				break
+			}
+		}
 		if extraCategoryLevel {
 			kept := batch[:0]
 			for _, item := range batch {
@@ -752,7 +853,9 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 					kind = "album"
 				}
 				name := extractAlbumName(pg.htmlText)
-				if name == "" {
+				if isHomePageURL(pg.finalURL) {
+					name = "本站首页" // 顶导航 1 级项（Lang 层级定义）
+				} else if name == "" {
 					name = startHost
 				}
 				for _, c := range albumNameCandidates(pg.htmlText) {
@@ -829,6 +932,13 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 							exist.Name = tg.Name // 占位名/站名被更好的锚文本/alt 名升级
 						}
 						recordDiscovery(exist, attach, level)
+						if _, skipped := skippedHomeAlbums[key]; skipped &&
+							len(roots) > 0 && attach != roots[0] && attach.Kind != "album" {
+							delete(skippedHomeAlbums, key)
+							qi := &probeQueueItem{url: exist.URL, node: exist, attach: exist, depth: item.depth + 1}
+							queue = append(queue, qi)
+							queued[key] = qi
+						}
 						childNodes[key] = exist
 						if qi, ok := queued[key]; ok && qi.node == nil {
 							qi.node, qi.attach = exist, exist // 已入队待抓：回填节点
@@ -858,6 +968,15 @@ func probeURLTagsDepthProgress(proxyStr, rawURL string, depth int, progress func
 			if depth != 0 {
 				for _, link := range probeFollowLinks(pg.htmlText, pg.finalURL, startHost) {
 					if visited[visitedKey(link)] {
+						continue
+					}
+					// 列表分页不跟（勾选分类采集时程序跟全部分页）；
+					// 提取跟分页等于全站爬取，子链2 爆炸/被限流后
+					// 只剩首页约 220 标签。详情页入队但批次过滤：
+					// 只被首页链到的推荐图集不抓（见下方 batch 过滤）。
+					if isListPaginationURL(link) ||
+						(isPaginationLink(pg.finalURL, link) && !isDetailPageURL(pg.finalURL)) {
+						visited[visitedKey(link)] = true
 						continue
 					}
 					visited[visitedKey(link)] = true
@@ -1067,6 +1186,15 @@ func countOwnPageImages(htmlText, pageURL string, seen map[string]bool) int {
 	return count
 }
 
+// isHomePageURL 起始页是否站点首页（路径 / 或空）
+func isHomePageURL(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	return u.Path == "" || u.Path == "/"
+}
+
 // rebuildTagTree 按 URL 路径层级重挂标签树父级，像电脑文件夹 A级→B级→xx图集。
 //
 // 抓取时首次发现父级不可靠：真实站点首页导航/页脚直链 B 级、图集、文章页，
@@ -1108,6 +1236,27 @@ func rebuildTagTree(roots, order []*urlTagNode, discovery map[*urlTagNode][]disc
 			if functionalSegs[seg] {
 				excluded[n] = true
 				break
+			}
+		}
+	}
+	// Lang 层级：1 级=顶导航（本站首页/美女大全/女神图集/岛国美女/
+	// 高清套图/女神情报），下拉分类=2 级，逐级下钻，最后套图叶子。
+	// 首页推荐图集（只被首页链到、无分类发现）不挂 1 级、不进树；
+	// 被分类页链到的图集挂最深分类作叶子。
+	if len(roots) > 0 && isHomePageURL(roots[0].URL) {
+		for _, n := range order {
+			if rootSet[n] || n.Kind != "album" {
+				continue
+			}
+			onlyRoot := true
+			for _, p := range discovery[n] {
+				if !rootSet[p.node] && p.node.Kind != "album" {
+					onlyRoot = false
+					break
+				}
+			}
+			if onlyRoot {
+				excluded[n] = true
 			}
 		}
 	}
@@ -1188,6 +1337,15 @@ func rebuildTagTree(roots, order []*urlTagNode, discovery map[*urlTagNode][]disc
 			if chosen == nil {
 				chosen = anc
 			}
+		} else if isHomePageURL(roots[0].URL) && func() bool {
+			for _, p := range discovery[n] {
+				if rootSet[p.node] {
+					return true // 顶导航项：首页链到的分类是 1 级，不按路径挂到其它导航下
+				}
+			}
+			return false
+		}() {
+			chosen = roots[0]
 		} else if anc != nil && !rootSet[anc] {
 			chosen = anc // 分类/标签：路径层级优先于发现关系
 		} else {

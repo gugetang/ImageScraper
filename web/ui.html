@@ -1113,8 +1113,17 @@ if(treeHierarchyKids(n).length)
 return html+'<span class="hint">点左侧下级继续展开，图集标签显示在右边</span>';
 return html+'<span class="hint">该级下没有图集标签，可勾选左侧本级采集</span>'}
 function treeHTML(nodes,depth,q){
+// Lang 层级：1 级=顶导航行（本站首页/美女大全/女神图集…），下拉分类 2 级，
+// 逐级下钻，套图叶子在右侧。根（本站首页）与它的分类子项同为 1 级行，
+// 不再把根单独作 0 级、导航缩进一层。
+let left='';
+if(!q&&(nodes||[]).length===1){
+const root=nodes[0];
+left=treeLeftHTML([root],0,q).replace(treeLeftHTML(root.children,1,q),'')
++treeLeftHTML(root.children,0,q);
+}else left=treeLeftHTML(nodes,depth||0,q);
 return '<div class="treeLayout"><div class="treeLeft">'
-+(treeLeftHTML(nodes,depth||0,q)||'<span class="hint">没有标签</span>')
++(left||'<span class="hint">没有标签</span>')
 +'</div><div class="treeRight">'+treeRightHTML(q)+'</div></div>'}
 function typedUrls(){return document.getElementById('url').value.split('\n').map(x=>x.trim()).filter(Boolean)}
 function sameUrlList(a,b){return a.length===b.length&&a.every((v,i)=>v===b[i])}

@@ -442,23 +442,31 @@ func TestProbeURLTagsTreeXsnvshenShape(t *testing.T) {
 		}
 	}
 	walk(root, nil)
-	// 根下只有 A 级（/album/ /girl/ /news/），深层节点不平铺
+	// Lang 层级：1 级=顶导航（女神图集/美女大全/岛国美女/高清套图/资讯），
+	// 首页链到的分类都是 1 级，首页推荐图集不挂 1 级
 	for _, c := range root.Children {
+		if c.Kind == "album" {
+			t.Fatalf("1 级不应有首页推荐图集 %s (%s)", c.URL, c.Name)
+		}
 		switch c.URL {
-		case "https://example.com/album/", "https://example.com/girl/", "https://example.com/news/":
+		case "https://example.com/album/", "https://example.com/girl/", "https://example.com/news/",
+			"https://example.com/album/t108/", "https://example.com/album/hd/", "https://example.com/girl/t79/":
 		default:
-			t.Fatalf("根下应只有 A 级，混入深层节点 %s (%s)", c.URL, c.Name)
+			t.Fatalf("根下应只有顶导航 1 级，混入 %s (%s)", c.URL, c.Name)
 		}
 	}
-	if len(root.Children) != 3 {
-		t.Fatalf("根下应有 3 个 A 级，实际 %d: %+v", len(root.Children), root.Children)
+	if len(root.Children) != 6 {
+		t.Fatalf("根下应有 6 个顶导航 1 级，实际 %d: %+v", len(root.Children), root.Children)
 	}
-	// B 级挂 A 级下
-	if p := parentOf["https://example.com/album/t108/"]; p == nil || p.URL != "https://example.com/album/" {
-		t.Fatalf("/album/t108/ 应挂 /album/ 下，实际父级 %+v", p)
+	if root.Name != "本站首页" {
+		t.Fatalf("根应为顶导航项本站首页，实际 %s", root.Name)
 	}
-	if p := parentOf["https://example.com/girl/t79/"]; p == nil || p.URL != "https://example.com/girl/" {
-		t.Fatalf("/girl/t79/ 应挂 /girl/ 下，实际父级 %+v", p)
+	// 岛国美女是顶导航 1 级，不挂女神图集下
+	if p := parentOf["https://example.com/album/t108/"]; p != root {
+		t.Fatalf("/album/t108/ 应为 1 级挂根下，实际父级 %+v", p)
+	}
+	if p := parentOf["https://example.com/girl/t79/"]; p != root {
+		t.Fatalf("/girl/t79/ 首页链到应为 1 级，实际父级 %+v", p)
 	}
 	// 图集挂 B 级下（首页直链不抢父级），带图集名和图片数量（含分页）
 	alb := byURL["https://example.com/album/23861"]
@@ -485,9 +493,9 @@ func TestProbeURLTagsTreeXsnvshenShape(t *testing.T) {
 	if p := parentOf[art.URL]; p == nil || p.URL != "https://example.com/news/" {
 		t.Fatalf("文章应挂 /news/ 下，实际父级 %+v", p)
 	}
-	// kind 按新层级：A=category，B=tag
+	// kind 按 Lang 层级：顶导航 1 级均为 category
 	if byURL["https://example.com/album/"].Kind != "category" ||
-		byURL["https://example.com/album/t108/"].Kind != "tag" {
+		byURL["https://example.com/album/t108/"].Kind != "category" {
 		t.Fatalf("kind 应按层级: A=%s B=%s",
 			byURL["https://example.com/album/"].Kind, byURL["https://example.com/album/t108/"].Kind)
 	}

@@ -86,7 +86,7 @@ func TestProbeURLTagsCategorySublinksDepth2(t *testing.T) {
 		t.Fatalf("子链2应含第二篇文章子链接: %+v", byURL)
 	}
 
-	// 所有页面：文章详情抓到后数量取名称张数优先，其余文章按实际图片数
+	// 所有页面：分类下详情抓取回填，名称张数优先，无张数按实际图片数
 	out = probeURLTagsDepth("", "https://www.example.com/album/hd/", -1)
 	byURL, _ = collect(out)
 	if art := byURL["https://www.example.com/news/51441"]; art == nil || art.ImageCount != 12 {
@@ -238,3 +238,105 @@ func TestProbeURLTagsFetchedBeforeNodeReplay(t *testing.T) {
 		t.Fatalf("台湾图集应挂台湾下，实际父级 %+v", p)
 	}
 }
+
+// 真实站点形态（xsnvshen 首页实测）：首页一页链 45 图集+161 模特+20 文章
+// 详情页，分类入口只有 /album/ /album/hd/ /album/t108/ /girl/ /news/；
+// 分类页筛选区单引号链接 /album/t165/ 台湾，列表分页 /album/hd/102/ 与
+// ?p=2。旧逻辑逐个抓详情页再跟推荐链接，子链2 爆炸/被限流，
+// 结果只剩首页约 220 标签、台湾下为空。
+// 规格：详情页叶子不抓、分页不跟，分类页全展开，台湾图集进树带张数。
+func TestProbeURLTagsRealShapeHomeDepth2(t *testing.T) {
+	home := `<h1>秀色女神</h1><a href="/album/">女神图集</a><a href="/album/hd/">高清套图</a>` +
+		`<a href="/album/t108/">岛国美女</a><a href="/girl/">美女大全</a><a href="/news/">女神情报</a>`
+	for i := 0; i < 45; i++ {
+		home += `<a href="/album/` + itoa(58672+i) + `"><img src="/thumb_205x308/a.jpg" alt="首页图集 40张"></a>`
+	}
+	for i := 0; i < 161; i++ {
+		home += `<a href="/girl/` + itoa(27000+i) + `">模特</a>`
+	}
+	for i := 0; i < 20; i++ {
+		home += `<a href="/news/` + itoa(51441+i) + `">文章</a>`
+	}
+	filter := `<dd><a href='/album/t155/' title='香港'>香港</a></dd>` +
+		`<dd><a href='/album/t165/' title='台湾'>台湾</a></dd>` +
+		`<dd><a href='/album/t108/' title='日本'>日本</a></dd>`
+	pages := map[string]string{
+		"https://www.example.com/":          home,
+		"https://www.example.com/album/":    filter + `<a href="/album/hd/102/">102</a><a href="/album/?p=2">2</a>`,
+		"https://www.example.com/album/hd/": filter,
+		"https://www.example.com/album/t108/": filter +
+			`<a href="/album/9003"><img src="/thumb_205x308/a.jpg" alt="日本图集 33张"></a>`,
+		"https://www.example.com/album/t155/": filter,
+		"https://www.example.com/album/t165/": filter +
+			`<a href="/album/23533"><img src="/thumb_205x308/a.jpg" alt="米妮甜心 家居唯美系写真"></a>` +
+			`<a href="/album/23533">50 张</a>` +
+			`<a href="/album/29425"><img src="/thumb_205x308/b.jpg" alt="邻家女孩依梨"></a>` +
+			`<a href="/album/29425">28 张</a>` +
+			`<a href="/album/t165/?p=2">2</a><a href="/album/t165/?p=69">69</a>`,
+		"https://www.example.com/girl/": `<a href="/girl/t79/">台湾正妹</a>`,
+		"https://www.example.com/news/": `<a href="/album/new/">最新美女图片</a>`,
+		"https://www.example.com/album/new/": `<h1>最新美女图片</h1>` +
+			`<a href="/news/51441">校花教室自拍 12张</a>`,
+		"https://www.example.com/girl/t79/": `<a href="/girl/27408">模特甲</a>`,
+	}
+	fetched := []string{}
+	old := urlTagsFetchFn
+	t.Cleanup(func() { urlTagsFetchFn = old })
+	urlTagsFetchFn = func(ctx context.Context, proxyStr, rawURL, referer string, timeout time.Duration, maxBytes int64) ([]byte, string, string, error) {
+		fetched = append(fetched, rawURL)
+		if htmlText, ok := pages[rawURL]; ok {
+			return []byte(htmlText), "text/html", rawURL, nil
+		}
+		return []byte("<html></html>"), "text/html", rawURL, nil
+	}
+	out := probeURLTagsDepth("", "https://www.example.com/", 2)
+	// 只抓分类/列表页：首页+分类入口+筛选分类，远少于 220 详情页
+	if len(fetched) > 20 {
+		t.Fatalf("提取应只抓分类页，实际抓 %d 页: %v", len(fetched), fetched)
+	}
+	for _, u := range fetched {
+		if isListPaginationURL(u) {
+			t.Fatalf("不应抓列表分页页 %s", u)
+		}
+		// 首页推荐详情（58672+/27000+/51441+ 首页直链）不抓；
+		// 分类下发现的图集（9003 等）深度内可抓回填
+		if isDetailLikeURL(u) && u != "https://www.example.com/album/9003" &&
+			u != "https://www.example.com/news/51441" && u != "https://www.example.com/girl/27408" {
+			t.Fatalf("不应抓首页推荐详情页 %s", u)
+		}
+	}
+	byURL := map[string]*urlTagNode{}
+	parentOf := map[string]*urlTagNode{}
+	var walk func(n, p *urlTagNode)
+	walk = func(n, p *urlTagNode) {
+		byURL[n.URL] = n
+		parentOf[n.URL] = p
+		for _, c := range n.Children {
+			walk(c, n)
+		}
+	}
+	walk(out["tree"].([]*urlTagNode)[0], nil)
+	taiwan := byURL["https://www.example.com/album/t165/"]
+	if taiwan == nil {
+		t.Fatalf("应含台湾节点: %v", fetched)
+	}
+	for u, want := range map[string]int{
+		"https://www.example.com/album/23533": 50,
+		"https://www.example.com/album/29425": 28,
+	} {
+		node := byURL[u]
+		if node == nil || node.Kind != "album" || node.ImageCount != want {
+			t.Fatalf("台湾图集 %s 应进树带张数 %d: %+v", u, want, node)
+		}
+		if p := parentOf[u]; p != taiwan {
+			t.Fatalf("台湾图集 %s 应挂台湾下，实际父级 %+v", u, p)
+		}
+	}
+	if byURL["https://www.example.com/album/hd/102/"] != nil {
+		t.Fatalf("列表分页 /album/hd/102/ 不应建节点")
+	}
+	if out["tag_total"].(int) <= 220 {
+		t.Fatalf("标签总数应超过首页单页 220，实际 %v", out["tag_total"])
+	}
+}
+
