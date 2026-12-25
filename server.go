@@ -859,16 +859,89 @@ func tasksPath() string {
 	return filepath.Join(dir, "tasks.json")
 }
 
-var saveTasksMu sync.Mutex
 var restoringTasks atomic.Bool
 
-// saveTasks 保存任务状态与计数/文件清单，原子写 0600（body 可能含代理凭据）
+// 落盘合并：同一时间只跑一次全量写盘。运行期间的多次请求只标记待补跑一次，
+// 不再每请求排一个 goroutine 串行写几十 MB（大任务曾排几万次，删除请求被堵死）。
+// saveTasks 同步等待一次「包含本次请求」的落盘完成；requestSaveTasks 只登记不等待，
+// 且纯异步补跑之间至少间隔 saveTasksMinInterval，避免大任务连续全量写盘烧 CPU。
+const saveTasksMinInterval = 5 * time.Second
+
+var saveStateMu sync.Mutex
+var saveStateCond = sync.NewCond(&saveStateMu)
+var saveRunning bool
+var saveGen, saveDoneGen, saveSyncGen uint64
+var saveLastStart time.Time
+
 func saveTasks() {
 	if restoringTasks.Load() {
 		return
 	}
-	saveTasksMu.Lock()
-	defer saveTasksMu.Unlock()
+	saveStateMu.Lock()
+	saveGen++
+	my := saveGen
+	if my > saveSyncGen {
+		saveSyncGen = my
+	}
+	if !saveRunning {
+		saveRunning = true
+		go saveTasksLoop()
+	}
+	for saveDoneGen < my {
+		saveStateCond.Wait()
+	}
+	saveStateMu.Unlock()
+}
+
+// requestSaveTasks 异步请求落盘：合并到正在运行/下一次落盘，不阻塞调用方。
+func requestSaveTasks() {
+	if restoringTasks.Load() {
+		return
+	}
+	saveStateMu.Lock()
+	saveGen++
+	if !saveRunning {
+		saveRunning = true
+		go saveTasksLoop()
+	}
+	saveStateMu.Unlock()
+}
+
+func saveTasksLoop() {
+	for {
+		saveStateMu.Lock()
+		gen := saveGen
+		// 纯异步补跑限频；有同步等待者时立即跑，不让删除/清空等请求久等
+		if wait := saveTasksMinInterval - time.Since(saveLastStart); wait > 0 && saveSyncGen <= saveDoneGen && !saveLastStart.IsZero() {
+			saveStateMu.Unlock()
+			// 分段睡：同步请求（删除/清空）进来时尽快醒来立即落盘
+			if wait > 100*time.Millisecond {
+				wait = 100 * time.Millisecond
+			}
+			time.Sleep(wait)
+			continue
+		}
+		saveLastStart = time.Now()
+		saveStateMu.Unlock()
+
+		saveTasksOnce()
+
+		saveStateMu.Lock()
+		if gen > saveDoneGen {
+			saveDoneGen = gen
+		}
+		saveStateCond.Broadcast()
+		if saveGen == gen {
+			saveRunning = false
+			saveStateMu.Unlock()
+			return
+		}
+		saveStateMu.Unlock()
+	}
+}
+
+// saveTasksOnce 保存任务状态与计数/文件清单，原子写 0600（body 可能含代理凭据）
+func saveTasksOnce() {
 	tasksMu.Lock()
 	list := []map[string]any{}
 	for _, t := range tasks {
@@ -916,8 +989,11 @@ func saveTasks() {
 		}
 		pending := t.pendingSnapshot(0) // 不截断：pending 全量持久化
 		// 采集阶段已采图片清单: 重启后跳过已采网址/来源, 从剩余继续, collect_found 不归零。
-		// 下载阶段已有待下载清单时不重复存全量已发现清单, 避免每10张落盘都写几MB
-		if collected, ok := t.collectedSnapshot(0); ok && len(collected) > 0 && len(pending) == 0 {
+		// 下载阶段已有待下载清单时不重复存全量已发现清单, 避免每10张落盘都写几MB。
+		// 已结束（done/failed/cancelled/cleared）任务不再续采，不存全量清单：
+		// 大任务该清单可达几十万条，是 tasks.json 膨胀到几十 MB 的主因。
+		finished := status == "done" || status == "failed" || status == "cancelled" || status == "cleared"
+		if collected, ok := t.collectedSnapshot(0); ok && !finished && len(collected) > 0 && len(pending) == 0 {
 			items := make([]map[string]any, 0, len(collected))
 			for _, ci := range collected {
 				items = append(items, map[string]any{

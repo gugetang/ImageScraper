@@ -2252,7 +2252,7 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 						task.mu.Unlock()
 						remaining.Add(-1)
 						if doneNow%10 == 0 {
-							go saveTasks() // 每 10 张落盘进度
+							requestSaveTasks() // 每 10 张请求落盘（合并防抖，不排队全量写）
 						}
 					}()
 					msg, queued := downloadOne(it)
@@ -2465,7 +2465,7 @@ func runCrawlTask(task *Task, opts *crawlOpts) {
 			task.mu.Lock()
 			addedN := task.total - totalBefore
 			task.mu.Unlock()
-			go saveTasks()
+			requestSaveTasks()
 			task.log(fmt.Sprintf("已追加 %d 张到下载队列（边采边下）", addedN))
 		}
 		setCurrent("正在下载图片")
